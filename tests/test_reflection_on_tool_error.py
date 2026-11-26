@@ -83,9 +83,11 @@ class FakeDB:
 
 class FakeClient:
     def __init__(self):
+        self.create_kwargs = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     async def _create(self, **kwargs):
+        self.create_kwargs.append(kwargs)
         return FakeResponse(content="done")
 
 
@@ -93,9 +95,11 @@ class RepeatingFailureClient:
     def __init__(self, tool_call):
         self.tool_call = tool_call
         self.calls = 0
+        self.create_kwargs = []
         self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
 
     async def _create(self, **kwargs):
+        self.create_kwargs.append(kwargs)
         self.calls += 1
         if self.calls == 1:
             return FakeResponse(tool_calls=[self.tool_call])
@@ -135,24 +139,36 @@ class FakeHelper:
         return 100
 
 
-def _reflection_messages(helper):
+def _matching_messages(messages, prefix):
     return [
-        m for m in helper.conversations[1234]
+        m for m in messages
         if isinstance(m, dict)
         and m.get("role") == "user"
         and isinstance(m.get("content"), str)
-        and m["content"].startswith(REFLECTION_NOTE_PREFIX)
+        and m["content"].startswith(prefix)
+    ]
+
+
+def _reflection_messages(helper):
+    return [
+        m
+        for call in helper.client.create_kwargs
+        for m in _matching_messages(call.get("messages", []), REFLECTION_NOTE_PREFIX)
     ]
 
 
 def _repeated_failure_messages(helper):
     return [
-        m for m in helper.conversations[1234]
-        if isinstance(m, dict)
-        and m.get("role") == "user"
-        and isinstance(m.get("content"), str)
-        and m["content"].startswith(REPEATED_FAILURE_NOTE_PREFIX)
+        m
+        for call in helper.client.create_kwargs
+        for m in _matching_messages(call.get("messages", []), REPEATED_FAILURE_NOTE_PREFIX)
     ]
+
+
+def _assert_no_synthetic_notes_in_history(helper):
+    history = helper.conversations[1234]
+    assert _matching_messages(history, REFLECTION_NOTE_PREFIX) == []
+    assert _matching_messages(history, REPEATED_FAILURE_NOTE_PREFIX) == []
 
 
 async def _run(helper, tool_calls):
@@ -172,11 +188,12 @@ async def test_reflection_injected_on_failed_tool():
     await _run(helper, [FakeToolCall("alpha.fail", {})])
 
     notes = _reflection_messages(helper)
-    assert len(notes) == 1, helper.conversations[1234]
+    assert len(notes) == 1, helper.client.create_kwargs
     content = notes[0]["content"]
     assert "alpha.fail" in content
     assert "следующим действием" in content
     assert len(content) <= 400
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_reflection_injected_on_ok_false_tool():
@@ -186,8 +203,9 @@ async def test_reflection_injected_on_ok_false_tool():
     await _run(helper, [FakeToolCall("alpha.fail", {})])
 
     notes = _reflection_messages(helper)
-    assert len(notes) == 1, helper.conversations[1234]
+    assert len(notes) == 1, helper.client.create_kwargs
     assert "alpha.fail" in notes[0]["content"]
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_no_reflection_on_empty_success():
@@ -197,6 +215,7 @@ async def test_no_reflection_on_empty_success():
     await _run(helper, [FakeToolCall("alpha.search", {})])
 
     assert _reflection_messages(helper) == []
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_no_reflection_on_direct_result():
@@ -214,6 +233,7 @@ async def test_no_reflection_on_direct_result():
     await _run(helper, [FakeToolCall("alpha.deliver", {})])
 
     assert _reflection_messages(helper) == []
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_reflection_only_for_failed_in_batch():
@@ -243,6 +263,7 @@ async def test_reflection_only_for_failed_in_batch():
     assert "alpha.broken" in content
     for ok_name in ("alpha.ok1", "alpha.ok2", "alpha.ok3", "alpha.ok4"):
         assert ok_name not in content
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_repeated_identical_failed_tool_adds_escalation_note():
@@ -258,6 +279,10 @@ async def test_repeated_identical_failed_tool_adds_escalation_note():
     assert len(notes) == 1
     assert "alpha.fail" in notes[0]["content"]
     assert "same arguments" in notes[0]["content"]
+    second_call_messages = helper.client.create_kwargs[1]["messages"]
+    assert second_call_messages[0]["content"].startswith(REPEATED_FAILURE_NOTE_PREFIX)
+    assert second_call_messages[1]["content"].startswith(REFLECTION_NOTE_PREFIX)
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_same_batch_duplicate_failed_tools_do_not_add_escalation_note():
@@ -273,6 +298,7 @@ async def test_same_batch_duplicate_failed_tools_do_not_add_escalation_note():
     )
 
     assert _repeated_failure_messages(helper) == []
+    _assert_no_synthetic_notes_in_history(helper)
 
 
 async def test_repeated_failure_note_in_skills_agent_mentions_plan_update():
@@ -290,3 +316,4 @@ async def test_repeated_failure_note_in_skills_agent_mentions_plan_update():
     notes = _repeated_failure_messages(helper)
     assert len(notes) == 1
     assert "active plan" in notes[0]["content"]
+    _assert_no_synthetic_notes_in_history(helper)

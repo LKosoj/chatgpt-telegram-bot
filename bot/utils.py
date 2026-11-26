@@ -903,7 +903,7 @@ def _positive_int_usage(value, label):
 # the log on every message -- one warning per model per process.
 _LEGACY_TOKEN_PRICE_FALLBACK_WARNED_MODELS: set = set()
 
-def _resolve_chat_token_charge(config, model, used_tokens, prompt_tokens, completion_tokens):
+def _resolve_chat_token_charge(config, model, used_tokens, prompt_tokens, completion_tokens, *, source: str | None = None):
     """Ценовая логика record_chat_tokens без обращения к трекеру -- общая
     для sync- и async-версии, чтобы не дублировать (в т.ч. мутацию
     _LEGACY_TOKEN_PRICE_FALLBACK_WARNED_MODELS)."""
@@ -928,25 +928,31 @@ def _resolve_chat_token_charge(config, model, used_tokens, prompt_tokens, comple
         'completion_tokens': completion_tokens,
         'price_source': price_source,
     }
+    if source:
+        metadata['source'] = source
     return cost, metadata
 
 def record_chat_tokens(usage, config, user_id, used_tokens, *, model=None,
-                        prompt_tokens=None, completion_tokens=None):
+                        prompt_tokens=None, completion_tokens=None, source: str | None = None):
     used_tokens = _positive_int_usage(used_tokens, 'chat tokens')
     if used_tokens is None:
         return False
-    cost, metadata = _resolve_chat_token_charge(config, model, used_tokens, prompt_tokens, completion_tokens)
+    cost, metadata = _resolve_chat_token_charge(
+        config, model, used_tokens, prompt_tokens, completion_tokens, source=source,
+    )
     return _charge_user_and_guest(
         usage, config, user_id,
         lambda t: t.add_chat_tokens(used_tokens, cost=cost, metadata=metadata),
     )
 
 async def record_chat_tokens_async(usage, config, user_id, used_tokens, *, model=None,
-                                    prompt_tokens=None, completion_tokens=None):
+                                    prompt_tokens=None, completion_tokens=None, source: str | None = None):
     used_tokens = _positive_int_usage(used_tokens, 'chat tokens')
     if used_tokens is None:
         return False
-    cost, metadata = _resolve_chat_token_charge(config, model, used_tokens, prompt_tokens, completion_tokens)
+    cost, metadata = _resolve_chat_token_charge(
+        config, model, used_tokens, prompt_tokens, completion_tokens, source=source,
+    )
     return await _charge_user_and_guest_async(
         usage, config, user_id,
         lambda t: t.add_chat_tokens_async(used_tokens, cost=cost, metadata=metadata),

@@ -1,9 +1,11 @@
 import json
 import logging
+import math
 import re
 from typing import Dict, List
 
 from .plugin import Plugin
+from ..model_utilities import ModelUtilities
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +57,15 @@ class WebResearchPlugin(Plugin):
         ]
 
     async def _choose_research_depth(self, helper, query: str) -> dict[str, str]:
-        model = helper.config.get('light_model') or helper.config.get('model')
-        response = await helper.chat_completion(
-            model=model,
+        fallback = {"research_type": "research", "reason": "fallback"}
+        try:
+            timeout_seconds = float(helper.config.get('web_research_depth_timeout_seconds', 10.0))
+        except (TypeError, ValueError):
+            timeout_seconds = 10.0
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            timeout_seconds = 10.0
+        content = await ModelUtilities(helper).classify_json(
+            kind='web_research_depth',
             messages=[
                 {
                     "role": "system",
@@ -70,18 +78,35 @@ class WebResearchPlugin(Plugin):
                 },
                 {"role": "user", "content": f"{query}\n\nВерни ответ строго в формате JSON."}
             ],
+            timeout_seconds=timeout_seconds,
             temperature=0,
             max_tokens=1000,
-            json_mode=True,
         )
-        content = response.choices[0].message.content or ""
+        if content is None:
+            logger.warning("Web research depth classifier returned no content; falling back to regular research")
+            return fallback
         match = re.search(r"\{.*\}", content, flags=re.S)
         if not match:
-            raise ValueError("light model did not return JSON research decision")
-        decision = json.loads(match.group(0))
+            logger.warning("Web research depth classifier did not return JSON; falling back to regular research")
+            return fallback
+        try:
+            decision = json.loads(match.group(0))
+        except (TypeError, ValueError) as exc:
+            logger.warning(
+                "Web research depth classifier returned invalid JSON (%s); falling back to regular research",
+                type(exc).__name__,
+            )
+            return fallback
+        if not isinstance(decision, dict):
+            logger.warning("Web research depth classifier returned non-object JSON; falling back to regular research")
+            return fallback
         research_type = decision.get("research_type")
         if research_type not in {"research", "deep_research"}:
-            raise ValueError(f"unsupported research_type from light model: {research_type}")
+            logger.warning(
+                "Unsupported research_type from light model (%r); falling back to regular research",
+                research_type,
+            )
+            return fallback
         return {
             "research_type": research_type,
             "reason": str(decision.get("reason") or ""),

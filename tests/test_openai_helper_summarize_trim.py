@@ -671,3 +671,61 @@ def test_fallback_trim_deterministic_summary_disabled_by_zero_max_chars():
     assert new_conv[0] == {"role": "system", "content": "sys"}
     non_system = [m for m in new_conv if m.get('role') != 'system']
     assert len(non_system) <= helper.config['max_history_size']
+
+
+def test_fallback_trim_enforces_token_budget_with_few_large_messages():
+    """Even when message count <= max_history_size, passing model & token_budget
+    trims older large messages until within budget, keeping at least the newest
+    non-system message."""
+    helper = _make_helper()
+    helper.config['max_history_size'] = 15
+    helper.config['summary_deterministic_max_chars'] = 120
+    helper.config['summary_deterministic_tail_chars'] = 40
+    state_key = 'budget-trim'
+    helper.conversations[state_key] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "alpha " * 300},
+        {"role": "assistant", "content": "beta " * 300},
+        {"role": "user", "content": "gamma " * 300},
+        {"role": "user", "content": "latest question"},
+    ]
+
+    helper._fallback_trim_with_summary(state_key, model="main-model", token_budget=200)
+
+    new_conv = helper.conversations[state_key]
+    non_system = [m for m in new_conv if m.get('role') != 'system']
+    assert non_system == [{"role": "user", "content": "latest question"}]
+    summaries = [
+        m for m in new_conv
+        if isinstance(m.get('content'), str) and m['content'].startswith('[prior_summary]:')
+    ]
+    assert len(summaries) == 1
+    assert "alpha" in summaries[0]['content']
+
+
+@pytest.mark.asyncio
+async def test_monotonic_summary_counter_triggers_summary_after_fallback_trims():
+    """Repeated fallback trims cap len(conv), but message_seq keeps advancing so
+    _should_summarize_now eventually unthrottles."""
+    helper = _make_helper()
+    helper.config['max_history_size'] = 4
+    helper.config['summary_min_messages_between_runs'] = 6
+    state_key = 'mono-seq'
+    helper.conversations[state_key] = [
+        {"role": "system", "content": "sys"},
+        *[{"role": "user", "content": f"m{i}"} for i in range(6)],
+    ]
+    helper._summarise_window = AsyncMock(return_value="summary-1")
+
+    assert await helper._summarize_and_trim(state_key, chat_id=1, session_id=None, memory_user_id=1)
+    assert helper._should_summarize_now(state_key) is False
+
+    # Simulate 6 new messages arriving with fallback trims keeping len(conv) capped
+    state = helper._get_chat_states().get_or_create(state_key)
+    for i in range(6):
+        helper.conversations[state_key].append({"role": "user", "content": f"extra-{i}"})
+        state.message_seq += 1
+        helper._fallback_trim_with_summary(state_key)
+
+    assert len(helper.conversations[state_key]) <= 6
+    assert helper._should_summarize_now(state_key) is True

@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from typing import Any
 
 from .ai_provider import ProviderStreamError
@@ -129,14 +129,25 @@ async def _call_function_bounded(
 ):
     async with _tool_call_slot(semaphore, global_semaphore):
         without_chat_lock = getattr(helper, "_without_chat_lock", None)
-        tool_chat_id = None
-        if callable(without_chat_lock):
-            try:
-                tool_args = json.loads(args) if isinstance(args, str) else args
-                if isinstance(tool_args, dict):
-                    tool_chat_id = tool_args.get("chat_id")
-            except (TypeError, json.JSONDecodeError):
-                tool_chat_id = None
+        parsed_tool_args = None
+        try:
+            candidate_args = json.loads(args) if isinstance(args, str) else args
+            if isinstance(candidate_args, dict):
+                parsed_tool_args = candidate_args
+        except (TypeError, json.JSONDecodeError):
+            parsed_tool_args = None
+        tool_chat_id = parsed_tool_args.get("chat_id") if parsed_tool_args is not None else None
+        tool_user_id = (
+            getattr(request_context, "user_id", None)
+            or (parsed_tool_args.get("user_id") if parsed_tool_args is not None else None)
+            or tool_chat_id
+        )
+        usage_scope_factory = getattr(helper, "usage_recording_scope", None)
+        usage_scope_cm = (
+            usage_scope_factory(user_id=tool_user_id, source="plugin", suppress=False)
+            if callable(usage_scope_factory)
+            else nullcontext()
+        )
         slog = getattr(helper, "session_logger", None)
         start = time.monotonic()
         ok = True
@@ -156,15 +167,16 @@ async def _call_function_bounded(
             )),
         )
         try:
-            if callable(without_chat_lock) and tool_chat_id is not None:
-                with without_chat_lock(tool_chat_id):
+            with usage_scope_cm:
+                if callable(without_chat_lock) and tool_chat_id is not None:
+                    with without_chat_lock(tool_chat_id):
+                        result = await helper.plugin_manager.call_function(
+                            name, helper, args, request_context=request_context
+                        )
+                else:
                     result = await helper.plugin_manager.call_function(
                         name, helper, args, request_context=request_context
                     )
-            else:
-                result = await helper.plugin_manager.call_function(
-                    name, helper, args, request_context=request_context
-                )
             normalized = normalize_tool_result(result, tool_name=name)
             ok = normalized.success
             error = normalized.error
@@ -614,17 +626,6 @@ def _filter_tools_by_name(tools, suppressed_names: set[str], plugin_manager=None
         canonical = _to_canonical_tool_name(plugin_manager, name)
         return canonical in suppressed_names
 
-    if isinstance(tools, dict):
-        declarations = tools.get("function_declarations")
-        if not isinstance(declarations, list):
-            return tools
-        return {
-            **tools,
-            "function_declarations": [
-                spec for spec in declarations
-                if not is_suppressed(_tool_spec_name(spec))
-            ],
-        }
     if isinstance(tools, list):
         return [
             spec for spec in tools
@@ -640,17 +641,6 @@ def _filter_tools_to_names(tools, allowed_names: set[str], plugin_manager=None):
         canonical = _to_canonical_tool_name(plugin_manager, name)
         return canonical in allowed_names
 
-    if isinstance(tools, dict):
-        declarations = tools.get("function_declarations")
-        if not isinstance(declarations, list):
-            return tools
-        return {
-            **tools,
-            "function_declarations": [
-                spec for spec in declarations
-                if is_allowed(_tool_spec_name(spec))
-            ],
-        }
     if isinstance(tools, list):
         return [
             spec for spec in tools
@@ -716,8 +706,6 @@ def _log_model_tool_calls(
 
 
 def _has_tool_specs(tools) -> bool:
-    if isinstance(tools, dict):
-        return bool(tools.get("function_declarations"))
     return bool(tools)
 
 
@@ -1019,6 +1007,109 @@ def _reentry_tool_choice(tools, *, times: int, max_consecutive_calls: int, final
     return "auto" if times < max_consecutive_calls else "none"
 
 
+async def _run_reentry_completion(
+    helper,
+    chat_id,
+    stream,
+    times,
+    tools_used,
+    allowed_plugins,
+    user_id,
+    request_context,
+    *,
+    final_delivery_required=False,
+    model_to_use=None,
+    delivery_repair_attempts=0,
+    artifact_manifest=None,
+    suppressed_reentry_tools=None,
+    retry_plain_text_tool_intent=False,
+    tool_intent_repair_attempts=0,
+    token_accumulator=None,
+    failure_escalation_state=None,
+    usage_accumulator=None,
+    force_planner_tool=False,
+    ephemeral_messages=None,
+    completed_tool_calls_count=None,
+):
+    session_id, max_tokens_percent = await _reentry_session(helper, chat_id, user_id, request_context)
+    if completed_tool_calls_count is not None:
+        logger.info(
+            "Function calls completed session_id=%s count=%d",
+            session_id,
+            completed_tool_calls_count,
+        )
+
+    model_to_use = model_to_use or await _get_current_model(
+        helper,
+        _model_owner(chat_id, user_id, session_id),
+        session_id=session_id,
+    )
+    suppressed_reentry_tools = set(suppressed_reentry_tools or ())
+    max_consecutive_calls = helper.config['functions_max_consecutive_calls']
+    tools = helper.plugin_manager.get_functions_specs(helper, model_to_use, allowed_plugins)
+    tools = _filter_tools_by_name(tools, suppressed_reentry_tools, helper.plugin_manager)
+    if final_delivery_required and times >= max_consecutive_calls:
+        tools = _filter_tools_to_names(tools, {DELIVERY_TOOL_NAME}, helper.plugin_manager)
+    tool_choice = _reentry_tool_choice(
+        tools,
+        times=times,
+        max_consecutive_calls=max_consecutive_calls,
+        final_delivery_required=final_delivery_required,
+    )
+    if force_planner_tool and times < max_consecutive_calls and tool_choice != "none":
+        planner_specs = _filter_tools_to_names(tools, {MANAGE_PLAN_TOOL_NAME}, helper.plugin_manager)
+        planner_name = _tool_spec_name(planner_specs[0]) if isinstance(planner_specs, list) and planner_specs else None
+        if planner_name:
+            tools = planner_specs
+            tool_choice = {"type": "function", "function": {"name": planner_name}}
+        else:
+            tools = []
+            tool_choice = "none"
+
+    if tool_choice == "none":
+        tools = None
+
+    messages = await helper._apply_before_chat_request_mutators(
+        chat_id=chat_id,
+        user_id=user_id,
+        session_id=session_id,
+        request_id=None,
+        persist=False,
+    )
+    if ephemeral_messages:
+        messages = [*messages, *ephemeral_messages]
+
+    response = await helper.chat_completion(
+        model=model_to_use,
+        messages=messages,
+        tools=tools,
+        tool_choice=tool_choice,
+        max_tokens=_reentry_max_tokens(helper, chat_id, model_to_use, max_tokens_percent, messages, tools),
+        stream=stream,
+    )
+    return await handle_function_call(
+        helper,
+        chat_id,
+        response,
+        stream,
+        times + 1,
+        tools_used,
+        allowed_plugins,
+        user_id,
+        request_context,
+        final_delivery_required=final_delivery_required,
+        model_to_use=model_to_use,
+        delivery_repair_attempts=delivery_repair_attempts,
+        artifact_manifest=artifact_manifest,
+        suppressed_reentry_tools=suppressed_reentry_tools,
+        retry_plain_text_tool_intent=retry_plain_text_tool_intent,
+        tool_intent_repair_attempts=tool_intent_repair_attempts,
+        token_accumulator=token_accumulator,
+        failure_escalation_state=failure_escalation_state,
+        usage_accumulator=usage_accumulator,
+    )
+
+
 async def _retry_missing_delivery_tool(
     helper,
     chat_id,
@@ -1054,50 +1145,16 @@ async def _retry_missing_delivery_tool(
             if plain_text_preview
             else DELIVERY_REPAIR_PROMPT
         )
-    _conversation_messages(helper, chat_id).append({
-        "role": "user",
-        "content": repair_content,
-    })
     logger.warning(
         "Retrying final response (attempt=%d) because skills_agent returned plain text instead of %s",
         delivery_repair_attempts + 1, DELIVERY_TOOL_NAME,
     )
 
-    session_id, max_tokens_percent = await _reentry_session(helper, chat_id, user_id, request_context)
-    model_to_use = model_to_use or await _get_current_model(
-        helper,
-        _model_owner(chat_id, user_id, session_id),
-        session_id=session_id,
-    )
-    suppressed_reentry_tools = set(suppressed_reentry_tools or ())
-    max_consecutive_calls = helper.config['functions_max_consecutive_calls']
-    tools = helper.plugin_manager.get_functions_specs(helper, model_to_use, allowed_plugins)
-    tools = _filter_tools_by_name(tools, suppressed_reentry_tools, helper.plugin_manager)
-    if times >= max_consecutive_calls:
-        tools = _filter_tools_to_names(tools, {DELIVERY_TOOL_NAME}, helper.plugin_manager)
-    tool_choice = "auto" if _has_tool_specs(tools) else "none"
-
-    messages = await helper._apply_before_chat_request_mutators(
-        chat_id=chat_id,
-        user_id=user_id,
-        session_id=session_id,
-        request_id=None,
-        persist=False,
-    )
-    response = await helper.chat_completion(
-        model=model_to_use,
-        messages=messages,
-        tools=tools,
-        tool_choice=tool_choice,
-        max_tokens=_reentry_max_tokens(helper, chat_id, model_to_use, max_tokens_percent, messages, tools),
-        stream=stream,
-    )
-    return await handle_function_call(
+    return await _run_reentry_completion(
         helper,
         chat_id,
-        response,
         stream,
-        times + 1,
+        times,
         tools_used,
         allowed_plugins,
         user_id,
@@ -1110,6 +1167,7 @@ async def _retry_missing_delivery_tool(
         token_accumulator=token_accumulator,
         failure_escalation_state=failure_escalation_state,
         usage_accumulator=usage_accumulator,
+        ephemeral_messages=[{"role": "user", "content": repair_content}],
     )
 
 
@@ -1132,51 +1190,18 @@ async def _retry_plain_text_tool_intent(
     usage_accumulator=None,
 ):
     plain_text_preview = str(plain_text or "").strip()[:_TEXT_PREVIEW_LIMIT]
-    _conversation_messages(helper, chat_id).append({
-        "role": "user",
-        "content": (
-            TOOL_INTENT_REPAIR_PROMPT
-            if not plain_text_preview
-            else f"{TOOL_INTENT_REPAIR_PROMPT}\n\nUndelivered assistant text: {plain_text_preview}"
-        ),
-    })
+    repair_content = (
+        TOOL_INTENT_REPAIR_PROMPT
+        if not plain_text_preview
+        else f"{TOOL_INTENT_REPAIR_PROMPT}\n\nUndelivered assistant text: {plain_text_preview}"
+    )
     logger.warning("Retrying plain-text tool intent for chat_id=%s", chat_id)
 
-    session_id, max_tokens_percent = await _reentry_session(helper, chat_id, user_id, request_context)
-    model_to_use = model_to_use or await _get_current_model(
-        helper,
-        _model_owner(chat_id, user_id, session_id),
-        session_id=session_id,
-    )
-    suppressed_reentry_tools = set(suppressed_reentry_tools or ())
-    max_consecutive_calls = helper.config['functions_max_consecutive_calls']
-    tools = helper.plugin_manager.get_functions_specs(helper, model_to_use, allowed_plugins)
-    tools = _filter_tools_by_name(tools, suppressed_reentry_tools, helper.plugin_manager)
-    if times >= max_consecutive_calls:
-        tools = _filter_tools_to_names(tools, set(), helper.plugin_manager)
-    tool_choice = "auto" if _has_tool_specs(tools) else "none"
-
-    messages = await helper._apply_before_chat_request_mutators(
-        chat_id=chat_id,
-        user_id=user_id,
-        session_id=session_id,
-        request_id=None,
-        persist=False,
-    )
-    response = await helper.chat_completion(
-        model=model_to_use,
-        messages=messages,
-        tools=tools,
-        tool_choice=tool_choice,
-        max_tokens=_reentry_max_tokens(helper, chat_id, model_to_use, max_tokens_percent, messages, tools),
-        stream=stream,
-    )
-    return await handle_function_call(
+    return await _run_reentry_completion(
         helper,
         chat_id,
-        response,
         stream,
-        times + 1,
+        times,
         tools_used,
         allowed_plugins,
         user_id,
@@ -1189,6 +1214,7 @@ async def _retry_plain_text_tool_intent(
         token_accumulator=token_accumulator,
         failure_escalation_state=failure_escalation_state,
         usage_accumulator=usage_accumulator,
+        ephemeral_messages=[{"role": "user", "content": repair_content}],
     )
 
 
@@ -1812,9 +1838,10 @@ async def handle_function_call(
                 type(exc).__name__,
             )
 
+        ephemeral_messages: list[dict] = []
         if repeated_failures and not direct_results_collected:
             skills_agent_mode = _is_skills_agent_mode(helper, chat_id)
-            _conversation_messages(helper, chat_id).append({
+            ephemeral_messages.append({
                 "role": "user",
                 "content": _format_repeated_failure_note(
                     repeated_failures,
@@ -1825,7 +1852,7 @@ async def handle_function_call(
                 final_delivery_required = True
 
         if failed_calls and not direct_results_collected:
-            _conversation_messages(helper, chat_id).append({
+            ephemeral_messages.append({
                 "role": "user",
                 "content": _format_reflection_note(failed_calls),
             })
@@ -1841,72 +1868,28 @@ async def handle_function_call(
                 "content": _artifact_manifest_message(artifact_manifest),
             })
 
-        session_id, max_tokens_percent = await _reentry_session(helper, chat_id, user_id, request_context)
-
-        logger.info(
-            "Function calls completed session_id=%s count=%d",
-            session_id, len(tool_calls),
-        )
-
-        max_consecutive_calls = helper.config['functions_max_consecutive_calls']
-        tools = helper.plugin_manager.get_functions_specs(helper, model_to_use, allowed_plugins)
-        tools = _filter_tools_by_name(tools, suppressed_reentry_tools, helper.plugin_manager)
-        if final_delivery_required and times >= max_consecutive_calls:
-            tools = _filter_tools_to_names(tools, {DELIVERY_TOOL_NAME}, helper.plugin_manager)
-        tool_choice = _reentry_tool_choice(
-            tools,
-            times=times,
-            max_consecutive_calls=max_consecutive_calls,
-            final_delivery_required=final_delivery_required,
-        )
-        if plan_required and not prepared and times < max_consecutive_calls and tool_choice != "none":
-            planner_specs = _filter_tools_to_names(tools, {MANAGE_PLAN_TOOL_NAME}, helper.plugin_manager)
-            planner_name = _tool_spec_name(planner_specs[0]) if isinstance(planner_specs, list) and planner_specs else None
-            if planner_name:
-                tools = planner_specs
-                tool_choice = {"type": "function", "function": {"name": planner_name}}
-            else:
-                tools = []
-                tool_choice = "none"
-
-        if tool_choice == "none":
-            tools = None
-
-        messages = await helper._apply_before_chat_request_mutators(
-            chat_id=chat_id,
-            user_id=user_id,
-            session_id=session_id,
-            request_id=None,
-            persist=False,
-        )
-        response = await helper.chat_completion(
-            model=model_to_use,
-            messages=messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            max_tokens=_reentry_max_tokens(helper, chat_id, model_to_use, max_tokens_percent, messages, tools),
-            stream=stream,
-        )
-        return await handle_function_call(
+        return await _run_reentry_completion(
             helper,
             chat_id,
-            response,
             stream,
-            times + 1,
+            times,
             tools_used,
             allowed_plugins,
             user_id,
             request_context,
-            final_delivery_required,
-            model_to_use,
-            delivery_repair_attempts,
-            artifact_manifest,
-            suppressed_reentry_tools,
-            retry_plain_text_tool_intent,
-            tool_intent_repair_attempts,
-            token_accumulator,
-            failure_escalation_state,
+            final_delivery_required=final_delivery_required,
+            model_to_use=model_to_use,
+            delivery_repair_attempts=delivery_repair_attempts,
+            artifact_manifest=artifact_manifest,
+            suppressed_reentry_tools=suppressed_reentry_tools,
+            retry_plain_text_tool_intent=retry_plain_text_tool_intent,
+            tool_intent_repair_attempts=tool_intent_repair_attempts,
+            token_accumulator=token_accumulator,
+            failure_escalation_state=failure_escalation_state,
             usage_accumulator=usage_accumulator,
+            force_planner_tool=bool(plan_required and not prepared),
+            ephemeral_messages=ephemeral_messages,
+            completed_tool_calls_count=len(tool_calls),
         )
     except Exception as exc:
         logger.error('Error in function call handling error=%s', type(exc).__name__)

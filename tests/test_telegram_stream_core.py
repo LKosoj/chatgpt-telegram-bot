@@ -11,7 +11,7 @@ import pytest
 from telegram.error import BadRequest, RetryAfter, TimedOut
 
 from bot import telegram_stream
-from bot.telegram_stream import stream_to_telegram
+from bot.telegram_stream import advance_overflow_chunk, stream_to_telegram
 
 
 async def _achunks(pairs):
@@ -310,3 +310,122 @@ def test_retry_after_seconds_converts_real_retry_after_timedelta(monkeypatch):
     monkeypatch.setenv("PTB_TIMEDELTA", "true")
     exc = RetryAfter(retry_after=2)
     assert telegram_stream.retry_after_seconds(exc) == 2.0
+
+
+@pytest.mark.asyncio
+async def test_advance_overflow_chunk_no_overflow():
+    edit = AsyncMock()
+    send = AsyncMock()
+    message_ids = []
+    sent = _msg(1)
+
+    tail, last_pub, new_sent, advanced = await advance_overflow_chunk(
+        "short",
+        chunk_size=10,
+        last_published_chunk=0,
+        sent_message=sent,
+        edit=edit,
+        send=send,
+        message_ids=message_ids,
+    )
+
+    assert (tail, last_pub, new_sent, advanced) == ("short", 0, sent, False)
+    edit.assert_not_awaited()
+    send.assert_not_awaited()
+    assert message_ids == []
+
+
+@pytest.mark.asyncio
+async def test_advance_overflow_chunk_already_published_returns_tail_without_sending():
+    edit = AsyncMock()
+    send = AsyncMock()
+    message_ids = []
+    sent = _msg(2)
+
+    tail, last_pub, new_sent, advanced = await advance_overflow_chunk(
+        "aaaa\nbbbb",
+        chunk_size=6,
+        last_published_chunk=1,
+        sent_message=sent,
+        edit=edit,
+        send=send,
+        message_ids=message_ids,
+    )
+
+    assert (tail, last_pub, new_sent, advanced) == ("bbbb", 1, sent, False)
+    edit.assert_not_awaited()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_advance_overflow_chunk_edits_existing_and_opens_tail():
+    edit = AsyncMock()
+    send = AsyncMock(side_effect=[_msg(2)])
+    message_ids = [1]
+
+    tail, last_pub, new_sent, advanced = await advance_overflow_chunk(
+        "aaaa\nbbbb",
+        chunk_size=6,
+        last_published_chunk=0,
+        sent_message=_msg(1),
+        edit=edit,
+        send=send,
+        message_ids=message_ids,
+    )
+
+    assert tail == "bbbb"
+    assert last_pub == 1
+    assert new_sent.message_id == 2
+    assert advanced is True
+    edit.assert_awaited_once_with(1, "aaaa", True)
+    send.assert_awaited_once_with("bbbb", False)
+    assert message_ids == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_advance_overflow_chunk_without_existing_message_sends_both():
+    edit = AsyncMock()
+    send = AsyncMock(side_effect=[_msg(10), _msg(11)])
+    message_ids = []
+
+    tail, last_pub, new_sent, advanced = await advance_overflow_chunk(
+        "aaaa\nbbbb",
+        chunk_size=6,
+        last_published_chunk=0,
+        sent_message=None,
+        edit=edit,
+        send=send,
+        message_ids=message_ids,
+    )
+
+    assert tail == "bbbb"
+    assert last_pub == 1
+    assert new_sent.message_id == 11
+    assert advanced is True
+    edit.assert_not_awaited()
+    assert send.await_args_list == [(("aaaa", False),), (("bbbb", False),)]
+    assert message_ids == [10, 11]
+
+
+@pytest.mark.asyncio
+async def test_advance_overflow_chunk_tail_send_failure_resets_sent_message():
+    edit = AsyncMock()
+    send = AsyncMock(side_effect=[RuntimeError("boom")])
+    message_ids = [1]
+
+    tail, last_pub, new_sent, advanced = await advance_overflow_chunk(
+        "aaaa\nbbbb",
+        chunk_size=6,
+        last_published_chunk=0,
+        sent_message=_msg(1),
+        edit=edit,
+        send=send,
+        message_ids=message_ids,
+    )
+
+    assert tail == "bbbb"
+    assert last_pub == 1
+    assert new_sent is None
+    assert advanced is True
+    edit.assert_awaited_once_with(1, "aaaa", True)
+    assert message_ids == [1]

@@ -1461,8 +1461,13 @@ async def test_interpret_image_retries_plain_text_tool_intent():
     assert client.calls == 2
     assert client.create_kwargs[0]["tools"] == [tool_spec]
     assert client.create_kwargs[1]["tools"] == [tool_spec]
-    assert "Undelivered assistant text" in helper.conversations[1][-2]["content"]
-    assert stuck_text in helper.conversations[1][-2]["content"]
+    repair_message = client.create_kwargs[1]["messages"][-1]["content"]
+    assert "Undelivered assistant text" in repair_message
+    assert stuck_text in repair_message
+    assert all(
+        "Undelivered assistant text" not in str(message.get("content", ""))
+        for message in helper.conversations[1]
+    )
 
 
 @pytest.mark.asyncio
@@ -3108,7 +3113,11 @@ async def test_tool_reentry_uses_current_chat_state_key():
 
     assert out.choices[0].message.content == "done"
     assert tools_used == ()
-    assert "Undelivered assistant text" in helper.conversations[state_key][-1]["content"]
+    assert "Undelivered assistant text" in helper.client.create_kwargs[0]["messages"][-1]["content"]
+    assert all(
+        "Undelivered assistant text" not in str(message.get("content", ""))
+        for message in helper.conversations[state_key]
+    )
     assert all(
         "Undelivered assistant text" not in str(message.get("content", ""))
         for message in helper.conversations.get(1, [])
@@ -3362,8 +3371,13 @@ async def test_prompt_perfect_retries_plain_text_tool_intent_without_tools():
     assert helper.client.create_kwargs[1]["tool_choice"] == "none"
     assert len(pm.calls) == 1
     assert stuck_text != out.choices[0].message.content
-    assert "Undelivered assistant text" in helper.conversations[1][-1]["content"]
-    assert stuck_text in helper.conversations[1][-1]["content"]
+    repair_message = helper.client.create_kwargs[1]["messages"][-1]["content"]
+    assert "Undelivered assistant text" in repair_message
+    assert stuck_text in repair_message
+    assert all(
+        "Undelivered assistant text" not in str(message.get("content", ""))
+        for message in helper.conversations[1]
+    )
 
 
 @pytest.mark.asyncio
@@ -3393,7 +3407,11 @@ async def test_prompt_perfect_retries_streamed_plain_text_tool_intent():
     assert tools_used == ("prompt_perfect.optimize_prompt",)
     assert helper.client.calls == 1
     assert helper.client.create_kwargs[0]["stream"] is True
-    assert "Undelivered assistant text" in helper.conversations[1][-1]["content"]
+    assert "Undelivered assistant text" in helper.client.create_kwargs[0]["messages"][-1]["content"]
+    assert all(
+        "Undelivered assistant text" not in str(message.get("content", ""))
+        for message in helper.conversations[1]
+    )
 
 
 @pytest.mark.asyncio
@@ -3509,13 +3527,9 @@ async def test_delivery_repair_escalates_on_second_attempt():
         chat_id=1, response=response, stream=False, allowed_plugins=["All"], user_id=1
     )
 
-    user_messages = [
-        message["content"]
-        for message in helper.conversations[1]
-        if message.get("role") == "user"
-    ]
-    assert len(user_messages) >= 2, f"expected at least 2 repair messages, got {user_messages}"
-    first_repair, second_repair = user_messages[0], user_messages[1]
+    assert len(helper.client.create_kwargs) == 2
+    first_repair = helper.client.create_kwargs[0]["messages"][-1]["content"]
+    second_repair = helper.client.create_kwargs[1]["messages"][-1]["content"]
 
     assert "Undelivered assistant text:" in first_repair
     assert first_narrative in first_repair
@@ -3525,26 +3539,27 @@ async def test_delivery_repair_escalates_on_second_attempt():
     assert second_narrative in second_repair
     assert "blocked_reason" in second_repair
     assert "agent_tools.deliver_to_user" in second_repair
+    assert all(
+        "Undelivered assistant text:" not in str(message.get("content", ""))
+        and "You repeated narrative text" not in str(message.get("content", ""))
+        for message in helper.conversations[1]
+    )
 
     assert out["direct_result"]["text"] == "Готово"
     assert "agent_tools.deliver_to_user" in tools_used
 
 
-def test_tool_suppression_filters_google_function_declarations():
-    tools = {
-        "function_declarations": [
-            {"name": "prompt_perfect.optimize_prompt"},
-            {"name": "agent_tools.deliver_to_user"},
-        ]
-    }
+def test_tool_suppression_filters_openai_tool_specs():
+    tools = [
+        {"type": "function", "function": {"name": "prompt_perfect.optimize_prompt"}},
+        {"type": "function", "function": {"name": "agent_tools.deliver_to_user"}},
+    ]
 
     filtered = _filter_tools_by_name(tools, {"prompt_perfect.optimize_prompt"})
 
-    assert filtered == {
-        "function_declarations": [
-            {"name": "agent_tools.deliver_to_user"},
-        ]
-    }
+    assert filtered == [
+        {"type": "function", "function": {"name": "agent_tools.deliver_to_user"}},
+    ]
     assert _has_tool_specs(filtered) is True
     assert _has_tool_specs(_filter_tools_by_name(filtered, {"agent_tools.deliver_to_user"})) is False
 
@@ -3887,6 +3902,10 @@ async def test_skills_agent_retries_plain_text_final_response_through_delivery_t
         "Continue solving the original user task" in (message.get("content") or "")
         and "if the next step requires a tool, call that tool" in (message.get("content") or "")
         and "agent_tools.deliver_to_user" in (message.get("content") or "")
+        for message in helper.client.create_kwargs[1]["messages"]
+    )
+    assert all(
+        "Continue solving the original user task" not in (message.get("content") or "")
         for message in helper.conversations[1]
     )
 
@@ -4231,6 +4250,37 @@ async def test_delivery_grace_boundary_omits_tools_from_request_and_budget():
     assert helper.client.create_kwargs[0]["tool_choice"] == "none"
     assert "tools" not in helper.client.create_kwargs[0]
     assert budget_tools == [None]
+
+
+@pytest.mark.asyncio
+async def test_retry_missing_delivery_tool_respects_delivery_grace_boundary():
+    specs = [
+        {"type": "function", "function": {"name": "weather.get_weather"}},
+        {"type": "function", "function": {"name": "agent_tools.deliver_to_user"}},
+    ]
+    helper = _make_helper(
+        DummyPluginManager({}, specs=specs),
+        client=DummyClient([FakeResponse(content="done")]),
+    )
+    helper.config["functions_max_consecutive_calls"] = 1
+    helper.conversations[1] = [{"role": "system", "content": "agent-mode", "mode_key": "skills_agent"}]
+
+    await openai_tool_handler_module._retry_missing_delivery_tool(
+        helper,
+        chat_id=1,
+        stream=False,
+        times=1 + openai_tool_handler_module.DELIVERY_GRACE_ROUNDS,
+        tools_used=(),
+        allowed_plugins=["All"],
+        user_id=1,
+        request_context=None,
+        model_to_use="llmgateway/high",
+        delivery_repair_attempts=openai_tool_handler_module.DELIVERY_REPAIR_MAX_ATTEMPTS - 1,
+        plain_text="plain narrative",
+    )
+
+    assert helper.client.create_kwargs[0]["tool_choice"] == "none"
+    assert "tools" not in helper.client.create_kwargs[0]
 
 
 @pytest.mark.asyncio
@@ -5108,3 +5158,110 @@ async def test_ensure_session_name_with_llm_skips_short_messages():
     helper.db = _DB()
     context = {"messages": [{"role": "user", "content": "short"}]}
     await OpenAIHelper._ensure_session_name_with_llm(helper, 1, "sid", context)
+
+
+@pytest.mark.asyncio
+async def test_vision_sets_request_model_and_usage_split_non_stream():
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(255, 0, 0)).save(buf, format="PNG")
+    buf.seek(0)
+
+    pm = DummyPluginManager({}, specs=[])
+    response = FakeResponse(content="a cat", total_tokens=47)
+    response.usage = types.SimpleNamespace(prompt_tokens=40, completion_tokens=7, total_tokens=47)
+    client = DummyClient([response])
+    helper = _make_helper(pm, client=client)
+    helper.config["enable_functions"] = False
+    helper.config["vision_model"] = "llmgateway/vision-test"
+
+    answer, total_tokens = await helper.interpret_image(
+        chat_id=1,
+        fileobj=buf,
+        prompt="describe",
+        user_id=1,
+    )
+
+    assert answer == "a cat"
+    assert total_tokens == 47
+    assert helper.get_last_chat_model(1) == "llmgateway/vision-test"
+    assert helper.get_last_chat_usage_split(1) == (40, 7)
+
+
+@pytest.mark.asyncio
+async def test_vision_stream_sets_stream_options_model_and_usage_split():
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2), color=(0, 255, 0)).save(buf, format="PNG")
+    buf.seek(0)
+
+    class _UsageChunk:
+        def __init__(self, prompt_tokens, completion_tokens):
+            self.choices = []
+            self.usage = types.SimpleNamespace(
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens,
+            )
+
+    pm = DummyPluginManager({}, specs=[])
+    client = DummyClient([
+        FakeClosableAsyncStream([
+            FakeStreamItem(content="vision "),
+            FakeStreamItem(content="reply"),
+            _UsageChunk(prompt_tokens=30, completion_tokens=12),
+        ])
+    ])
+    helper = _make_helper(pm, client=client)
+    helper.config["enable_functions"] = False
+    helper.config["stream_include_usage"] = True
+    helper.config["vision_model"] = "llmgateway/vision-stream"
+
+    chunks = []
+    async for chunk in helper.interpret_image_stream(
+        chat_id=1,
+        fileobj=buf,
+        prompt="describe",
+        user_id=1,
+    ):
+        chunks.append(chunk)
+
+    assert client.create_kwargs[0]["stream_options"] == {"include_usage": True}
+    assert helper.get_last_chat_model(1) == "llmgateway/vision-stream"
+    assert helper.get_last_chat_usage_split(1) == (30, 12)
+    assert chunks[-1] == ("vision reply", "42")
+
+
+@pytest.mark.asyncio
+async def test_get_chat_response_stream_forwards_kwargs_and_avoids_redundant_db_load():
+    class _CountingDB(DummyDB):
+        def __init__(self):
+            super().__init__(context={"messages": [{"role": "system", "content": "sys"}]})
+            self.get_context_calls = 0
+
+        def get_conversation_context(self, *args, **kwargs):
+            self.get_context_calls += 1
+            return super().get_conversation_context(*args, **kwargs)
+
+    db = _CountingDB()
+    pm = DummyPluginManager({}, specs=[])
+    client = DummyClient([FakeClosableAsyncStream([FakeStreamItem(content="big answer")])])
+    helper = _make_helper(pm, db=db, client=client)
+    helper.config["enable_functions"] = False
+    helper.config["big_model_to_use"] = "llmgateway/big_context"
+
+    chunks = []
+    async for chunk in helper.get_chat_response_stream(
+        chat_id=1,
+        query="hi",
+        big_context=True,
+    ):
+        chunks.append(chunk)
+
+    assert chunks[-1][0] == "big answer"
+    assert client.create_kwargs[0]["model"] == "llmgateway/big_context"
+    # 1 call in _common_get_chat_response + 1 call in _add_to_history(user) + 1 in _add_to_history(assistant)
+    # (previously 4 because _get_chat_response_stream_locked had a redundant pre-fetch)
+    assert db.get_context_calls == 3

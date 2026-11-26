@@ -132,6 +132,11 @@ def _extract_ai_provider_response_attrs(event: dict) -> dict:
     return {key: event.get(key) for key in keys if key in event}
 
 
+def _extract_gateway_attrs(event: dict) -> dict:
+    keys = ('method', 'endpoint', 'status_code', 'duration_ms', 'attempts', 'error')
+    return {key: event.get(key) for key in keys if key in event}
+
+
 _EVENT_ATTR_EXTRACTORS = {
     _TURN_START: _extract_turn_start_attrs,
     _TURN_END: _extract_turn_end_attrs,
@@ -144,6 +149,8 @@ _EVENT_ATTR_EXTRACTORS = {
     'provider_error': _extract_provider_error_attrs,
     'retry': _extract_retry_attrs,
     'ai_provider_response': _extract_ai_provider_response_attrs,
+    'gateway_request': _extract_gateway_attrs,
+    'gateway_error': _extract_gateway_attrs,
 }
 
 

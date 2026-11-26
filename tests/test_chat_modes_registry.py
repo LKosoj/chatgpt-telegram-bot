@@ -236,3 +236,26 @@ def test_real_chat_modes_yaml_has_no_typo():
     for mode_data in modes.values():
         if isinstance(mode_data, dict):
             assert "исползуй" not in mode_data.get("prompt_start", "")
+
+
+def test_chat_modes_yml_has_no_duplicate_tools():
+    yaml_path = Path(__file__).resolve().parents[1] / "bot" / "chat_modes.yml"
+    registry = ChatModesRegistry(str(yaml_path))
+
+    duplicates = {}
+    for mode_key, mode_data in registry.all_modes().items():
+        if not isinstance(mode_data, dict):
+            continue
+        tools = mode_data.get("tools")
+        if not isinstance(tools, list):
+            continue
+        seen = set()
+        dups = []
+        for tool in tools:
+            if tool in seen:
+                dups.append(tool)
+            seen.add(tool)
+        if dups:
+            duplicates[mode_key] = dups
+
+    assert duplicates == {}

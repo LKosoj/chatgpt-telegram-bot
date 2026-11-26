@@ -78,6 +78,50 @@ async def _swallow_send(
         return current
 
 
+async def advance_overflow_chunk(
+    content: str,
+    *,
+    chunk_size: int = 4096,
+    last_published_chunk: int,
+    sent_message: Any,
+    edit: EditFn,
+    send: SendFn,
+    message_ids: list,
+) -> tuple[str, int, Any, bool]:
+    """Handle chunk-size overflow during streaming.
+
+    When ``content`` splits into more than one chunk of ``chunk_size`` and the
+    previous chunk has not yet been closed out, finalizes the closed chunk
+    (via ``edit`` if a message is already open, else ``send``) and opens a new
+    message for the growing tail chunk.
+
+    Returns ``(tail_content, last_published_chunk, sent_message, advanced)``.
+    """
+    chunks = split_into_chunks(content, chunk_size)
+    if len(chunks) <= 1:
+        return content, last_published_chunk, sent_message, False
+
+    tail = chunks[-1]
+    if last_published_chunk == len(chunks) - 1:
+        return tail, last_published_chunk, sent_message, False
+
+    last_published_chunk += 1
+    previous_chunk = chunks[-2]
+    if sent_message is not None:
+        await _swallow(edit(sent_message.message_id, previous_chunk, True))
+    else:
+        sent_message = await _swallow_send(
+            send, previous_chunk or "...", False, message_ids, sent_message
+        )
+    # Хвост открывается новым сообщением; при неудаче
+    # sent_message сбрасывается, и следующий чанк (или
+    # гарантия доставки) откроет его заново.
+    sent_message = await _swallow_send(
+        send, tail or "...", False, message_ids, None
+    )
+    return tail, last_published_chunk, sent_message, True
+
+
 async def stream_to_telegram(
     stream: AsyncIterator[tuple[str, str]],
     *,
@@ -142,26 +186,18 @@ async def stream_to_telegram(
         # Инлайн (send is None) новое сообщение открыть не может — там, как и
         # раньше, весь текст идёт в один edit без нарезки. ---
         if send is not None:
-            chunks = split_into_chunks(content, chunk_size)
-            if len(chunks) > 1:
-                content = chunks[-1]
-                if last_published_chunk != len(chunks) - 1:
-                    last_published_chunk += 1
-                    previous_chunk = chunks[-2]
-                    if sent_message is not None:
-                        await _swallow(edit(sent_message.message_id, previous_chunk, True))
-                    else:
-                        sent_message = await _swallow_send(
-                            send, previous_chunk or "...", False, message_ids, sent_message
-                        )
-                    # Хвост открывается новым сообщением; при неудаче
-                    # sent_message сбрасывается, и следующий чанк (или
-                    # гарантия доставки) откроет его заново.
-                    sent_message = await _swallow_send(
-                        send, content or "...", False, message_ids, None
-                    )
-                    pending_content = content
-                    continue
+            content, last_published_chunk, sent_message, advanced = await advance_overflow_chunk(
+                content,
+                chunk_size=chunk_size,
+                last_published_chunk=last_published_chunk,
+                sent_message=sent_message,
+                edit=edit,
+                send=send,
+                message_ids=message_ids,
+            )
+            if advanced:
+                pending_content = content
+                continue
         pending_content = content
 
         cutoff = cutoff_for(content) + backoff

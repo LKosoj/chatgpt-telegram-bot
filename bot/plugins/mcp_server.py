@@ -64,6 +64,7 @@ class MCPServerPlugin(Plugin):
     """
 
     returns_untrusted_content = True
+    has_dynamic_specs = True
 
     def __init__(self):
         """Инициализация плагина"""

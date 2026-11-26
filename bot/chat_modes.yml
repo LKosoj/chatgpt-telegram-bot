@@ -245,7 +245,6 @@ content_creator:
     - auto_tts
     - youtube_transcript
     - text_document_qa
-    - show_me_diagrams
     - reminders
 
 technical_writer:

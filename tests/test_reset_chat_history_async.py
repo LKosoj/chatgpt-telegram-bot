@@ -416,3 +416,131 @@ async def test_ask_honours_an_explicit_model_argument():
     await helper.ask("test prompt", user_id=7, model='light-model')
 
     assert helper.chat_completion.await_args.kwargs['model'] == 'light-model'
+
+
+@pytest.mark.asyncio
+async def test_async_mutators_serialize_and_allow_reentry_without_deadlock():
+    """reset_chat_history / replace_system_message / record_plugin_exchange /
+    prepare_chat_mode acquire the per-chat lock, do not deadlock on nested
+    re-entry (e.g. record_plugin_exchange -> reset_chat_history), and flush
+    deferred evictions on release."""
+    import asyncio
+
+    helper = _make_helper(saved_context=None)
+    helper.config['temperature'] = 0.2
+    helper.config['max_conversation_age_minutes'] = 60
+    helper.config['auto_chat_modes'] = False
+    helper._dispatch_before_create_session_prune = AsyncMock()
+    helper._maybe_apply_auto_chat_mode = AsyncMock()
+    helper.should_force_non_stream_first_turn_async = AsyncMock(return_value=False)
+
+    # 1. Re-entrant path: record_plugin_exchange -> reset_chat_history (no saved context)
+    await asyncio.wait_for(
+        helper.record_plugin_exchange(42, "u1", "a1"),
+        timeout=2.0,
+    )
+    assert helper._get_chat_states().peek(42).message_seq == 2
+
+    # 2. Re-entrant path: prepare_chat_mode -> reset_chat_history
+    helper.evict(42)
+    await asyncio.wait_for(
+        helper.prepare_chat_mode(42, "hello", user_id=42),
+        timeout=2.0,
+    )
+    assert 42 in helper.conversations
+
+    # 3. Concurrency + deferred eviction flushed when mutator releases lock
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original_save = helper.db.save_conversation_context_async
+
+    async def slow_save(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await original_save(*args, **kwargs)
+
+    helper.db.save_conversation_context_async = slow_save
+    task1 = asyncio.create_task(helper.replace_system_message(42, "new sys"))
+    await entered.wait()
+
+    # Evict while replace_system_message holds the lock -> must be deferred
+    assert helper._get_chat_states().evict(42) is False
+    assert helper._get_chat_states().peek(42).evict_pending is True
+
+    # A concurrent reset_chat_history must wait until task1 finishes
+    task2 = asyncio.create_task(helper.reset_chat_history(42, content="after"))
+    await asyncio.sleep(0.02)
+    assert not task2.done()
+
+    release.set()
+    await asyncio.wait_for(task1, timeout=2.0)
+    await asyncio.wait_for(task2, timeout=2.0)
+    assert helper.conversations[42] == [{"role": "system", "content": "after"}]
+    assert helper._get_chat_states().peek(42).message_seq == 0
+
+
+@pytest.mark.asyncio
+async def test_hold_chat_lock_prevents_concurrent_entry_after_deferred_evict_with_three_tasks():
+    """Regression for 3-task lock handoff race after deferred evict():
+    Task 1 holds L1 -> evict(key) -> Task 2 queues on L1 -> Task 1 releases &
+    flushes state1 -> Task 3 enters on new state2/L2. Task 2 must detect that
+    L1 is orphaned, re-acquire L2, and NEVER overlap with Task 3."""
+    import asyncio
+
+    helper = _make_helper()
+    state_key = 777
+    t1_entered = asyncio.Event()
+    t1_release = asyncio.Event()
+    active = 0
+    max_concurrent = 0
+    entered_order = []
+
+    async def task1():
+        nonlocal active, max_concurrent
+        async with helper._hold_chat_lock(state_key):
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            entered_order.append("t1")
+            t1_entered.set()
+            await t1_release.wait()
+            active -= 1
+
+    async def worker(name: str):
+        nonlocal active, max_concurrent
+        async with helper._hold_chat_lock(state_key):
+            active += 1
+            max_concurrent = max(max_concurrent, active)
+            entered_order.append(name)
+            await asyncio.sleep(0.03)
+            active -= 1
+
+    c1 = asyncio.create_task(task1())
+    await t1_entered.wait()
+
+    # Defer eviction while Task 1 holds L1
+    assert helper._get_chat_states().evict(state_key) is False
+
+    # Queue Task 2 on L1 before Task 1 releases
+    c2 = asyncio.create_task(worker("t2"))
+    await asyncio.sleep(0.01)
+
+    # Release Task 1 (which flushes state1) and immediately launch Task 3
+    t1_release.set()
+    c3 = asyncio.create_task(worker("t3"))
+
+    await asyncio.wait_for(asyncio.gather(c1, c2, c3), timeout=2.0)
+    assert max_concurrent == 1
+    assert set(entered_order) == {"t1", "t2", "t3"}
+
+
+@pytest.mark.asyncio
+async def test_hold_chat_lock_uses_raw_state_key_inside_different_chat_state_scope():
+    import asyncio
+
+    helper = _make_helper()
+    with helper.chat_state_scope("scope-a"):
+        async def _enter():
+            async with helper._hold_chat_lock("scope-b"):
+                assert helper._get_chat_states().peek("scope-b").lock.locked()
+
+        await asyncio.wait_for(_enter(), timeout=1.0)

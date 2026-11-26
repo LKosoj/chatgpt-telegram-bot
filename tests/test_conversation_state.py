@@ -327,3 +327,67 @@ async def test_field_view_lock_field_default_factory_creates_a_real_lock_per_ent
     view = _FieldView(registry, "lock", None)
     assert view[1] is state.lock
     assert isinstance(view[1], asyncio.Lock)
+
+
+# --- evict() deferred while locked & flushed on release -----------------------
+
+async def test_evict_defers_while_locked_and_flushes_on_release():
+    registry = ChatStateRegistry()
+    state = registry.get_or_create("chat-1")
+    state.history = [{"role": "user", "content": "hi"}]
+
+    async with state.lock:
+        assert registry.evict("chat-1") is False
+        assert state.evict_pending is True
+        # Still present while locked so the holder keeps using the same record/lock
+        assert registry.peek("chat-1") is state
+        assert registry.flush_pending_eviction("chat-1") is False
+
+    assert registry.flush_pending_eviction("chat-1") is True
+    assert registry.peek("chat-1") is None
+    assert len(registry) == 0
+
+
+async def test_evict_pending_is_reaped_by_peek_get_or_create_and_sweep_once_unlocked():
+    # 1. peek() drops an unlocked evict_pending record
+    registry = ChatStateRegistry()
+    s1 = registry.get_or_create("k1")
+    async with s1.lock:
+        assert registry.evict("k1") is False
+    assert registry.peek("k1") is None
+
+    # 2. get_or_create() replaces an unlocked evict_pending record with a fresh one
+    s2 = registry.get_or_create("k2")
+    s2.history = [{"role": "user", "content": "stale"}]
+    async with s2.lock:
+        assert registry.evict("k2") is False
+    fresh = registry.get_or_create("k2")
+    assert fresh is not s2
+    assert fresh.history is None
+    assert fresh.evict_pending is False
+
+    # 3. sweep() evicts an unlocked evict_pending record even if not idle or over cap
+    s3 = registry.get_or_create("k3")
+    s3.last_updated = datetime.datetime.now()
+    async with s3.lock:
+        assert registry.evict("k3") is False
+    assert registry.sweep(datetime.datetime.now(), max_age_minutes=99999) == 1
+    assert registry.peek("k3") is None
+
+
+async def test_field_view_skips_unlocked_evict_pending_entries():
+    registry = ChatStateRegistry()
+    view = _FieldView(registry, "history", None)
+    view["keep"] = [{"role": "user", "content": "ok"}]
+    view["gone"] = [{"role": "user", "content": "stale"}]
+
+    gone_state = registry.peek("gone")
+    assert gone_state is not None
+    async with gone_state.lock:
+        assert registry.evict("gone") is False
+
+    # Now unlocked with evict_pending=True: __iter__ / len / dict must stay consistent
+    # with peek() and must not raise KeyError while materializing dict(view).
+    assert list(view) == ["keep"]
+    assert len(view) == 1
+    assert dict(view) == {"keep": [{"role": "user", "content": "ok"}]}

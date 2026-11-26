@@ -220,3 +220,131 @@ async def test_summarize_window_kind_is_always_summary_regardless_of_caller():
     await mu.summarize_window(messages=[], timeout_seconds=5)
 
     assert helper.calls[0]["kind"] == "summary"
+
+
+# --- _maybe_apply_auto_chat_mode via ModelUtilities.one_shot -----------------
+
+
+def _make_auto_mode_helper(*, config: dict, response=None, delay: float = 0.0, modes: dict | None = None):
+    from bot.conversation_state import ChatStateRegistry
+    from bot.openai_helper import OpenAIHelper
+
+    helper = OpenAIHelper.__new__(OpenAIHelper)
+    helper.config = {
+        "auto_chat_modes": True,
+        "light_model": "cheap",
+        "model": "big",
+        **config,
+    }
+    helper._chat_states = ChatStateRegistry()
+    state_key = helper._chat_state_key(42)
+    helper.conversations[state_key] = [{"role": "system", "content": "original prompt"}]
+    helper._calls = []
+    helper._persisted = []
+
+    async def fake_build_prompt(query, *, chat_id, user_id):
+        return f"choose mode for: {query}"
+
+    async def fake_chat_completion(**kwargs):
+        helper._calls.append(kwargs)
+        if delay:
+            await asyncio.sleep(delay)
+        return response
+
+    async def fake_persist(*args, **kwargs):
+        helper._persisted.append((args, kwargs))
+
+    helper._build_auto_chat_mode_prompt = fake_build_prompt
+    helper.chat_completion = fake_chat_completion
+    helper.get_max_tokens = lambda model, pct, chat_id: 200
+    helper._persist_conversation_context = fake_persist
+    mode_map = modes or {"coder": {"prompt_start": "coder system prompt"}}
+    helper.chat_modes_registry = types.SimpleNamespace(
+        get_mode_by_key=lambda key: mode_map.get(key)
+    )
+    return helper, state_key
+
+
+@pytest.mark.asyncio
+async def test_auto_chat_mode_timeout_retains_current_mode_without_raising():
+    helper, state_key = _make_auto_mode_helper(
+        config={"auto_chat_mode_timeout_seconds": 0.01},
+        response=_response("coder", total_tokens=15),
+        delay=0.05,
+    )
+
+    await helper._maybe_apply_auto_chat_mode(
+        42,
+        "write python code",
+        session_id="s1",
+        parse_mode="md",
+        temperature=0.7,
+        max_tokens_percent=80,
+        user_id=1,
+    )
+
+    assert helper.conversations[state_key] == [{"role": "system", "content": "original prompt"}]
+    assert helper._chat_request_extra_tokens.get(state_key, 0) == 0
+    assert helper._persisted == []
+
+
+@pytest.mark.asyncio
+async def test_auto_chat_mode_respects_timeout_and_preserves_extra_tokens(monkeypatch):
+    helper, state_key = _make_auto_mode_helper(
+        config={"auto_chat_mode_timeout_seconds": 4.25},
+        response=_response("coder", total_tokens=33),
+    )
+    seen_timeouts = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(coro, timeout=None):
+        seen_timeouts.append(timeout)
+        return await real_wait_for(coro, timeout=timeout)
+
+    monkeypatch.setattr("bot.model_utilities.asyncio.wait_for", spy_wait_for)
+
+    await helper._maybe_apply_auto_chat_mode(
+        42,
+        "write python code",
+        session_id="s1",
+        parse_mode="md",
+        temperature=0.7,
+        max_tokens_percent=80,
+        user_id=1,
+    )
+
+    assert seen_timeouts == [4.25]
+    assert helper._calls[0]["kind"] == "auto_chat_mode"
+    assert helper._chat_request_extra_tokens[state_key] == 33
+    assert helper.conversations[state_key][0]["mode_key"] == "coder"
+    assert helper.conversations[state_key][0]["content"] == "coder system prompt"
+    assert len(helper._persisted) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_timeout", [0, -5, "bad", float("nan"), float("inf")])
+async def test_auto_chat_mode_invalid_timeout_falls_back_to_default(monkeypatch, bad_timeout):
+    helper, _ = _make_auto_mode_helper(
+        config={"auto_chat_mode_timeout_seconds": bad_timeout},
+        response=_response("coder", total_tokens=11),
+    )
+    seen_timeouts = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(coro, timeout=None):
+        seen_timeouts.append(timeout)
+        return await real_wait_for(coro, timeout=timeout)
+
+    monkeypatch.setattr("bot.model_utilities.asyncio.wait_for", spy_wait_for)
+
+    await helper._maybe_apply_auto_chat_mode(
+        42,
+        "write python code",
+        session_id="s1",
+        parse_mode="md",
+        temperature=0.7,
+        max_tokens_percent=80,
+        user_id=1,
+    )
+
+    assert seen_timeouts == [10.0]

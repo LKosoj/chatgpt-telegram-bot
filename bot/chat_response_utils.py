@@ -13,6 +13,83 @@ THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOT
 THINK_TAG_RE = re.compile(r"</?think\b[^>]*>", re.IGNORECASE)
 RAW_TOOL_RESULT_RE = re.compile(r"^Function\s+[\w.\-]+\s+returned:\s*", re.IGNORECASE)
 
+_THINK_OPEN_RE = re.compile(r"^<think(?:(?![A-Za-z0-9_])[^>]*)?>", re.IGNORECASE)
+_THINK_CLOSE_RE = re.compile(r"^</think(?:(?![A-Za-z0-9_])[^>]*)?>", re.IGNORECASE)
+_TAG_IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+
+
+class StreamingThinkTagFilter:
+    """Stateful streaming filter that strips ``<think>...</think>`` blocks across chunks."""
+
+    def __init__(self, *, max_tag_len: int = 256) -> None:
+        self._in_think: bool = False
+        self._pending: str = ""
+        self._max_tag_len: int = max_tag_len
+
+    def _is_tag_prefix(self, candidate: str, tag: str) -> bool:
+        if ">" in candidate or len(candidate) >= self._max_tag_len:
+            return False
+        lower = candidate.lower()
+        if len(lower) <= len(tag):
+            return tag.startswith(lower)
+        return lower.startswith(tag) and lower[len(tag)] not in _TAG_IDENT_CHARS
+
+    def feed(self, chunk: str) -> str:
+        if not chunk:
+            return ""
+        buf = self._pending + chunk
+        self._pending = ""
+        if not self._in_think and "<" not in buf:
+            return buf
+
+        out: list[str] = []
+        pos = 0
+        n = len(buf)
+        while pos < n:
+            lt = buf.find("<", pos)
+            if lt == -1:
+                if not self._in_think:
+                    out.append(buf[pos:])
+                break
+            if lt > pos and not self._in_think:
+                out.append(buf[pos:lt])
+            rest = buf[lt:]
+            if self._in_think:
+                m = _THINK_CLOSE_RE.match(rest)
+                if m is not None:
+                    self._in_think = False
+                    pos = lt + m.end()
+                    continue
+                if self._is_tag_prefix(rest, "</think"):
+                    self._pending = rest
+                    break
+                pos = lt + 1
+                continue
+
+            m = _THINK_OPEN_RE.match(rest)
+            if m is not None:
+                self._in_think = True
+                pos = lt + m.end()
+                continue
+            m = _THINK_CLOSE_RE.match(rest)
+            if m is not None:
+                pos = lt + m.end()
+                continue
+            if self._is_tag_prefix(rest, "<think") or self._is_tag_prefix(rest, "</think"):
+                self._pending = rest
+                break
+            out.append("<")
+            pos = lt + 1
+        return "".join(out)
+
+    def flush(self) -> str:
+        if self._in_think:
+            self._pending = ""
+            return ""
+        pending = self._pending
+        self._pending = ""
+        return pending
+
 
 def choice_message_text(choice: Any) -> str:
     message = getattr(choice, "message", None)
@@ -116,6 +193,37 @@ def leading_system_count(messages: list) -> int:
     return head_end
 
 
+def format_usage_and_plugins_footer(
+    *,
+    show_usage: bool,
+    show_plugins_used: bool,
+    bot_language: str,
+    total_tokens: int | str,
+    prompt_tokens: int | None = None,
+    completion_tokens: int | None = None,
+    plugin_names: tuple[str, ...] = (),
+) -> str:
+    """Format the optional token-usage and plugins-used footer appended to chat answers."""
+    show_plugins = show_plugins_used and len(plugin_names) > 0
+    if show_usage:
+        footer = (
+            "\n\n---\n"
+            f"💰 {str(total_tokens)} {localized_text('stats_tokens', bot_language)}"
+        )
+        if prompt_tokens is not None and completion_tokens is not None:
+            footer += (
+                f" ({str(prompt_tokens)} {localized_text('prompt', bot_language)},"
+                f" {str(completion_tokens)} "
+                f"{localized_text('completion', bot_language)})"
+            )
+        if show_plugins:
+            footer += f"\n🔌 {', '.join(plugin_names)}"
+        return footer
+    if show_plugins:
+        return f"\n\n---\n🔌 {', '.join(plugin_names)}"
+    return ""
+
+
 async def finalize_chat_answer(
     helper: Any,
     chat_id: int,
@@ -151,27 +259,24 @@ async def finalize_chat_answer(
     show_plugins_used = len(plugins_used) > 0 and helper.config["show_plugins_used"]
     plugin_names = tuple(helper.plugin_manager.get_plugin_source_name(plugin) for plugin in plugins_used)
     total_tokens = sum(token_accumulator or []) or response_total_tokens(response)
+    prompt_tokens = None
+    completion_tokens = None
     if helper.config["show_usage"]:
         usage_tokens = response_total_tokens(response)
-        answer += (
-            "\n\n---\n"
-            f"💰 {str(total_tokens)} {localized_text('stats_tokens', bot_language)}"
-        )
-        usage = response.usage
-        if (
-            total_tokens == usage_tokens
-            and usage is not None
-            and usage.prompt_tokens is not None
-            and usage.completion_tokens is not None
-        ):
-            answer += (
-                f" ({str(usage.prompt_tokens)} {localized_text('prompt', bot_language)},"
-                f" {str(usage.completion_tokens)} "
-                f"{localized_text('completion', bot_language)})"
-            )
-        if show_plugins_used:
-            answer += f"\n🔌 {', '.join(plugin_names)}"
-    elif show_plugins_used:
-        answer += f"\n\n---\n🔌 {', '.join(plugin_names)}"
+        usage = getattr(response, "usage", None)
+        raw_prompt = getattr(usage, "prompt_tokens", None)
+        raw_completion = getattr(usage, "completion_tokens", None)
+        if total_tokens == usage_tokens and raw_prompt is not None and raw_completion is not None:
+            prompt_tokens = raw_prompt
+            completion_tokens = raw_completion
+    answer += format_usage_and_plugins_footer(
+        show_usage=bool(helper.config["show_usage"]),
+        show_plugins_used=bool(show_plugins_used),
+        bot_language=bot_language,
+        total_tokens=total_tokens,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        plugin_names=plugin_names,
+    )
 
     return answer, total_tokens

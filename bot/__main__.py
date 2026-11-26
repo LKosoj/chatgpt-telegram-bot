@@ -12,7 +12,7 @@ from .instance_lock import acquire_instance_lock, InstanceLockError, default_loc
 from .pricing import load_model_token_prices
 from .plugin_manager import PluginManager
 from .openai_helper import OpenAIHelper, default_max_tokens, are_functions_available
-from .telegram_bot import ChatGPTTelegramBot
+from .telegram_bot import ChatGPTTelegramBot, DEFAULT_CREDITS_API_URL
 from .database import Database
 from .env_utils import env_bool
 from .i18n import configured_language
@@ -282,6 +282,8 @@ def main():
         # Timeouts for the cheap one-shot utility calls routed through ModelUtilities.
         'reply_intent_timeout_seconds': _parse_numeric_env('REPLY_INTENT_TIMEOUT_SECONDS', 10.0, float),
         'session_name_timeout_seconds': _parse_numeric_env('SESSION_NAME_TIMEOUT_SECONDS', 20.0, float),
+        'auto_chat_mode_timeout_seconds': _parse_numeric_env('AUTO_CHAT_MODE_TIMEOUT_SECONDS', 10.0, float, minimum=0.1),
+        'web_research_depth_timeout_seconds': _parse_numeric_env('WEB_RESEARCH_DEPTH_TIMEOUT_SECONDS', 10.0, float, minimum=0.1),
         # hindsight_* keys live in bot/plugins/hindsight_memory.py (Stage 4A migration).
         'session_log_enabled': env_bool('SESSION_LOG_ENABLED', False),
         'session_log_dir': os.environ.get('SESSION_LOG_DIR', './log'),
@@ -315,6 +317,7 @@ def main():
     telegram_config = {
         **shared,
         'token': os.environ['TELEGRAM_BOT_TOKEN'],
+        'credits_api_url': os.environ.get('CREDITS_API_URL', '').strip() or DEFAULT_CREDITS_API_URL,
         'telegram_local_mode': telegram_local_mode,
         'telegram_base_url': telegram_base_url,
         'admin_user_ids': os.environ.get('ADMIN_USER_IDS', '-'),

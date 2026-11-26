@@ -11,6 +11,8 @@ class WeatherPlugin(Plugin):
     A plugin to get the current weather and 7-day daily forecast for a location
     """
 
+    has_dynamic_specs = True
+
     def get_source_name(self) -> str:
         return "OpenMeteo"
 

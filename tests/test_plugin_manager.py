@@ -972,3 +972,242 @@ async def test_subagent_unavailable_parent_permissions_are_empty(tmp_path):
     manager = PluginManager(config={'plugins': []}, plugins_directory=str(plugin_dir))
     manager.load_plugins()
     assert manager.get_subagent_function_specs(SimpleNamespace(), 'model') == ([], set())
+
+
+def test_get_functions_specs_caches_normalized_specs_across_calls_and_lookups(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    _write_counting_plugin(plugin_dir / "counting.py")
+
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    first = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    second = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["counting"])
+    assert pm.get_plugin_name_by_function_name("counting.do") == "counting"
+    assert pm.get_spec_by_function_name("counting.do") is not None
+
+    assert first == second
+    assert pm.plugins["counting"].call_count == 1
+
+
+def test_invalidate_spec_cache_and_reinitialize_refresh_specs(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    _write_plugin(plugin_dir / "alpha.py", "AlphaPlugin", "do")
+    _write_plugin(plugin_dir / "beta.py", "BetaPlugin", "run")
+
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+    pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+
+    alpha = pm.get_plugin("alpha")
+    beta = pm.get_plugin("beta")
+    alpha.get_spec = lambda: [{
+        "name": "do",
+        "description": "updated-alpha",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    }]
+    beta.get_spec = lambda: [{
+        "name": "run",
+        "description": "updated-beta",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    }]
+
+    # Targeted invalidation refreshes only alpha (both specs cache and function index).
+    pm.get_spec_by_function_name("alpha.do")  # prime function index before invalidation
+    pm.invalidate_spec_cache("alpha")
+    assert pm.get_spec_by_function_name("alpha.do")["description"] == "updated-alpha"
+    specs = {
+        s["function"]["name"]: s["function"]["description"]
+        for s in pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    }
+    assert specs["alpha_do"] == "updated-alpha"
+    assert specs["beta_run"] == "x"
+
+    # invalidate_function_index invalidates all cached specs too.
+    pm.invalidate_function_index()
+    specs = {
+        s["function"]["name"]: s["function"]["description"]
+        for s in pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    }
+    assert specs["beta_run"] == "updated-beta"
+
+    # reinitialize reloads plugins and drops old cached specs.
+    _write_plugin(plugin_dir / "gamma.py", "GammaPlugin", "go")
+    pm.reinitialize()
+    assert pm._plugin_specs_cache == {}
+    names = [
+        s["function"]["name"]
+        for s in pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    ]
+    assert "gamma_go" in names
+
+
+def test_dynamic_spec_plugin_bypasses_spec_cache(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    (plugin_dir / "dyn.py").write_text(textwrap.dedent("""
+        from bot.plugins.plugin import Plugin
+
+        class DynPlugin(Plugin):
+            has_dynamic_specs = True
+            calls = 0
+
+            def get_source_name(self) -> str:
+                return "Dyn"
+
+            def get_spec(self):
+                DynPlugin.calls += 1
+                return [{
+                    "name": f"op_{DynPlugin.calls}",
+                    "description": "dyn",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                }]
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {"result": "ok"}
+    """), encoding="utf-8")
+
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    first = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    second = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+
+    assert [s["function"]["name"] for s in first] == ["dyn_op_1"]
+    assert [s["function"]["name"] for s in second] == ["dyn_op_2"]
+    assert pm.plugins["dyn"].calls == 2
+    assert "dyn" not in pm._plugin_specs_cache
+
+
+@pytest.mark.asyncio
+async def test_apply_mutators_respects_mode_scoped_hooks_and_disabled_plugins(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    class GlobalMutator:
+        plugin_id = "global_m"
+        mode_scoped_hooks = False
+
+        async def on_before_chat_request(self, messages, payload):
+            return [*messages, "global_m"]
+
+    class ScopedMutator:
+        plugin_id = "scoped_m"
+        mode_scoped_hooks = True
+        instantiated = 0
+
+        def __init__(self):
+            ScopedMutator.instantiated += 1
+
+        async def on_before_chat_request(self, messages, payload):
+            return [*messages, "scoped_m"]
+
+    class FakeDB:
+        def get_user_settings(self, user_id):
+            if user_id == 42:
+                return {"disabled_plugins": ["scoped_m"]}
+            return {}
+
+    pm.set_db(FakeDB())
+    pm.plugins.update({"global_m": GlobalMutator, "scoped_m": ScopedMutator})
+
+    # Out-of-mode skips scoped_m without even instantiating it; global_m still runs.
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=["other"]
+    ) == ["global_m"]
+    assert ScopedMutator.instantiated == 0
+
+    # Empty list and ["None"] also enforce mode scope.
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=[]
+    ) == ["global_m"]
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=["None"]
+    ) == ["global_m"]
+    assert ScopedMutator.instantiated == 0
+
+    # Explicitly allowing scoped_m runs both.
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=["scoped_m"]
+    ) == ["global_m", "scoped_m"]
+    assert ScopedMutator.instantiated == 1
+
+    # allowed_plugins=["All"] and None run both.
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=["All"]
+    ) == ["global_m", "scoped_m"]
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=None
+    ) == ["global_m", "scoped_m"]
+
+    # Per-user disabled_plugins takes precedence even when mode allows the plugin.
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], user_id=42, allowed_plugins=["scoped_m"]
+    ) == ["global_m"]
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], user_id=42, allowed_plugins=["All"]
+    ) == ["global_m"]
+
+
+def test_failing_get_spec_is_not_cached_and_retries_cleanly(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    (plugin_dir / "flaky.py").write_text(textwrap.dedent("""
+        from bot.plugins.plugin import Plugin
+
+        class FlakyPlugin(Plugin):
+            attempts = 0
+
+            def get_source_name(self) -> str:
+                return "Flaky"
+
+            def get_spec(self):
+                FlakyPlugin.attempts += 1
+                if FlakyPlugin.attempts == 1:
+                    raise RuntimeError("transient spec failure")
+                return [{
+                    "name": "do",
+                    "description": "recovered",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                }]
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {"result": "ok"}
+    """), encoding="utf-8")
+
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    first = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    assert first == []
+    assert "flaky" not in pm._plugin_specs_cache
+
+    second = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
+    assert [s["function"]["name"] for s in second] == ["flaky_do"]
+    assert pm.plugins["flaky"].attempts == 2
+    assert "flaky" in pm._plugin_specs_cache
+
+
+@pytest.mark.asyncio
+async def test_apply_mutators_respects_instance_level_mode_scoped_hooks(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    class InstanceScopedMutator:
+        plugin_id = "inst_scoped"
+        mode_scoped_hooks = False
+
+        def __init__(self):
+            self.mode_scoped_hooks = True
+
+        async def on_before_chat_request(self, messages, payload):
+            return [*messages, "inst_scoped"]
+
+    pm.plugins["inst_scoped"] = InstanceScopedMutator
+
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=["other"]
+    ) == []
+    assert await pm.apply_mutators(
+        "on_before_chat_request", None, [], allowed_plugins=["inst_scoped"]
+    ) == ["inst_scoped"]

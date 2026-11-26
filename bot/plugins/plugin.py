@@ -12,6 +12,8 @@ class Plugin(ABC):
     plugin_id: str | None = None
     function_prefix: str | None = None
     returns_untrusted_content: bool = False
+    has_dynamic_specs: bool = False
+    mode_scoped_hooks: bool = False
 
     def get_plugin_id(self) -> str:
         """Return stable plugin id (defaults to class name if not set)."""

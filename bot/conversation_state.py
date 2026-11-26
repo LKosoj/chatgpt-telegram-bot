@@ -58,7 +58,14 @@ class ConversationState:
     gate_fired: bool = False
     last_summary_at: int | None = None
     last_image_file_ids: str | None = None
+    message_seq: int = 0
+    evict_pending: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+def _is_state_locked(state: ConversationState) -> bool:
+    locked_fn = getattr(state.lock, "locked", None)
+    return bool(locked_fn()) if callable(locked_fn) else False
 
 
 class ChatStateRegistry:
@@ -77,6 +84,9 @@ class ChatStateRegistry:
 
     def get_or_create(self, key) -> ConversationState:
         state = self._states.get(key)
+        if state is not None and state.evict_pending and not _is_state_locked(state):
+            self._states.pop(key, None)
+            state = None
         if state is None:
             state = ConversationState()
             self._states[key] = state
@@ -86,11 +96,28 @@ class ChatStateRegistry:
     def peek(self, key) -> ConversationState | None:
         state = self._states.get(key)
         if state is not None:
+            if state.evict_pending and not _is_state_locked(state):
+                self._states.pop(key, None)
+                return None
             self._states.move_to_end(key)
         return state
 
-    def evict(self, key) -> None:
+    def evict(self, key) -> bool:
+        state = self._states.get(key)
+        if state is None:
+            return True
+        if _is_state_locked(state):
+            state.evict_pending = True
+            return False
         self._states.pop(key, None)
+        return True
+
+    def flush_pending_eviction(self, key) -> bool:
+        state = self._states.get(key)
+        if state is not None and state.evict_pending and not _is_state_locked(state):
+            self._states.pop(key, None)
+            return True
+        return False
 
     def maybe_sweep(self, now: datetime.datetime, *, max_age_minutes: float) -> int:
         """Throttled sweep -- cheap no-op unless sweep_min_interval has
@@ -110,11 +137,11 @@ class ChatStateRegistry:
         max_age = datetime.timedelta(minutes=max_age_minutes)
         for key in list(self._states.keys()):  # oldest-first
             state = self._states.get(key)
-            if state is None or state.lock.locked():
+            if state is None or _is_state_locked(state):
                 continue
             idle = state.last_updated is not None and (now - state.last_updated) > max_age
             over_cap = len(self._states) > self._max_states
-            if idle or over_cap:
+            if state.evict_pending or idle or over_cap:
                 del self._states[key]
                 evicted += 1
         return evicted
@@ -163,7 +190,8 @@ class _FieldView(MutableMapping):
         # _states mid-walk, which would raise "OrderedDict mutated during
         # iteration" on a lazy generator.
         return iter([k for k, s in self._registry._states.items()
-                     if getattr(s, self._field) is not self._unset])
+                     if not (s.evict_pending and not _is_state_locked(s))
+                     and getattr(s, self._field) is not self._unset])
 
     def __len__(self) -> int:
         return sum(1 for _ in self)

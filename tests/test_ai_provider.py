@@ -190,3 +190,64 @@ async def test_usage_keeps_missing_prompt_completion_as_none():
     ))
 
     assert response.usage == AIUsage(prompt_tokens=None, completion_tokens=None, total_tokens=5)
+
+
+@pytest.mark.asyncio
+async def test_openai_helper_accepts_custom_provider_without_double_wrapping(monkeypatch):
+    import bot.openai_helper as openai_helper_module
+    from tests.test_openai_helper_tool_calls import DummyDB, DummyPluginManager, _make_helper
+
+    base_helper = _make_helper(DummyPluginManager({}))
+    custom_provider = FakeAIProvider.text("from-custom-provider")
+    custom_provider.provider_name = "custom-fake-provider"
+
+    def _forbid_openai_compat(*args, **kwargs):
+        raise AssertionError("OpenAICompatibleProvider must not be instantiated when custom provider is injected")
+
+    monkeypatch.setattr(openai_helper_module, "OpenAICompatibleProvider", _forbid_openai_compat)
+
+    helper = openai_helper_module.OpenAIHelper(
+        config=dict(base_helper.config),
+        plugin_manager=DummyPluginManager({}),
+        db=DummyDB(),
+        provider=custom_provider,
+    )
+    assert helper._provider is custom_provider
+
+    response = await helper._timed_create_via_ai_provider(
+        kind="unit",
+        model="custom-model",
+        messages=[{"role": "user", "content": "hello"}],
+        stream=False,
+    )
+
+    assert response.text == "from-custom-provider"
+    assert len(custom_provider.requests) == 1
+    assert custom_provider.requests[0].model == "custom-model"
+
+
+def test_openai_helper_forwards_proxy_to_gateway_client(monkeypatch):
+    import bot.openai_helper as openai_helper_module
+    from tests.test_openai_helper_tool_calls import DummyDB, DummyPluginManager, _make_helper
+
+    base_helper = _make_helper(DummyPluginManager({}))
+    captured = {}
+
+    class _SpyGatewayClient:
+        def __init__(self, base_url, api_key, *, proxy=None, **kwargs):
+            captured["base_url"] = base_url
+            captured["api_key"] = api_key
+            captured["proxy"] = proxy
+
+    monkeypatch.setattr(openai_helper_module, "LLMGatewayClient", _SpyGatewayClient)
+
+    cfg = dict(base_helper.config)
+    cfg["proxy"] = "http://127.0.0.1:8888"
+    openai_helper_module.OpenAIHelper(
+        config=cfg,
+        plugin_manager=DummyPluginManager({}),
+        db=DummyDB(),
+        provider=FakeAIProvider(),
+    )
+
+    assert captured["proxy"] == "http://127.0.0.1:8888"

@@ -1,6 +1,46 @@
 from types import SimpleNamespace
 
-from bot.chat_response_utils import finalize_chat_answer, leading_system_count
+import pytest
+
+from bot.chat_response_utils import (
+    EMPTY_MODEL_RESPONSE_ERROR,
+    StreamingThinkTagFilter,
+    finalize_chat_answer,
+    first_choice_or_raise,
+    format_usage_and_plugins_footer,
+    leading_system_count,
+)
+
+
+# ---------------------------------------------------------------------------
+# first_choice_or_raise
+# ---------------------------------------------------------------------------
+
+
+def test_first_choice_or_raise_returns_first_choice():
+    c0 = SimpleNamespace(message=SimpleNamespace(content="first"))
+    c1 = SimpleNamespace(message=SimpleNamespace(content="second"))
+    response = SimpleNamespace(choices=[c0, c1])
+    assert first_choice_or_raise(response) is c0
+
+
+def test_first_choice_or_raise_raises_on_empty_choices():
+    response = SimpleNamespace(choices=[])
+    with pytest.raises(ValueError, match=EMPTY_MODEL_RESPONSE_ERROR):
+        first_choice_or_raise(response)
+
+
+def test_first_choice_or_raise_raises_on_none_response_or_none_choices():
+    with pytest.raises(ValueError, match=EMPTY_MODEL_RESPONSE_ERROR):
+        first_choice_or_raise(None)
+    with pytest.raises(ValueError, match=EMPTY_MODEL_RESPONSE_ERROR):
+        first_choice_or_raise(SimpleNamespace(choices=None))
+
+
+def test_openai_helper_reexports_first_choice_or_raise():
+    import bot.openai_helper as openai_helper_mod
+
+    assert openai_helper_mod._first_choice_or_raise is first_choice_or_raise
 
 
 # ---------------------------------------------------------------------------
@@ -159,3 +199,144 @@ async def test_finalize_chat_answer_no_plugins_used_no_footer_when_show_usage_fa
     answer, total_tokens = await finalize_chat_answer(helper, chat_id=1, response=response)
 
     assert answer == "hi"
+
+
+# ---------------------------------------------------------------------------
+# StreamingThinkTagFilter
+# ---------------------------------------------------------------------------
+
+
+def _run_filter(chunks: list[str], *, max_tag_len: int = 256) -> tuple[list[str], str]:
+    flt = StreamingThinkTagFilter(max_tag_len=max_tag_len)
+    emitted = [flt.feed(chunk) for chunk in chunks]
+    tail = flt.flush()
+    return emitted, "".join(emitted) + tail
+
+
+def test_think_filter_normal_text_fast_path():
+    emitted, full = _run_filter(["hello ", "world"])
+    assert emitted == ["hello ", "world"]
+    assert full == "hello world"
+
+
+def test_think_filter_single_chunk_block():
+    _, full = _run_filter(["<think>internal reasoning</think>final answer"])
+    assert full == "final answer"
+
+
+def test_think_filter_split_across_chunks():
+    emitted, full = _run_filter(["pre ", "<thi", "nk>sec", "ret</th", "ink> post"])
+    assert "secret" not in "".join(emitted)
+    assert full == "pre  post"
+
+
+def test_think_filter_single_char_streaming():
+    text = "hi <think>secret thoughts</think>there"
+    emitted, full = _run_filter(list(text))
+    assert "secret" not in "".join(emitted)
+    assert full == "hi there"
+
+
+def test_think_filter_case_insensitive_and_attributes():
+    _, full = _run_filter(['<THINK mode="deep" id=\'1\'>hidden</THINK >visible'])
+    assert full == "visible"
+
+
+def test_think_filter_multiple_blocks():
+    _, full = _run_filter(["a<think>1</think>b<think>2</think>c"])
+    assert full == "abc"
+
+
+def test_think_filter_unclosed_think_discarded_on_flush():
+    _, full = _run_filter(["visible", "<think>never closed", " still secret"])
+    assert full == "visible"
+
+
+def test_think_filter_stray_closing_tag_dropped():
+    _, full = _run_filter(["hello</think> world"])
+    assert full == "hello world"
+
+
+def test_think_filter_split_stray_closing_tag_dropped():
+    _, full = _run_filter(["hello</th", "ink> world"])
+    assert full == "hello world"
+
+
+def test_think_filter_angle_bracket_inside_think_block():
+    _, full = _run_filter(["<think>a < b", "</think>ok"])
+    assert full == "ok"
+
+
+@pytest.mark.parametrize(
+    "chunks, expected",
+    [
+        (["a < b"], "a < b"),
+        (["<div>hello</div>"], "<div>hello</div>"),
+        (["<thinking>keep</thinking>"], "<thinking>keep</thinking>"),
+        (["<think", "ing>keep</think", "ing>"], "<thinking>keep</thinking>"),
+        (["1 <"], "1 <"),
+    ],
+)
+def test_think_filter_preserves_benign_angle_brackets(chunks, expected):
+    _, full = _run_filter(chunks)
+    assert full == expected
+
+
+def test_think_filter_respects_max_tag_len():
+    oversized = "<think " + ("x" * 40)
+    _, full = _run_filter([oversized], max_tag_len=16)
+    assert full == oversized
+
+
+# ---------------------------------------------------------------------------
+# format_usage_and_plugins_footer
+# ---------------------------------------------------------------------------
+
+
+def test_format_usage_and_plugins_footer_variants():
+    assert format_usage_and_plugins_footer(
+        show_usage=False,
+        show_plugins_used=False,
+        bot_language="en",
+        total_tokens=10,
+    ) == ""
+
+    assert format_usage_and_plugins_footer(
+        show_usage=True,
+        show_plugins_used=False,
+        bot_language="en",
+        total_tokens=10,
+    ) == "\n\n---\n\U0001f4b0 10 tokens"
+
+    assert format_usage_and_plugins_footer(
+        show_usage=True,
+        show_plugins_used=False,
+        bot_language="en",
+        total_tokens=10,
+        prompt_tokens=3,
+        completion_tokens=7,
+    ) == "\n\n---\n\U0001f4b0 10 tokens (3 prompt, 7 completion)"
+
+    assert format_usage_and_plugins_footer(
+        show_usage=True,
+        show_plugins_used=True,
+        bot_language="en",
+        total_tokens="10",
+        plugin_names=("web", "calc"),
+    ) == "\n\n---\n\U0001f4b0 10 tokens\n\U0001f50c web, calc"
+
+    assert format_usage_and_plugins_footer(
+        show_usage=False,
+        show_plugins_used=True,
+        bot_language="en",
+        total_tokens=10,
+        plugin_names=("web",),
+    ) == "\n\n---\n\U0001f50c web"
+
+    assert format_usage_and_plugins_footer(
+        show_usage=False,
+        show_plugins_used=True,
+        bot_language="en",
+        total_tokens=10,
+        plugin_names=(),
+    ) == ""

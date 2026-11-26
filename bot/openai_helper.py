@@ -1,17 +1,16 @@
 from __future__ import annotations
 import datetime
 import logging
+import math
 import os
 import asyncio
 import uuid
 import time
 import inspect
-from contextlib import aclosing, contextmanager, nullcontext
+from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, Optional, cast
 from datetime import datetime as dt
-
-import tiktoken
 
 if TYPE_CHECKING:
     from telegram import Bot
@@ -19,14 +18,11 @@ if TYPE_CHECKING:
 from functools import lru_cache
 import json
 import httpx2
-import io
-from PIL import Image
 
 from .tool_result import artifact_entries_from_tool_response, tool_result_content
 from .utils import (
     is_direct_result,
     encode_image,
-    decode_image,
     escape_markdown,
     log_exception_shape,
     log_json_shape,
@@ -40,7 +36,26 @@ from .model_constants import (
     LLMGATEWAY_LIGHT_MODEL,
     MAX_OUTPUT_TOKENS,
 )
-from .llm_gateway_client import LLMGatewayClient, extract_image_result
+from .llm_gateway_client import LLMGatewayClient
+from .context_compaction import (
+    PRIOR_SUMMARY_PREFIX,
+    SUMMARY_WINDOW_PROMPT,
+    cap_text_with_notice,
+    check_request_budget,
+    count_messages_tokens,
+    count_vision_tokens,
+    deterministic_summary_text,
+    safe_cut_index,
+    serialize_messages_for_summary,
+    trim_conversation_with_deterministic_summary,
+)
+from .media_service import (
+    MediaService,
+    TTS_OPTIONS_CACHE_SECONDS,
+    cache_is_fresh,
+    extract_option_ids,
+    is_tts_model_id,
+)
 from .model_utilities import ModelUtilities
 from .plugins.hooks import (
     BeforeChatRequestPayload,
@@ -52,15 +67,18 @@ from .chat_modes_registry import ChatModesRegistry
 from .conversation_state import ChatStateRegistry, _FieldView, _UNSET
 from .chat_response_utils import (
     EMPTY_MODEL_RESPONSE_ERROR,
+    StreamingThinkTagFilter,
+    aggregate_usage_split,
     finalize_chat_answer,
     first_choice_or_raise as _first_choice_or_raise,
+    format_usage_and_plugins_footer,
     leading_system_count,
     required_choice_message_text as _required_choice_message_text,
     response_prompt_completion_tokens as _response_prompt_completion_tokens,
     response_total_tokens as _response_total_tokens,
 )
-from .ai_events import AIToolCall
-from .ai_provider import ProviderBadRequestError, ProviderRateLimitError
+from .ai_events import AIRunEnd, AIToolCall, event_to_log_dict
+from .ai_provider import AIProvider, ProviderBadRequestError, ProviderRateLimitError
 from .ai_providers.openai_compatible import (
     OpenAICompatibleProvider,
     build_openai_client,
@@ -82,7 +100,6 @@ from .user_settings import (
 logger = logging.getLogger(__name__)
 
 VISION_MAX_ATTEMPTS = 3
-TTS_OPTIONS_CACHE_SECONDS = 300
 TOOL_RESULTS_KEEP_FULL = 5
 TOOL_RESULT_SUMMARY_CHARS = 240
 INTERRUPTED_TOOL_RESULT_NOTICE = (
@@ -94,6 +111,36 @@ _CHAT_LOCK_BYPASS_CHAT_ID = ContextVar("openai_helper_chat_lock_bypass_chat_id",
 _CHAT_STATE_KEY = ContextVar("openai_helper_chat_state_key", default=None)
 _CHAT_STATE_SCOPE_KEY = ContextVar("openai_helper_chat_state_scope_key", default=None)
 _TURN_STATS: ContextVar[Optional[dict]] = ContextVar("openai_turn_stats", default=None)
+_SUPPRESS_AUTO_USAGE_RECORDING: ContextVar[bool] = ContextVar("openai_helper_suppress_auto_usage", default=False)
+_USAGE_CONTEXT: ContextVar[Optional[tuple[Any, Optional[str]]]] = ContextVar("openai_helper_usage_context", default=None)
+USAGE_SOURCES = frozenset({"chat", "vision", "subagent", "cron", "hindsight", "plugin", "utility"})
+
+
+def _infer_usage_source(kind: str | None) -> str:
+    if kind == "vision":
+        return "vision"
+    if kind in {"reply_intent", "session_name", "summary", "auto_chat_mode"}:
+        return "utility"
+    if kind in {"main", "empty_retry", "tool_reentry"}:
+        return "chat"
+    if kind in {"ask", "chat_completion"}:
+        return "plugin"
+    return "plugin"
+
+
+def _extract_usage_counts(usage: Any) -> tuple[int | None, int | None, int | None]:
+    if usage is None:
+        return None, None, None
+    prompt_tokens = getattr(usage, "prompt_tokens", None)
+    completion_tokens = getattr(usage, "completion_tokens", None)
+    total_tokens = getattr(usage, "total_tokens", None)
+    valid_prompt = isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool) and prompt_tokens > 0
+    valid_completion = (
+        isinstance(completion_tokens, int) and not isinstance(completion_tokens, bool) and completion_tokens > 0
+    )
+    if (total_tokens is None or total_tokens == 0) and valid_prompt and valid_completion:
+        total_tokens = prompt_tokens + completion_tokens
+    return prompt_tokens, completion_tokens, total_tokens
 
 
 class _AIProviderStreamProxy:
@@ -239,35 +286,40 @@ def are_functions_available(model: str) -> bool:
     return True
 
 
-def _read_file_bytes(path: str) -> bytes:
-    with open(path, "rb") as f:
-        return f.read()
-
-
 class OpenAIHelper:
     """
     ChatGPT helper class.
     """
 
-    def __init__(self, config: dict, plugin_manager: PluginManager, db: Database):
+    def __init__(
+        self,
+        config: dict,
+        plugin_manager: PluginManager,
+        db: Database,
+        provider: Optional[AIProvider] = None,
+    ):
         """
         Initializes the OpenAI helper class with the given configuration.
         :param config: A dictionary containing the GPT configuration
         :param plugin_manager: The plugin manager
         :param db: Database instance
+        :param provider: Optional custom AIProvider instance
         """
         proxy = config.get('proxy') or None
         self._http_client = httpx2.AsyncClient(proxy=proxy)
 
         self.api_key = config['api_key']
         self.client = build_openai_client(config, self._http_client)
-        self.gateway_client = LLMGatewayClient(config.get("openai_base", ""), config["api_key"])
-        self._provider = OpenAICompatibleProvider(
-            raw_chat_completion(lambda: self.client),
-            provider_name="chat-run-openai-compatible",
-            get_client=lambda: self.client,
-            get_gateway_client=lambda: self.gateway_client,
-        )
+        self.gateway_client = LLMGatewayClient(config.get("openai_base", ""), config["api_key"], proxy=proxy)
+        if provider is not None:
+            self._provider = provider
+        else:
+            self._provider = OpenAICompatibleProvider(
+                raw_chat_completion(lambda: self.client),
+                provider_name="chat-run-openai-compatible",
+                get_client=lambda: self.client,
+                get_gateway_client=lambda: self.gateway_client,
+            )
         validate_openai_config(config)
         self.config = dict(config)
         self.plugin_manager = plugin_manager
@@ -283,9 +335,9 @@ class OpenAIHelper:
         # _gate_fired/_last_summary_at.
         self._chat_states = ChatStateRegistry()
         self._background_tasks: set[asyncio.Task] = set()
-        self._tts_models_cache: tuple[float, list[str]] | None = None
-        self._tts_voices_cache: dict[str, tuple[float, list[str]]] = {}
+        self._media_service: MediaService | None = None
         self.bot: Bot | None = None
+        self._usage_recorder = None
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.chat_modes_registry = ChatModesRegistry(os.path.join(current_dir, 'chat_modes.yml'))
         self.chat_modes_registry.validate_tools(self.plugin_manager)
@@ -306,6 +358,8 @@ class OpenAIHelper:
         # unlike summary_timeout_seconds above, these previously had no timeout at all.
         self.config.setdefault('reply_intent_timeout_seconds', 10.0)
         self.config.setdefault('session_name_timeout_seconds', 20.0)
+        self.config.setdefault('auto_chat_mode_timeout_seconds', 10.0)
+        self.config.setdefault('web_research_depth_timeout_seconds', 10.0)
         self.config.setdefault('session_log_enabled', False)
         self.config.setdefault('session_log_dir', './log')
         self.config.setdefault('session_log_max_bytes', 10 * 1024 * 1024)
@@ -322,9 +376,97 @@ class OpenAIHelper:
             otel_service_name=self.config['session_log_otel_service_name'],
             otel_insecure=self.config['session_log_otel_insecure'],
         )
+        if hasattr(self.gateway_client, "set_session_logger"):
+            self.gateway_client.set_session_logger(self.session_logger)
         # ``ModelUtilities`` is stateless and is constructed at each call site
         # instead of being cached here: several tests build a helper via
         # ``object.__new__(OpenAIHelper)`` and would not have a cached attribute.
+
+    def set_usage_recorder(self, recorder) -> None:
+        self._usage_recorder = recorder
+
+    @contextmanager
+    def suppress_auto_usage_recording(self):
+        token = _SUPPRESS_AUTO_USAGE_RECORDING.set(True)
+        try:
+            yield
+        finally:
+            _SUPPRESS_AUTO_USAGE_RECORDING.reset(token)
+
+    @contextmanager
+    def usage_recording_scope(self, *, user_id=None, source=None, suppress: bool | None = None):
+        current = _USAGE_CONTEXT.get()
+        merged_user_id = user_id if user_id is not None else (current[0] if current is not None else None)
+        merged_source = source if source is not None else (current[1] if current is not None else None)
+        ctx_token = _USAGE_CONTEXT.set((merged_user_id, merged_source))
+        suppress_token = (
+            _SUPPRESS_AUTO_USAGE_RECORDING.set(bool(suppress))
+            if suppress is not None
+            else None
+        )
+        try:
+            yield
+        finally:
+            if suppress_token is not None:
+                _SUPPRESS_AUTO_USAGE_RECORDING.reset(suppress_token)
+            _USAGE_CONTEXT.reset(ctx_token)
+
+    def _resolve_usage_attribution(self, *, kind, usage_user_id=None, usage_source=None):
+        ctx = _USAGE_CONTEXT.get()
+        resolved_user_id = usage_user_id if usage_user_id is not None else (ctx[0] if ctx is not None else None)
+        if resolved_user_id is None:
+            trace = get_trace()
+            resolved_user_id = getattr(trace, 'user_id', None) if trace is not None else None
+        resolved_source = usage_source if usage_source is not None else (ctx[1] if ctx is not None else None)
+        if not resolved_source:
+            resolved_source = _infer_usage_source(kind)
+        return resolved_user_id, resolved_source
+
+    async def _maybe_record_usage(
+        self,
+        *,
+        kind,
+        model,
+        usage,
+        usage_user_id=None,
+        usage_source=None,
+    ) -> None:
+        recorder = getattr(self, '_usage_recorder', None)
+        if recorder is None or _SUPPRESS_AUTO_USAGE_RECORDING.get() or usage is None:
+            return
+        prompt_tokens, completion_tokens, total_tokens = _extract_usage_counts(usage)
+        if not isinstance(total_tokens, int) or isinstance(total_tokens, bool) or total_tokens <= 0:
+            return
+        user_id, source = self._resolve_usage_attribution(
+            kind=kind,
+            usage_user_id=usage_user_id,
+            usage_source=usage_source,
+        )
+        if user_id is None:
+            logger.debug(
+                "Skipping automatic usage recording: unresolved user_id kind=%s model=%s total_tokens=%s",
+                kind,
+                model,
+                total_tokens,
+            )
+            return
+        try:
+            await recorder(
+                user_id,
+                total_tokens,
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                source=source,
+                kind=kind,
+            )
+        except Exception as exc:
+            logger.warning(
+                "Automatic usage recording failed kind=%s source=%s error=%s",
+                kind,
+                source,
+                log_exception_shape(exc),
+            )
 
     async def classify_reply_intent(self, user_text: str, replied_message_kind: str) -> str:
         """
@@ -428,6 +570,8 @@ class OpenAIHelper:
         response_format: dict | None = None,
         extra_headers: dict | None = None,
         kind: str = 'chat_completion',
+        usage_user_id=None,
+        usage_source: str | None = None,
         **extra,
     ):
         """Low-level chat completion through the configured chat-response path.
@@ -459,9 +603,18 @@ class OpenAIHelper:
         )
         if extra:
             kwargs.update(extra)
-        return await self._create_chat_response_completion(kind=kind, **kwargs)
+        usage_kwargs: dict[str, Any] = {}
+        if usage_user_id is not None:
+            usage_kwargs["usage_user_id"] = usage_user_id
+        if usage_source is not None:
+            usage_kwargs["usage_source"] = usage_source
+        return await self._create_chat_response_completion(
+            kind=kind,
+            **usage_kwargs,
+            **kwargs,
+        )
 
-    async def _timed_create(self, *, kind, **kwargs):
+    async def _timed_create(self, *, kind, usage_user_id=None, usage_source=None, **kwargs):
         """Wrapper around client.chat.completions.create: measures duration,
         writes an llm_call event to session_logger (when a trace is active),
         and updates per-turn aggregates. For stream=True duration = TTFB,
@@ -482,11 +635,21 @@ class OpenAIHelper:
         try:
             response = await self._provider.create_response(self._ai_provider_request_from_kwargs(kwargs))
         except Exception as exc:
-            logger.error(
-                "LLM request failed request_id=%s kind=%s model=%s duration_ms=%d error_type=%s",
-                trace.turn_id if trace else None, kind, kwargs.get('model'),
-                int((time.monotonic() - start) * 1000), type(exc).__name__,
-            )
+            duration_ms = int((time.monotonic() - start) * 1000)
+            if trace is None:
+                bg_user_id, bg_source = self._resolve_usage_attribution(
+                    kind=kind, usage_user_id=usage_user_id, usage_source=usage_source,
+                )
+                logger.error(
+                    "LLM request failed background=True kind=%s model=%s user_id=%s source=%s duration_ms=%d error_type=%s",
+                    kind, kwargs.get('model'), bg_user_id, bg_source, duration_ms, type(exc).__name__,
+                )
+            else:
+                logger.error(
+                    "LLM request failed request_id=%s kind=%s model=%s duration_ms=%d error_type=%s",
+                    trace.turn_id, kind, kwargs.get('model'),
+                    duration_ms, type(exc).__name__,
+                )
             if slog is not None and get_trace() is not None:
                 slog.record({
                     'type': 'llm_error',
@@ -497,14 +660,26 @@ class OpenAIHelper:
                 })
             raise
         duration_ms = int((time.monotonic() - start) * 1000)
-        logger.info("LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
-                    trace.turn_id if trace else None, kind, kwargs.get('model'), duration_ms)
+        is_stream = bool(kwargs.get('stream'))
+        usage = getattr(response, 'usage', None) if not is_stream else None
+        if trace is None:
+            bg_user_id, bg_source = self._resolve_usage_attribution(
+                kind=kind, usage_user_id=usage_user_id, usage_source=usage_source,
+            )
+            p_tok, c_tok, t_tok = _extract_usage_counts(usage)
+            logger.info(
+                "LLM request completed background=True kind=%s model=%s user_id=%s source=%s "
+                "prompt_tokens=%s completion_tokens=%s total_tokens=%s duration_ms=%d",
+                kind, kwargs.get('model'), bg_user_id, bg_source, p_tok, c_tok, t_tok, duration_ms,
+            )
+        else:
+            logger.info("LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
+                        trace.turn_id, kind, kwargs.get('model'), duration_ms)
         stats = _TURN_STATS.get()
         if stats is not None:
             stats['round_trips'] += 1
             stats['llm_ms'] += duration_ms
         if slog is not None and get_trace() is not None:
-            is_stream = bool(kwargs.get('stream'))
             event = {
                 'type': 'llm_call', 'kind': kind,
                 'model': kwargs.get('model'),
@@ -516,7 +691,6 @@ class OpenAIHelper:
             }
             if not is_stream:
                 try:
-                    usage = getattr(response, 'usage', None)
                     if usage is not None:
                         event['prompt_tokens'] = getattr(usage, 'prompt_tokens', None)
                         event['completion_tokens'] = getattr(usage, 'completion_tokens', None)
@@ -538,6 +712,14 @@ class OpenAIHelper:
                 except Exception:
                     pass
             slog.record(event)
+        if not is_stream:
+            await self._maybe_record_usage(
+                kind=kind,
+                model=kwargs.get('model'),
+                usage=usage,
+                usage_user_id=usage_user_id,
+                usage_source=usage_source,
+            )
         return response
 
     def _ai_provider_request_from_kwargs(self, kwargs: dict[str, Any]):
@@ -553,6 +735,8 @@ class OpenAIHelper:
             "max_tokens",
             "response_format",
             "extra_headers",
+            "usage_user_id",
+            "usage_source",
         }
         extra = {
             key: value
@@ -572,19 +756,145 @@ class OpenAIHelper:
             extra=extra,
         )
 
-    async def _timed_create_via_ai_provider(self, *, kind, **kwargs):
+    async def _timed_provider_stream(self, *, kind, request, kwargs, usage_user_id=None, usage_source=None):
+        from .ai_events import AIResponseEnd, AIToolCallReceived
+
+        start = time.monotonic()
+        slog = getattr(self, 'session_logger', None)
+        if slog is not None and get_trace() is not None:
+            slog.record({
+                'type': 'llm_request',
+                'kind': kind,
+                'model': kwargs.get('model'),
+                'payload': kwargs,
+            })
+        trace = get_trace()
+        logger.info(
+            "LLM request request_id=%s kind=%s model=%s stream=%s tools_count=%d",
+            trace.turn_id if trace else None,
+            kind,
+            kwargs.get('model'),
+            bool(kwargs.get('stream')),
+            len(kwargs.get('tools') or []),
+        )
+        first_finish_reason = None
+        last_usage = None
+        final_tool_calls = None
+        received_tool_calls = []
+        try:
+            async for event in self._provider.stream_response(request):
+                if isinstance(event, AIToolCallReceived):
+                    received_tool_calls.append(event.tool_call)
+                elif isinstance(event, AIResponseEnd):
+                    if first_finish_reason is None:
+                        first_finish_reason = event.finish_reason
+                    if event.usage is not None:
+                        last_usage = event.usage
+                    if final_tool_calls is None and event.message is not None and event.message.tool_calls:
+                        final_tool_calls = event.message.tool_calls
+                yield event
+        except Exception as exc:
+            duration_ms = int((time.monotonic() - start) * 1000)
+            if trace is None:
+                bg_user_id, bg_source = self._resolve_usage_attribution(
+                    kind=kind, usage_user_id=usage_user_id, usage_source=usage_source,
+                )
+                logger.error(
+                    "LLM request failed background=True kind=%s model=%s user_id=%s source=%s duration_ms=%d error_type=%s",
+                    kind,
+                    kwargs.get('model'),
+                    bg_user_id,
+                    bg_source,
+                    duration_ms,
+                    type(exc).__name__,
+                )
+            else:
+                logger.error(
+                    "LLM request failed request_id=%s kind=%s model=%s duration_ms=%d error_type=%s",
+                    trace.turn_id,
+                    kind,
+                    kwargs.get('model'),
+                    duration_ms,
+                    type(exc).__name__,
+                )
+            if slog is not None and get_trace() is not None:
+                slog.record({
+                    'type': 'llm_error',
+                    'kind': kind,
+                    'model': kwargs.get('model'),
+                    'error': str(exc),
+                    'payload': kwargs,
+                })
+            raise
+        duration_ms = int((time.monotonic() - start) * 1000)
+        if trace is None:
+            bg_user_id, bg_source = self._resolve_usage_attribution(
+                kind=kind, usage_user_id=usage_user_id, usage_source=usage_source,
+            )
+            p_tok, c_tok, t_tok = _extract_usage_counts(last_usage)
+            logger.info(
+                "LLM request completed background=True kind=%s model=%s user_id=%s source=%s "
+                "prompt_tokens=%s completion_tokens=%s total_tokens=%s duration_ms=%d",
+                kind,
+                kwargs.get('model'),
+                bg_user_id,
+                bg_source,
+                p_tok,
+                c_tok,
+                t_tok,
+                duration_ms,
+            )
+        else:
+            logger.info(
+                "LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
+                trace.turn_id,
+                kind,
+                kwargs.get('model'),
+                duration_ms,
+            )
+        stats = _TURN_STATS.get()
+        if stats is not None:
+            stats['round_trips'] += 1
+            stats['llm_ms'] += duration_ms
+        if slog is not None and get_trace() is not None:
+            tcs = final_tool_calls if final_tool_calls is not None else tuple(received_tool_calls)
+            event = {
+                'type': 'llm_call',
+                'kind': kind,
+                'model': kwargs.get('model'),
+                'duration_ms': duration_ms,
+                'stream': bool(kwargs.get('stream')),
+                'prompt_tokens': getattr(last_usage, 'prompt_tokens', None) if last_usage is not None else None,
+                'completion_tokens': getattr(last_usage, 'completion_tokens', None) if last_usage is not None else None,
+                'total_tokens': getattr(last_usage, 'total_tokens', None) if last_usage is not None else None,
+                'finish_reason': first_finish_reason,
+                'tools_count': len(kwargs.get('tools') or []),
+                'tool_calls_returned': len(tcs) if tcs else 0,
+                'response_tool_calls': [
+                    {
+                        'tool_call_id': getattr(tc, 'id', None),
+                        'name': getattr(tc, 'name', None),
+                        'arguments': getattr(tc, 'arguments', None),
+                    }
+                    for tc in tcs
+                ] if tcs else [],
+            }
+            slog.record(event)
+        await self._maybe_record_usage(
+            kind=kind,
+            model=kwargs.get('model'),
+            usage=last_usage,
+            usage_user_id=usage_user_id,
+            usage_source=usage_source,
+        )
+
+    async def _timed_create_via_ai_provider(self, *, kind, usage_user_id=None, usage_source=None, **kwargs):
         from dataclasses import replace
         from .ai_events import AIProviderError, event_to_log_dict
         from .ai_provider import collect_ai_response
-        from .ai_providers.openai_compatible import OpenAICompatibleProvider
 
-        async def create_chat_completion(**provider_kwargs):
-            return await self._timed_create(kind=kind, **provider_kwargs)
-
-        provider = OpenAICompatibleProvider(
-            create_chat_completion,
-            provider_name="chat-run-openai-compatible",
-        )
+        provider = self._provider
+        provider_name = getattr(provider, "provider_name", type(provider).__name__)
         request = self._ai_provider_request_from_kwargs(kwargs)
         offered_tool_names = frozenset(
             spec.get("function", {}).get("name")
@@ -598,9 +908,18 @@ class OpenAIHelper:
             forced_name = (request.tool_choice.get("function") or {}).get("name")
             offered_tool_names &= frozenset([forced_name]) if forced_name else frozenset()
         slog = getattr(self, 'session_logger', None)
+        usage_kwargs: dict[str, Any] = {}
+        if usage_user_id is not None:
+            usage_kwargs["usage_user_id"] = usage_user_id
+        if usage_source is not None:
+            usage_kwargs["usage_source"] = usage_source
         if kwargs.get("stream"):
             try:
-                raw_response = await provider.create_response(request)
+                raw_response = await self._timed_create(
+                    kind=kind,
+                    **usage_kwargs,
+                    **kwargs,
+                )
             except Exception as exc:
                 if slog is not None and get_trace() is not None:
                     slog.record(event_to_log_dict(AIProviderError(
@@ -608,20 +927,25 @@ class OpenAIHelper:
                         recoverable=False,
                         data={
                             "kind": kind,
-                            "provider": provider.provider_name,
+                            "provider": provider_name,
                         },
                     )))
                 raise
             return _AIProviderStreamProxy(
                 raw_response,
                 kind=kind,
-                provider=provider.provider_name,
+                provider=provider_name,
                 session_logger=slog,
                 offered_tool_names=offered_tool_names,
             )
         try:
             provider_response = await collect_ai_response(
-                provider.stream_response(request)
+                self._timed_provider_stream(
+                    kind=kind,
+                    request=request,
+                    kwargs=kwargs,
+                    **usage_kwargs,
+                )
             )
         except Exception as exc:
             if slog is not None and get_trace() is not None:
@@ -630,7 +954,7 @@ class OpenAIHelper:
                     recoverable=False,
                     data={
                         "kind": kind,
-                        "provider": provider.provider_name,
+                        "provider": provider_name,
                     },
                 )))
             raise
@@ -650,7 +974,7 @@ class OpenAIHelper:
             slog.record({
                 "type": "ai_provider_response",
                 "kind": kind,
-                "provider": provider.provider_name,
+                "provider": provider_name,
                 "text_chars": len(provider_response.text or ""),
                 "tool_call_count": len(provider_response.tool_calls),
                 "error_count": len(provider_response.errors),
@@ -658,8 +982,17 @@ class OpenAIHelper:
             })
         return replace(provider_response, offered_tool_names=offered_tool_names)
 
-    async def _create_chat_response_completion(self, *, kind, **kwargs):
-        return await self._timed_create_via_ai_provider(kind=kind, **kwargs)
+    async def _create_chat_response_completion(self, *, kind, usage_user_id=None, usage_source=None, **kwargs):
+        usage_kwargs: dict[str, Any] = {}
+        if usage_user_id is not None:
+            usage_kwargs["usage_user_id"] = usage_user_id
+        if usage_source is not None:
+            usage_kwargs["usage_source"] = usage_source
+        return await self._timed_create_via_ai_provider(
+            kind=kind,
+            **usage_kwargs,
+            **kwargs,
+        )
 
     async def _save_conversation_context(
         self,
@@ -758,9 +1091,12 @@ class OpenAIHelper:
             return  # db.ensure_session_name_async уже поставит короткий fallback
         user_message = text
         try:
-            session_name, _tokens = await self.generate_session_name(
-                user_id, user_message, session_id
-            )
+            scope_fn = getattr(self, "usage_recording_scope", None)
+            scope = scope_fn(user_id=user_id, source='utility', suppress=False) if callable(scope_fn) else nullcontext()
+            with scope:
+                session_name, _tokens = await self.generate_session_name(
+                    user_id, user_message, session_id
+                )
         except Exception as exc:
             logger.warning(
                 "ensure_session_name: LLM generation failed error=%s",
@@ -826,6 +1162,8 @@ class OpenAIHelper:
                 temperature=0.6,
                 stream=False,
                 json_mode=json_mode,
+                kind='ask',
+                usage_user_id=user_id,
             )
             content = _required_choice_message_text(_first_choice_or_raise(response))
             if not skip_history:
@@ -835,12 +1173,22 @@ class OpenAIHelper:
             logger.error("Error in ask method error=%s", type(e).__name__)
             raise
 
-    def _begin_turn(self, chat_id, query, request_id, session_id, user_id, conversation_state_key=None):
+    def _begin_turn(
+        self,
+        chat_id,
+        query,
+        request_id,
+        session_id,
+        user_id,
+        conversation_state_key=None,
+        *,
+        autonomous: bool = False,
+    ):
         """Shared reentrant-check + turn-state setup for get_chat_response()
         and get_chat_response_stream(). Returns (state_key, token, turn_id,
-        trace_token, stats_token, slog); each caller runs its own matching
-        `finally` cleanup, since the two entry points differ there (the
-        stream variant also records a final assistant_response first).
+        trace_token, stats_token, usage_ctx_token, slog); each caller runs its
+        own matching `finally` cleanup, since the two entry points differ there
+        (the stream variant also records a final assistant_response first).
         """
         if _CHAT_STATE_KEY.get() is not None:
             raise RuntimeError(
@@ -857,10 +1205,11 @@ class OpenAIHelper:
         turn_id = request_id or uuid.uuid4().hex
         trace_token = set_trace(user_id, session_id, turn_id)
         stats_token = _TURN_STATS.set({'round_trips': 0, 'llm_ms': 0, 'mutator_ms': 0, 'start': time.monotonic()})
+        usage_ctx_token = _USAGE_CONTEXT.set((user_id or chat_id, 'cron' if autonomous else 'chat'))
         slog = getattr(self, 'session_logger', None)
         if slog is not None and get_trace() is not None:
             slog.record({'type': 'turn_start', 'user_message': query, 'model_requested': self.config.get('model'), 'chat_id': chat_id})
-        return state_key, token, turn_id, trace_token, stats_token, slog
+        return state_key, token, turn_id, trace_token, stats_token, usage_ctx_token, slog
 
     async def get_chat_response(
         self,
@@ -889,8 +1238,14 @@ class OpenAIHelper:
             if session_id is None:
                 session_id = request_context.session_id
 
-        state_key, token, turn_id, trace_token, stats_token, slog = self._begin_turn(
-            chat_id, query, request_id, session_id, user_id, conversation_state_key,
+        state_key, token, turn_id, trace_token, stats_token, usage_ctx_token, slog = self._begin_turn(
+            chat_id,
+            query,
+            request_id,
+            session_id,
+            user_id,
+            conversation_state_key,
+            autonomous=bool(getattr(request_context, 'autonomous', False)),
         )
         try:
             if self._chat_lock_bypass_enabled(chat_id):
@@ -904,8 +1259,7 @@ class OpenAIHelper:
                     **kwargs,
                 )
             else:
-                lock = await self._chat_lock(state_key)
-                async with lock:
+                async with self._hold_chat_lock(state_key):
                     result = await self._get_chat_response_locked(
                         chat_id=chat_id,
                         query=query,
@@ -921,6 +1275,7 @@ class OpenAIHelper:
             return result
         finally:
             self._emit_turn_end(stats_token, user_id, session_id)
+            _USAGE_CONTEXT.reset(usage_ctx_token)
             clear_trace(trace_token)
             _CHAT_STATE_KEY.reset(token)
 
@@ -976,13 +1331,19 @@ class OpenAIHelper:
             if session_id is None:
                 session_id = request_context.session_id
 
-        state_key, token, turn_id, trace_token, stats_token, slog = self._begin_turn(
-            chat_id, query, request_id, session_id, user_id, conversation_state_key,
+        state_key, token, turn_id, trace_token, stats_token, usage_ctx_token, slog = self._begin_turn(
+            chat_id,
+            query,
+            request_id,
+            session_id,
+            user_id,
+            conversation_state_key,
+            autonomous=bool(getattr(request_context, 'autonomous', False)),
         )
         final_answer = None
         direct_chunk = None
         try:
-            lock = nullcontext() if self._chat_lock_bypass_enabled(chat_id) else await self._chat_lock(state_key)
+            lock = nullcontext() if self._chat_lock_bypass_enabled(chat_id) else self._hold_chat_lock(state_key)
             async with lock, aclosing(self._get_chat_response_stream_locked(
                 chat_id=chat_id,
                 query=query,
@@ -990,6 +1351,7 @@ class OpenAIHelper:
                 user_id=user_id,
                 request_context=request_context,
                 mode_prepared=mode_prepared,
+                **kwargs,
             )) as chunks:
                 async for chunk in chunks:
                     if is_direct_result(chunk[0]):
@@ -1002,10 +1364,16 @@ class OpenAIHelper:
             if slog is not None and isinstance(final_answer, str) and get_trace() is not None:
                 slog.record({'type': 'assistant_response', 'text': final_answer})
             self._emit_turn_end(stats_token, user_id, session_id)
+            _USAGE_CONTEXT.reset(usage_ctx_token)
             clear_trace(trace_token)
             _CHAT_STATE_KEY.reset(token)
         if direct_chunk is not None:
             yield direct_chunk
+
+    def _record_run_end(self, reason: str) -> None:
+        slog = getattr(self, "session_logger", None)
+        if slog is not None and get_trace() is not None:
+            slog.record(event_to_log_dict(AIRunEnd(reason=reason)))
 
     async def _get_chat_response_stream_locked(
         self,
@@ -1015,48 +1383,46 @@ class OpenAIHelper:
         user_id,
         request_context,
         mode_prepared=False,
+        **kwargs,
     ):
         state_key = self._chat_state_key(chat_id)
         # Reset per-request skills_agent gate flag so it doesn't persist
         # across user-initiated requests.
         self._gate_fired.pop(state_key, None)
         plugins_used = ()
+        run_end_recorded = False
+
+        def _record_run_end_once(reason: str) -> None:
+            nonlocal run_end_recorded
+            if not run_end_recorded:
+                run_end_recorded = True
+                self._record_run_end(reason)
+
         try:
             logger.info(f'Starting chat response stream for chat_id={chat_id}')
-
-            # Проверяем, инициализирован ли контекст разговора
-            saved_context, parse_mode, temperature, max_tokens_percent, session_id = (
-                await self._db_call("get_conversation_context", chat_id, session_id)
-            )
-            loaded_session_id = self.loaded_conversation_sessions.get(state_key)
-            session_changed = state_key in self.loaded_conversation_sessions and loaded_session_id != session_id
-            if state_key not in self.conversations or session_changed:
-                logger.info(f'Initializing conversation context for chat_id={chat_id}')
-                
-                if saved_context and 'messages' in saved_context:
-                    # Если есть сохраненный контекст в БД, используем его
-                    self.conversations[state_key] = self._messages_without_image_payloads(saved_context['messages'])
-                else:
-                    # Если нет контекста в БД, начинаем новый чат
-                    await self.reset_chat_history(chat_id, session_id=session_id)
-                self.loaded_conversation_sessions[state_key] = session_id
-
             logger.info('Getting chat response from model')
             try:
                 # Вызов с учетом возможного отсутствия session_id
                 response = await self._common_get_chat_response(
-                    chat_id, 
-                    query, 
-                    stream=True, 
+                    chat_id,
+                    query,
+                    stream=True,
                     session_id=session_id,
                     user_id=user_id,
                     mode_prepared=mode_prepared,
+                    **kwargs,
                 )
             except Exception as e:
                 self._chat_request_extra_tokens.pop(state_key, None)
                 logger.error("Error getting chat response error=%s", type(e).__name__)
+                _record_run_end_once("error")
                 yield f"Error: {str(e)}", '0'
                 return
+
+            if session_id is None:
+                state = self._get_chat_states().peek(state_key)
+                if state is not None and state.session_id is not _UNSET:
+                    session_id = state.session_id
 
             model_to_use = self._chat_request_models.get(state_key)
             extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
@@ -1074,20 +1440,27 @@ class OpenAIHelper:
                     )
                     if is_direct_result(response):
                         tokens_used = extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
+                        _record_run_end_once("direct_result")
                         yield response, str(tokens_used)
                         return
                 except Exception as e:
                     logger.error("Error in function call error=%s", type(e).__name__)
+                    _record_run_end_once("error")
                     yield f"Error in function call: {str(e)}", '0'
                     return
 
             answer = ''
             stream_usage_split = None
+            think_filter = StreamingThinkTagFilter()
 
             try:
                 async for chunk in response:
                     if is_direct_result(chunk):
-                        yield chunk, str(extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use))
+                        direct_tokens = str(
+                            extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
+                        )
+                        _record_run_end_once("direct_result")
+                        yield chunk, direct_tokens
                         return
                     # With stream_options={'include_usage': True} the API ends
                     # the stream with a choice-less chunk carrying the real
@@ -1099,12 +1472,22 @@ class OpenAIHelper:
                         continue
                     content_delta = stream_chunk_text_delta(chunk)
                     if content_delta:
-                        answer += content_delta
-                        yield answer, 'not_finished'
+                        visible_delta = think_filter.feed(content_delta)
+                        if visible_delta:
+                            answer += visible_delta
+                            yield answer, 'not_finished'
             except Exception as e:
                 logger.error("Error processing response stream error=%s", type(e).__name__)
+                tail = think_filter.flush()
+                if tail:
+                    answer += tail
+                tokens_used = (
+                    extra_tokens + self._estimate_stream_tokens(chat_id, answer, model_to_use)
+                    if answer
+                    else None
+                )
+                _record_run_end_once("error")
                 if answer:
-                    tokens_used = extra_tokens + self._estimate_stream_tokens(chat_id, answer, model_to_use)
                     yield answer, str(tokens_used)
                 return
             finally:
@@ -1112,6 +1495,9 @@ class OpenAIHelper:
                 if callable(close_stream):
                     await close_stream()
 
+            tail = think_filter.flush()
+            if tail:
+                answer += tail
             plugins_used = getattr(response, "tools_used", plugins_used)
             answer = answer.strip()
             if not answer:
@@ -1137,18 +1523,23 @@ class OpenAIHelper:
 
             show_plugins_used = len(plugins_used) > 0 and self.config['show_plugins_used']
             plugin_names = tuple(self.plugin_manager.get_plugin_source_name(plugin) for plugin in plugins_used)
-            if self.config['show_usage']:
-                answer += f"\n\n---\n💰 {tokens_used} {localized_text('stats_tokens', self.config['bot_language'])}"
-                if show_plugins_used:
-                    answer += f"\n🔌 {', '.join(plugin_names)}"
-            elif show_plugins_used:
-                answer += f"\n\n---\n🔌 {', '.join(plugin_names)}"
+            answer += format_usage_and_plugins_footer(
+                show_usage=bool(self.config['show_usage']),
+                show_plugins_used=bool(show_plugins_used),
+                bot_language=self.config['bot_language'],
+                total_tokens=tokens_used,
+                plugin_names=plugin_names,
+            )
 
+            _record_run_end_once("completed")
             yield answer, tokens_used
 
         except Exception as e:
             self._chat_request_extra_tokens.pop(self._chat_state_key(chat_id), None)
             logger.error("Error in chat response stream error=%s", type(e).__name__)
+            if run_end_recorded:
+                return
+            _record_run_end_once("error")
             # Yield an error message or handle it gracefully
             yield f"Error generating response: {str(e)}", '0'
 
@@ -1240,21 +1631,26 @@ class OpenAIHelper:
             query, chat_id=chat_id, user_id=user_id
         )
         try:
-            response = await self.chat_completion(
-                model=model_to_use,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "Ты маршрутизатор режимов работы. Возвращай только ключ режима без пояснений.",
-                    },
-                    {"role": "user", "content": auto_mode_prompt},
-                ],
-                temperature=0.0,
-                max_tokens=self.get_max_tokens(model_to_use, 20, chat_id),
-                stream=False,
-            )
-        except Exception as exc:
-            logger.warning("Auto mode selection failed; retaining current mode error=%s", type(exc).__name__)
+            timeout_seconds = float(self.config.get('auto_chat_mode_timeout_seconds', 10.0))
+        except (TypeError, ValueError):
+            timeout_seconds = 10.0
+        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            timeout_seconds = 10.0
+        response = await ModelUtilities(self).one_shot(
+            kind='auto_chat_mode',
+            model=model_to_use,
+            messages=[
+                {
+                    "role": "system",
+                    "content": "Ты маршрутизатор режимов работы. Возвращай только ключ режима без пояснений.",
+                },
+                {"role": "user", "content": auto_mode_prompt},
+            ],
+            timeout_seconds=timeout_seconds,
+            temperature=0.0,
+            max_tokens=self.get_max_tokens(model_to_use, 20, chat_id),
+        )
+        if response is None:
             return
         mode_tokens = _response_total_tokens(response)
         if mode_tokens:
@@ -1409,7 +1805,10 @@ class OpenAIHelper:
                     )
                     summarized = False
                 if not summarized:
-                    self._fallback_trim_with_summary(state_key)
+                    token_budget = max(1, int(self._context_window(model_to_use) * 0.95) - max_tokens)
+                    self._fallback_trim_with_summary(
+                        state_key, model=model_to_use, token_budget=token_budget
+                    )
                 token_count = self.__count_tokens(self.conversations[state_key], model_to_use)
 
             logger.info(f"Model: {model_to_use}")
@@ -1716,6 +2115,7 @@ class OpenAIHelper:
                 for call in history_tool_calls
             ],
         })
+        self._get_chat_states().get_or_create(state_key).message_seq += 1
 
     def _mode_from_system_message(self, system_message: dict[str, Any] | None) -> dict[str, Any] | None:
         if not system_message:
@@ -1825,21 +2225,22 @@ class OpenAIHelper:
     async def prepare_chat_mode(self, chat_id, query, user_id, session_id=None, conversation_state_key=None):
         """Load and choose the first-turn mode before deciding whether to stream."""
         state_key = conversation_state_key or self._chat_state_key(chat_id)
-        with self._with_chat_state(state_key):
-            saved, parse_mode, temperature, max_tokens_percent, session_id = await self._db_call(
-                "get_conversation_context", chat_id, session_id
-            )
-            state = self._get_chat_states().peek(state_key)
-            if state is None or state.history is None or state.session_id != session_id:
-                if saved and 'messages' in saved:
-                    self.load_session(chat_id, session_id, saved['messages'])
-                else:
-                    await self.reset_chat_history(chat_id, session_id=session_id)
-            await self._maybe_apply_auto_chat_mode(
-                chat_id, query, session_id=session_id, parse_mode=parse_mode,
-                temperature=temperature, max_tokens_percent=max_tokens_percent, user_id=user_id,
-            )
-            return await self.should_force_non_stream_first_turn_async(chat_id, user_id, session_id=session_id)
+        async with self._acquire_chat_lock(chat_id, state_key=state_key):
+            with self._with_chat_state(state_key):
+                saved, parse_mode, temperature, max_tokens_percent, session_id = await self._db_call(
+                    "get_conversation_context", chat_id, session_id
+                )
+                state = self._get_chat_states().peek(state_key)
+                if state is None or state.history is None or state.session_id != session_id:
+                    if saved and 'messages' in saved:
+                        self.load_session(chat_id, session_id, saved['messages'])
+                    else:
+                        await self.reset_chat_history(chat_id, session_id=session_id)
+                await self._maybe_apply_auto_chat_mode(
+                    chat_id, query, session_id=session_id, parse_mode=parse_mode,
+                    temperature=temperature, max_tokens_percent=max_tokens_percent, user_id=user_id,
+                )
+                return await self.should_force_non_stream_first_turn_async(chat_id, user_id, session_id=session_id)
 
     def _add_function_call_to_history(
         self,
@@ -1994,151 +2395,70 @@ class OpenAIHelper:
         )
         return response
 
+    def _get_media_service(self) -> MediaService:
+        """Lazily creates and returns this instance's MediaService, safe when
+        tests build OpenAIHelper via object.__new__ (bypassing __init__)."""
+        service = self.__dict__.get('_media_service')
+        if service is None:
+            service = MediaService(
+                get_provider=lambda: self._provider,
+                get_gateway_client=lambda: self.gateway_client,
+                get_config=lambda: self.config,
+                get_bot=lambda: self.bot,
+                log=logger,
+            )
+            self.__dict__['_media_service'] = service
+        return service
+
+    @property
+    def _tts_models_cache(self) -> tuple[float, list[str]] | None:
+        return self._get_media_service()._tts_models_cache
+
+    @_tts_models_cache.setter
+    def _tts_models_cache(self, value: tuple[float, list[str]] | None) -> None:
+        self._get_media_service()._tts_models_cache = value
+
+    @property
+    def _tts_voices_cache(self) -> dict[str, tuple[float, list[str]]]:
+        return self._get_media_service()._tts_voices_cache
+
+    @_tts_voices_cache.setter
+    def _tts_voices_cache(self, value: dict[str, tuple[float, list[str]]]) -> None:
+        self._get_media_service()._tts_voices_cache = value
+
     async def generate_image(self, prompt: str) -> tuple[str, str]:
-        """
-        Generates an image from the given prompt using DALL·E model.
-        :param prompt: The prompt to send to the model
-        :return: The image URL and the image size
-        """
-        bot_language = self.config['bot_language']
-        try:
-            image_args = {
-                "prompt": prompt,
-                "n": 1,
-                "model": self.config.get("image_model"),
-                "size": self.config["image_size"],
-                "extra_headers": { "X-Title": "tgBot" },
-            }
-            if not str(image_args["model"]).startswith("llmgateway/"):
-                image_args["quality"] = self.config["image_quality"]
-                image_args["style"] = self.config["image_style"]
-
-            response = await self._provider.generate_image(**image_args)
-
-            response_data = getattr(response, "data", None) or []
-            if len(response_data) == 0:
-                logger.error(
-                    "No response from GPT: response_type=%s data_count=%d",
-                    type(response).__name__,
-                    len(response_data),
-                )
-                raise Exception(
-                    f"⚠️ _{localized_text('error', bot_language)}._ "
-                    f"⚠️\n{localized_text('try_again', bot_language)}."
-                )
-
-            image_value, _image_format = extract_image_result(response)
-            return image_value, self.config['image_size']
-        except Exception as e:
-            raise Exception(f"⚠️ _{localized_text('error', bot_language)}._ ⚠️\n{str(e)}") from e
+        """Generates an image from the given prompt using DALL·E model."""
+        return await self._get_media_service().generate_image(prompt)
 
     async def raw_generate_image(self, **kwargs):
-        """Low-level image-generate call returning the raw SDK response object
-        (not the (value, size) tuple generate_image() returns). Exists for
-        plugins that need extract_image_result()'s raw url/b64_json/path shape
-        directly, e.g. bot/plugins/stable_diffusion.py."""
-        return await self._provider.generate_image(**kwargs)
+        """Low-level image-generate call returning the raw SDK response object."""
+        return await self._get_media_service().raw_generate_image(**kwargs)
 
     async def edit_telegram_image(self, prompt: str, file_id: str) -> tuple[str, str]:
-        """
-        Edits a Telegram image by downloading it and sending it to the LLMGateway image edit endpoint.
-        """
-        bot_language = self.config['bot_language']
-        try:
-            image_bytes = await self.download_file_as_bytes(file_id)
-            response = await self.gateway_client.image_edit_file(
-                prompt,
-                image_bytes,
-                model=cast(str, self.config.get("image_model")),
-            )
-            return extract_image_result(response)
-        except Exception as e:
-            raise Exception(f"⚠️ _{localized_text('error', bot_language)}._ ⚠️\n{str(e)}") from e
+        """Edits a Telegram image by downloading it and sending it to the LLMGateway image edit endpoint."""
+        return await self._get_media_service().edit_telegram_image(
+            prompt,
+            file_id,
+            download_file_fn=self.download_file_as_bytes,
+        )
 
     @staticmethod
     def _cache_is_fresh(cache_entry: tuple[float, list[str]] | None) -> bool:
-        return bool(cache_entry and time.monotonic() - cache_entry[0] < TTS_OPTIONS_CACHE_SECONDS)
+        return cache_is_fresh(cache_entry)
 
     @staticmethod
     def _extract_option_ids(payload: Any, preferred_keys: tuple[str, ...]) -> list[str]:
-        if hasattr(payload, "model_dump"):
-            payload = payload.model_dump()
-
-        candidates: list[Any] = []
-        if isinstance(payload, dict):
-            for key in preferred_keys:
-                if key in payload:
-                    candidates.append(payload[key])
-            if "data" in payload:
-                candidates.append(payload["data"])
-        elif isinstance(payload, list):
-            candidates.append(payload)
-        else:
-            data = getattr(payload, "data", None)
-            if data is not None:
-                candidates.append(data)
-
-        values: list[str] = []
-        index = 0
-        while index < len(candidates):
-            candidate = candidates[index]
-            index += 1
-            if isinstance(candidate, dict):
-                for key in preferred_keys:
-                    nested = candidate.get(key)
-                    if nested is not None:
-                        candidates.append(nested)
-                continue
-            if not isinstance(candidate, list):
-                continue
-            for item in candidate:
-                if isinstance(item, str):
-                    values.append(item)
-                    continue
-                if isinstance(item, dict):
-                    value = item.get("id") or item.get("name") or item.get("voice")
-                else:
-                    value = getattr(item, "id", None) or getattr(item, "name", None)
-                if value:
-                    values.append(str(value))
-
-        return sorted({value.strip() for value in values if value and value.strip()})
+        return extract_option_ids(payload, preferred_keys)
 
     @staticmethod
     def _is_tts_model_id(model_id: str) -> bool:
-        lowered = model_id.lower()
-        return "tts" in lowered or "speech" in lowered or "silero" in lowered
+        return is_tts_model_id(model_id)
 
     async def get_available_tts_models(self) -> list[str]:
-        cache_entry = self._tts_models_cache
-        if cache_entry is not None and self._cache_is_fresh(cache_entry):
-            return list(cache_entry[1])
-        try:
-            response = await self._provider.list_models()
-            models = [
-                model
-                for model in self._extract_option_ids(response, ("models",))
-                if self._is_tts_model_id(model)
-            ]
-        except Exception as exc:
-            logger.warning("Failed to load TTS models from API error=%s", log_exception_shape(exc))
-            return []
-        self._tts_models_cache = (time.monotonic(), models)
-        return list(models)
+        return await self._get_media_service().get_available_tts_models()
 
     async def get_available_tts_voices(self, model: str | None = None) -> list[str]:
-        model_to_use = cast(str, model or self.config.get('tts_model'))
-        cache_entry = self._tts_voices_cache.get(model_to_use)
-        if cache_entry is not None and self._cache_is_fresh(cache_entry):
-            return list(cache_entry[1])
-        try:
-            response = await self.gateway_client.audio_voices(model_to_use)
-            voices = self._extract_option_ids(response, ("voices",))
-        except Exception as exc:
-            logger.warning("Failed to load TTS voices from API error=%s", log_exception_shape(exc))
-            return []
-        self._tts_voices_cache[model_to_use] = (time.monotonic(), voices)
-        return list(voices)
+        return await self._get_media_service().get_available_tts_voices(model=model)
 
     def get_user_tts_model(self, user_id: int | None = None) -> str:
         settings = get_user_settings(self.db, user_id)
@@ -2165,52 +2485,16 @@ class OpenAIHelper:
         return voice or str(self.config['tts_voice']).lower()
 
     async def generate_speech(self, text: str, user_id: int | None = None) -> tuple[Any, int]:
-        """
-        Generates an audio from the given text using TTS model.
-        :param prompt: The text to send to the model
-        :return: The audio in bytes and the text size
-        """
-        bot_language = self.config['bot_language']
-        try:
-            response = await self._provider.speech(
-                model=await self.get_user_tts_model_async(user_id),
-                voice=(await self.get_user_tts_voice_async(user_id)).lower(),
-                input=text,
-                response_format=self.config.get('tts_response_format', 'wav'),
-                extra_headers={ "X-Title": "tgBot" },
-            )
-
-            temp_file = io.BytesIO()
-            try:
-                temp_file.write(response.read())
-                temp_file.seek(0)
-                return temp_file, len(text)
-            except Exception:
-                temp_file.close()
-                raise
-        except Exception as e:
-            error_message = escape_markdown(str(e))
-            raise Exception(f"⚠️ _{localized_text('error', bot_language)}._ ⚠️\n{error_message}") from e
+        """Generates an audio from the given text using TTS model."""
+        return await self._get_media_service().generate_speech(
+            text,
+            resolve_model=lambda: self.get_user_tts_model_async(user_id),
+            resolve_voice=lambda: self.get_user_tts_voice_async(user_id),
+        )
 
     async def transcribe(self, filename):
-        """
-        Transcribes the audio file using the Whisper model.
-        """
-        try:
-            audio_bytes = await asyncio.to_thread(_read_file_bytes, filename)
-            prompt_text = self.config['whisper_prompt']
-            result = await self._provider.transcribe(
-                model=self.config.get('transcription_model'),
-                file=(os.path.basename(filename), audio_bytes),
-                prompt=prompt_text,
-                response_format="text",
-                extra_headers={ "X-Title": "tgBot" },
-            )
-            return result
-        except Exception as e:
-            logger.error("Error in transcription request error=%s", log_exception_shape(e))
-            error_message = escape_markdown(str(e))
-            raise Exception(f"⚠️ _{localized_text('error', self.config['bot_language'])}._ ⚠️\n{error_message}") from e
+        """Transcribes the audio file using the Whisper model."""
+        return await self._get_media_service().transcribe(filename)
 
     async def __common_get_chat_response_vision(
         self,
@@ -2289,7 +2573,16 @@ class OpenAIHelper:
                     )
                     summarized = False
                 if not summarized:
-                    self._fallback_trim_with_summary(state_key)
+                    vision_token_budget = max(
+                        1, self._context_window(vision_model) - self.config['vision_max_tokens']
+                    )
+                    self._fallback_trim_with_summary(
+                        state_key, model=vision_model, token_budget=vision_token_budget
+                    )
+
+            vision_state = self._get_chat_states().get_or_create(state_key)
+            vision_state.request_model = vision_model
+            vision_state.usage_split = None
 
             message = {'role':'user', 'content':content}
 
@@ -2304,6 +2597,9 @@ class OpenAIHelper:
                 'stream': stream,
                 'extra_headers': { "X-Title": "tgBot" },
             }
+
+            if common_args.get('stream') and self.config.get('stream_include_usage'):
+                common_args['stream_options'] = {'include_usage': True}
 
 
             if self.config['enable_functions']:
@@ -2408,8 +2704,7 @@ class OpenAIHelper:
         """
         state_key, token = self._begin_simple_turn(chat_id, conversation_state_key)
         try:
-            lock = await self._chat_lock(state_key)
-            async with lock:
+            async with self._hold_chat_lock(state_key):
                 return await self._interpret_image_locked(
                     chat_id,
                     fileobj,
@@ -2443,8 +2738,7 @@ class OpenAIHelper:
     ):
         state_key, token = self._begin_simple_turn(chat_id, conversation_state_key)
         try:
-            lock = await self._chat_lock(state_key)
-            async with lock:
+            async with self._hold_chat_lock(state_key):
                 return await self._interpret_images_locked(
                     chat_id,
                     fileobjs,
@@ -2457,84 +2751,106 @@ class OpenAIHelper:
             _CHAT_STATE_KEY.reset(token)
 
     async def _interpret_images_locked(self, chat_id, fileobjs, prompt, user_id=None, image_file_ids=None, session_id=None):
-        state_key = self._chat_state_key(chat_id)
-        prompt = self.config['vision_prompt'] if prompt is None else prompt
-        fileobjs = list(fileobjs or [])
-        if not fileobjs:
-            raise ValueError("No images provided for vision request")
+        run_end_recorded = False
+        try:
+            state_key = self._chat_state_key(chat_id)
+            prompt = self.config['vision_prompt'] if prompt is None else prompt
+            fileobjs = list(fileobjs or [])
+            if not fileobjs:
+                raise ValueError("No images provided for vision request")
 
-        content = [{'type': 'text', 'text': prompt}]
-        for fileobj in fileobjs:
-            image = encode_image(fileobj)
-            content.append({
-                'type': 'image_url',
-                'image_url': {'url': image, 'detail': self.config['vision_detail']},
-            })
+            content = [{'type': 'text', 'text': prompt}]
+            for fileobj in fileobjs:
+                image = encode_image(fileobj)
+                content.append({
+                    'type': 'image_url',
+                    'image_url': {'url': image, 'detail': self.config['vision_detail']},
+                })
 
-        last_error = None
-        token_accumulator = []
-        for attempt in range(1, VISION_MAX_ATTEMPTS + 1):
-            snapshot = self._snapshot_chat_state(chat_id)
-            try:
-                response = await self.__common_get_chat_response_vision(
-                    chat_id,
-                    content,
-                    user_id=user_id,
-                    image_file_id=image_file_ids,
-                    session_id=session_id,
-                )
-            except Exception as exc:
-                last_error = exc
-                self._chat_request_extra_tokens.pop(state_key, None)
-            else:
-                extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
-                if extra_tokens:
-                    token_accumulator.append(extra_tokens)
-                plugins_used = ()
-                if self.config['enable_functions']:
-                    allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
-                    request_context = RequestContext(
-                        chat_id=chat_id,
-                        user_id=user_id or chat_id,
-                        session_id=session_id,
-                    )
-                    response, plugins_used = await self._handle_function_call(
-                        chat_id,
-                        response,
-                        allowed_plugins=allowed_plugins,
-                        user_id=user_id or chat_id,
-                        request_context=request_context,
-                        model_to_use=self.config['vision_model'],
-                        retry_plain_text_tool_intent=True,
-                        token_accumulator=token_accumulator,
-                    )
-                    if is_direct_result(response):
-                        return response, sum(token_accumulator)
-                else:
-                    response_tokens = _response_total_tokens(response)
-                    if response_tokens:
-                        token_accumulator.append(response_tokens)
+            last_error = None
+            token_accumulator = []
+            usage_accumulator: list[dict[str, int] | None] = []
+            for attempt in range(1, VISION_MAX_ATTEMPTS + 1):
+                snapshot = self._snapshot_chat_state(chat_id)
                 try:
-                    return await self._interpret_image_text_response(
+                    response = await self.__common_get_chat_response_vision(
                         chat_id,
-                        response,
-                        plugins_used,
-                        token_accumulator=token_accumulator,
+                        content,
+                        user_id=user_id,
+                        image_file_id=image_file_ids,
                         session_id=session_id,
                     )
-                except ValueError as exc:
+                except Exception as exc:
                     last_error = exc
-            if attempt < VISION_MAX_ATTEMPTS:
-                logger.warning(
-                    "Vision request attempt %s/%s failed for chat_id=%s error=%s",
-                    attempt,
-                    VISION_MAX_ATTEMPTS,
-                    chat_id,
-                    type(last_error).__name__ if isinstance(last_error, Exception) else "<no exception>",
-                )
-                self._restore_chat_state(chat_id, snapshot)
-        self._chat_request_extra_tokens.pop(state_key, None)
-        raise last_error or ValueError(EMPTY_MODEL_RESPONSE_ERROR)
+                    self._chat_request_extra_tokens.pop(state_key, None)
+                else:
+                    extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
+                    if extra_tokens:
+                        token_accumulator.append(extra_tokens)
+                    plugins_used = ()
+                    if self.config['enable_functions']:
+                        allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
+                        request_context = RequestContext(
+                            chat_id=chat_id,
+                            user_id=user_id or chat_id,
+                            session_id=session_id,
+                        )
+                        response, plugins_used = await self._handle_function_call(
+                            chat_id,
+                            response,
+                            allowed_plugins=allowed_plugins,
+                            user_id=user_id or chat_id,
+                            request_context=request_context,
+                            model_to_use=self.config['vision_model'],
+                            retry_plain_text_tool_intent=True,
+                            token_accumulator=token_accumulator,
+                            usage_accumulator=usage_accumulator,
+                        )
+                        if is_direct_result(response):
+                            self._get_chat_states().get_or_create(state_key).usage_split = aggregate_usage_split(
+                                token_accumulator, usage_accumulator
+                            )
+                            self._record_run_end("direct_result")
+                            run_end_recorded = True
+                            return response, sum(token_accumulator)
+                    else:
+                        response_tokens = _response_total_tokens(response)
+                        if response_tokens:
+                            token_accumulator.append(response_tokens)
+                        response_split = _response_prompt_completion_tokens(response)
+                        if response_split is not None:
+                            usage_accumulator.append(response_split)
+                    try:
+                        result = await self._interpret_image_text_response(
+                            chat_id,
+                            response,
+                            plugins_used,
+                            token_accumulator=token_accumulator,
+                            session_id=session_id,
+                        )
+                        self._get_chat_states().get_or_create(state_key).usage_split = aggregate_usage_split(
+                            token_accumulator, usage_accumulator
+                        )
+                        self._record_run_end("completed")
+                        run_end_recorded = True
+                        return result
+                    except ValueError as exc:
+                        last_error = exc
+                if attempt < VISION_MAX_ATTEMPTS:
+                    logger.warning(
+                        "Vision request attempt %s/%s failed for chat_id=%s error=%s",
+                        attempt,
+                        VISION_MAX_ATTEMPTS,
+                        chat_id,
+                        type(last_error).__name__ if isinstance(last_error, Exception) else "<no exception>",
+                    )
+                    self._restore_chat_state(chat_id, snapshot)
+            self._chat_request_extra_tokens.pop(state_key, None)
+            raise last_error or ValueError(EMPTY_MODEL_RESPONSE_ERROR)
+        except Exception:
+            if not run_end_recorded:
+                self._record_run_end("error")
+            raise
 
     async def _interpret_image_text_response(self, chat_id, response, plugins_used=(), token_accumulator=None, session_id=None):
         return await finalize_chat_answer(
@@ -2562,8 +2878,7 @@ class OpenAIHelper:
         state_key, token = self._begin_simple_turn(chat_id, conversation_state_key)
         direct_chunk = None
         try:
-            lock = await self._chat_lock(state_key)
-            async with lock, aclosing(self._interpret_image_stream_locked(
+            async with self._hold_chat_lock(state_key), aclosing(self._interpret_image_stream_locked(
                 chat_id,
                 fileobj,
                 prompt,
@@ -2582,92 +2897,135 @@ class OpenAIHelper:
             yield direct_chunk
 
     async def _interpret_image_stream_locked(self, chat_id, fileobj, prompt, user_id=None, image_file_id=None, session_id=None):
-        state_key = self._chat_state_key(chat_id)
-        image = encode_image(fileobj)
-        prompt = self.config['vision_prompt'] if prompt is None else prompt
+        run_end_recorded = False
 
-        content = [{'type':'text', 'text':prompt}, {'type':'image_url', \
-                    'image_url': {'url':image, 'detail':self.config['vision_detail'] } }]
+        def _record_run_end_once(reason: str) -> None:
+            nonlocal run_end_recorded
+            if not run_end_recorded:
+                run_end_recorded = True
+                self._record_run_end(reason)
 
-        extra_tokens = 0
         try:
-            response = await self.__common_get_chat_response_vision(
-                chat_id,
-                content,
-                stream=True,
-                user_id=user_id,
-                image_file_id=image_file_id,
-                session_id=session_id,
-            )
-        finally:
-            extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
+            state_key = self._chat_state_key(chat_id)
+            image = encode_image(fileobj)
+            prompt = self.config['vision_prompt'] if prompt is None else prompt
 
-        
+            content = [{'type':'text', 'text':prompt}, {'type':'image_url', \
+                        'image_url': {'url':image, 'detail':self.config['vision_detail'] } }]
 
-        if self.config['enable_functions']:
-            allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
-            request_context = RequestContext(
-                chat_id=chat_id,
-                user_id=user_id or chat_id,
-                session_id=session_id,
-            )
-            response, plugins_used = await self._handle_function_call(
-                chat_id,
-                response,
-                stream=True,
-                allowed_plugins=allowed_plugins,
-                user_id=user_id or chat_id,
-                request_context=request_context,
-                model_to_use=self.config['vision_model'],
-                retry_plain_text_tool_intent=True,
-            )
-            if is_direct_result(response):
-                yield response, str(
+            extra_tokens = 0
+            plugins_used = ()
+            try:
+                response = await self.__common_get_chat_response_vision(
+                    chat_id,
+                    content,
+                    stream=True,
+                    user_id=user_id,
+                    image_file_id=image_file_id,
+                    session_id=session_id,
+                )
+            finally:
+                extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
+
+            if self.config['enable_functions']:
+                allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
+                request_context = RequestContext(
+                    chat_id=chat_id,
+                    user_id=user_id or chat_id,
+                    session_id=session_id,
+                )
+                response, plugins_used = await self._handle_function_call(
+                    chat_id,
+                    response,
+                    stream=True,
+                    allowed_plugins=allowed_plugins,
+                    user_id=user_id or chat_id,
+                    request_context=request_context,
+                    model_to_use=self.config['vision_model'],
+                    retry_plain_text_tool_intent=True,
+                )
+                if is_direct_result(response):
+                    direct_tokens = str(
+                        self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
+                    )
+                    _record_run_end_once("direct_result")
+                    yield response, direct_tokens
+                    return
+
+            answer = ''
+            stream_usage_split = None
+            think_filter = StreamingThinkTagFilter()
+            try:
+                async for chunk in response:
+                    if is_direct_result(chunk):
+                        direct_tokens = str(
+                            self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
+                        )
+                        _record_run_end_once("direct_result")
+                        yield chunk, direct_tokens
+                        return
+                    chunk_split = _response_prompt_completion_tokens(chunk)
+                    if chunk_split is not None:
+                        stream_usage_split = chunk_split
+                    if not stream_chunk_has_choice(chunk):
+                        continue
+                    content_delta = stream_chunk_text_delta(chunk)
+                    if content_delta:
+                        visible_delta = think_filter.feed(content_delta)
+                        if visible_delta:
+                            answer += visible_delta
+                            yield answer, 'not_finished'
+            except Exception as e:
+                logger.error("Error processing vision response stream error=%s", type(e).__name__)
+                tail = think_filter.flush()
+                if tail:
+                    answer += tail
+                partial_tokens = (
+                    str(self._estimate_stream_tokens(chat_id, answer, self.config['vision_model']) + extra_tokens)
+                    if answer
+                    else None
+                )
+                _record_run_end_once("error")
+                if answer:
+                    yield answer, partial_tokens
+                return
+            finally:
+                close_stream = getattr(response, "aclose", None)
+                if callable(close_stream):
+                    await close_stream()
+            tail = think_filter.flush()
+            if tail:
+                answer += tail
+            plugins_used = getattr(response, "tools_used", plugins_used)
+            answer = answer.strip()
+            if not answer:
+                raise ValueError(EMPTY_MODEL_RESPONSE_ERROR)
+            await self._add_to_history(chat_id, role="assistant", content=answer, session_id=session_id)
+            if stream_usage_split is not None and not plugins_used:
+                self._get_chat_states().get_or_create(state_key).usage_split = (
+                    stream_usage_split["prompt"],
+                    stream_usage_split["completion"],
+                )
+                tokens_used = str(
+                    extra_tokens + stream_usage_split["prompt"] + stream_usage_split["completion"]
+                )
+            else:
+                tokens_used = str(
                     self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
                 )
-                return
 
-        answer = ''
-        try:
-            async for chunk in response:
-                if is_direct_result(chunk):
-                    yield chunk, str(self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens)
-                    return
-                if not stream_chunk_has_choice(chunk):
-                    continue
-                content_delta = stream_chunk_text_delta(chunk)
-                if content_delta:
-                    answer += content_delta
-                    yield answer, 'not_finished'
-        except Exception as e:
-            logger.error("Error processing vision response stream error=%s", type(e).__name__)
-            if answer:
-                yield answer, str(
-                    self._estimate_stream_tokens(chat_id, answer, self.config['vision_model']) + extra_tokens
-                )
-            return
-        finally:
-            close_stream = getattr(response, "aclose", None)
-            if callable(close_stream):
-                await close_stream()
-        answer = answer.strip()
-        if not answer:
-            raise ValueError(EMPTY_MODEL_RESPONSE_ERROR)
-        await self._add_to_history(chat_id, role="assistant", content=answer, session_id=session_id)
-        tokens_used = str(
-            self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
-        )
+            answer += format_usage_and_plugins_footer(
+                show_usage=bool(self.config['show_usage']),
+                show_plugins_used=False,
+                bot_language=self.config['bot_language'],
+                total_tokens=tokens_used,
+            )
 
-        #show_plugins_used = len(plugins_used) > 0 and self.config['show_plugins_used']
-        #plugin_names = tuple(self.plugin_manager.get_plugin_source_name(plugin) for plugin in plugins_used)
-        if self.config['show_usage']:
-            answer += f"\n\n---\n💰 {tokens_used} {localized_text('stats_tokens', self.config['bot_language'])}"
-        #     if show_plugins_used:
-        #         answer += f"\n🔌 {', '.join(plugin_names)}"
-        # elif show_plugins_used:
-        #     answer += f"\n\n---\n🔌 {', '.join(plugin_names)}"
-
-        yield answer, tokens_used
+            _record_run_end_once("completed")
+            yield answer, tokens_used
+        except Exception:
+            _record_run_end_once("error")
+            raise
 
     @staticmethod
     def _messages_with_language_instruction(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3052,6 +3410,33 @@ class OpenAIHelper:
         """
         return self._get_chat_states().get_or_create(self._chat_state_key(chat_id)).lock
 
+    @asynccontextmanager
+    async def _hold_chat_lock(self, state_key):
+        while True:
+            lock = self._get_chat_states().get_or_create(state_key).lock
+            await lock.acquire()
+            if self._get_chat_states().get_or_create(state_key).lock is lock:
+                break
+            lock.release()
+        try:
+            yield
+        finally:
+            lock.release()
+            self._get_chat_states().flush_pending_eviction(state_key)
+
+    @asynccontextmanager
+    async def _acquire_chat_lock(self, chat_id, state_key=None):
+        effective_key = state_key if state_key is not None else self._chat_state_key(chat_id)
+        if self._chat_lock_bypass_enabled(chat_id) or _CHAT_STATE_KEY.get() == effective_key:
+            yield effective_key
+            return
+        async with self._hold_chat_lock(effective_key):
+            token = _CHAT_STATE_KEY.set(effective_key)
+            try:
+                yield effective_key
+            finally:
+                _CHAT_STATE_KEY.reset(token)
+
     def _chat_state_key(self, chat_id):
         return _CHAT_STATE_KEY.get() or _CHAT_STATE_SCOPE_KEY.get() or chat_id
 
@@ -3133,23 +3518,23 @@ class OpenAIHelper:
         Returns the session_id it was saved under (or None on failure), like
         _save_conversation_context.
         """
-        state_key = self._chat_state_key(chat_id)
-        current_context = self.conversations.get(state_key) or []
-        session_id = self.loaded_conversation_sessions.get(state_key)
-        system_message: dict = {"role": "system", "content": content}
-        if mode_key is not None:
-            system_message["mode_key"] = mode_key
-        if current_context and current_context[0].get('role') == 'system':
-            current_context[0] = system_message
-        else:
-            current_context.insert(0, system_message)
-        self.conversations[state_key] = current_context
-        if temperature is None:
-            temperature = self.config['temperature']
-        return await self._save_conversation_context(
-            chat_id, {'messages': current_context}, parse_mode, temperature,
-            max_tokens_percent, session_id,
-        )
+        async with self._acquire_chat_lock(chat_id) as state_key:
+            current_context = self.conversations.get(state_key) or []
+            session_id = self.loaded_conversation_sessions.get(state_key)
+            system_message: dict = {"role": "system", "content": content}
+            if mode_key is not None:
+                system_message["mode_key"] = mode_key
+            if current_context and current_context[0].get('role') == 'system':
+                current_context[0] = system_message
+            else:
+                current_context.insert(0, system_message)
+            self.conversations[state_key] = current_context
+            if temperature is None:
+                temperature = self.config['temperature']
+            return await self._save_conversation_context(
+                chat_id, {'messages': current_context}, parse_mode, temperature,
+                max_tokens_percent, session_id,
+            )
 
     def evict(self, chat_id) -> None:
         """Public wrapper for _clear_chat_state: drops all per-chat state for
@@ -3338,65 +3723,66 @@ class OpenAIHelper:
             created, prune the oldest sessions for the user; pass False from
             summarise-overflow paths so we don't cascade old-session deletes.
         """
-        try:
-            state_key = self._chat_state_key(chat_id)
-            # Получаем или создаем сессию через базу данных
-            if not session_id:
-                # Pre-dispatch on_session_before_delete for any sessions that
-                # will be pruned, so plugin subscribers can snapshot them.
-                if prune_old_sessions:
-                    await self._dispatch_before_create_session_prune(chat_id)
-                session_id = await self._db_call(
-                    "create_session",
+        async with self._acquire_chat_lock(chat_id) as state_key:
+            try:
+                # Получаем или создаем сессию через базу данных
+                if not session_id:
+                    # Pre-dispatch on_session_before_delete for any sessions that
+                    # will be pruned, so plugin subscribers can snapshot them.
+                    if prune_old_sessions:
+                        await self._dispatch_before_create_session_prune(chat_id)
+                    session_id = await self._db_call(
+                        "create_session",
+                        chat_id,
+                        max_sessions=self.config.get('max_sessions', 5),
+                        openai_helper=self,
+                        prune_old_sessions=prune_old_sessions,
+                    )
+                
+                if not session_id:
+                    raise ValueError(f"Не удалось создать/получить сессию для пользователя {chat_id}")
+                
+                # Получаем контекст сессии
+                context, parse_mode, temperature, max_tokens_percent, _ = await self._db_call(
+                    "get_conversation_context",
                     chat_id,
-                    max_sessions=self.config.get('max_sessions', 5),
-                    openai_helper=self,
-                    prune_old_sessions=prune_old_sessions,
+                    session_id,
                 )
-            
-            if not session_id:
-                raise ValueError(f"Не удалось создать/получить сессию для пользователя {chat_id}")
-            
-            # Получаем контекст сессии
-            context, parse_mode, temperature, max_tokens_percent, _ = await self._db_call(
-                "get_conversation_context",
-                chat_id,
-                session_id,
-            )
-            # Инициализируем историю чата
-            messages = context.get('messages') if isinstance(context, dict) else []
-            if not isinstance(messages, list):
-                messages = []
-            system_message = next(
-                (msg for msg in messages if isinstance(msg, dict) and msg.get('role') == 'system'),
-                None,
-            )
-            
-            prompt = content or (system_message['content'] if system_message else '')
-            initial_message = {"role": "system", "content": prompt}
-            if system_message and system_message.get('mode_key') and prompt == system_message.get('content'):
-                initial_message['mode_key'] = system_message['mode_key']
-            self.conversations[state_key] = [initial_message]
-            self.loaded_conversation_sessions[state_key] = session_id
-            # Reset throttle state so the next summarise pass on this state_key
-            # starts from a clean slate (avoids stale "summarised at len=N"
-            # markers carrying over after a fresh /reset). Guarded via
-            # ``getattr`` because some legacy tests construct the helper via
-            # ``object.__new__`` and skip ``__init__``.
-            last_summary_at = getattr(self, '_last_summary_at', None)
-            if last_summary_at is not None:
-                last_summary_at.pop(state_key, None)
+                # Инициализируем историю чата
+                messages = context.get('messages') if isinstance(context, dict) else []
+                if not isinstance(messages, list):
+                    messages = []
+                system_message = next(
+                    (msg for msg in messages if isinstance(msg, dict) and msg.get('role') == 'system'),
+                    None,
+                )
+                
+                prompt = content or (system_message['content'] if system_message else '')
+                initial_message = {"role": "system", "content": prompt}
+                if system_message and system_message.get('mode_key') and prompt == system_message.get('content'):
+                    initial_message['mode_key'] = system_message['mode_key']
+                self.conversations[state_key] = [initial_message]
+                self.loaded_conversation_sessions[state_key] = session_id
+                self._get_chat_states().get_or_create(state_key).message_seq = 0
+                # Reset throttle state so the next summarise pass on this state_key
+                # starts from a clean slate (avoids stale "summarised at len=N"
+                # markers carrying over after a fresh /reset). Guarded via
+                # ``getattr`` because some legacy tests construct the helper via
+                # ``object.__new__`` and skip ``__init__``.
+                last_summary_at = getattr(self, '_last_summary_at', None)
+                if last_summary_at is not None:
+                    last_summary_at.pop(state_key, None)
 
-            # Сохраняем обновленный контекст
-            await self._persist_conversation_context(
-                chat_id, state_key, parse_mode, temperature, max_tokens_percent, session_id,
-            )
-            
-            logger.info(f'Chat history reset for chat_id={chat_id}, session_id={session_id}')
-            
-        except Exception as e:
-            logger.error("Error in reset_chat_history error=%s", log_exception_shape(e))
-            raise
+                # Сохраняем обновленный контекст
+                await self._persist_conversation_context(
+                    chat_id, state_key, parse_mode, temperature, max_tokens_percent, session_id,
+                )
+                
+                logger.info(f'Chat history reset for chat_id={chat_id}, session_id={session_id}')
+                
+            except Exception as e:
+                logger.error("Error in reset_chat_history error=%s", log_exception_shape(e))
+                raise
 
     def __max_age_reached(self, chat_id) -> bool:
         """
@@ -3442,6 +3828,7 @@ class OpenAIHelper:
                 "tool_call_id": tool_call_id,
                 "content": content,
             })
+            self._get_chat_states().get_or_create(state_key).message_seq += 1
             return
 
         if model_to_use in self.get_model_choices():
@@ -3458,6 +3845,7 @@ class OpenAIHelper:
                 "name": model_function_name,
                 "content": content,
             })
+        self._get_chat_states().get_or_create(state_key).message_seq += 1
 
     async def _add_to_history(self, chat_id, role, content, session_id=None):
         """
@@ -3474,6 +3862,7 @@ class OpenAIHelper:
             await self.reset_chat_history(chat_id, session_id=session_id)
 
         self.conversations[state_key].append({"role": role, "content": content})
+        self._get_chat_states().get_or_create(state_key).message_seq += 1
         self._compact_old_tool_results_history(state_key)
         
         # Получаем текущий контекст для сохранения с учетом session_id
@@ -3503,207 +3892,65 @@ class OpenAIHelper:
         ``conversation_context`` and the next regular turn sees nothing.
         Appends both messages and persists once.
         """
-        state_key = self._chat_state_key(chat_id)
-        saved_context, parse_mode, temperature, max_tokens_percent, session_id = (
-            await self._db_call("get_conversation_context", chat_id, session_id)
-        )
-        loaded_session_id = self.loaded_conversation_sessions.get(state_key)
-        session_changed = (
-            state_key in self.loaded_conversation_sessions
-            and loaded_session_id != session_id
-        )
-        if (
-            state_key not in self.conversations
-            or self.__max_age_reached(state_key)
-            or session_changed
-        ):
-            if saved_context and 'messages' in saved_context:
-                self.conversations[state_key] = self._messages_without_image_payloads(
-                    saved_context['messages']
-                )
-            else:
-                await self.reset_chat_history(chat_id, session_id=session_id)
-            self.loaded_conversation_sessions[state_key] = session_id
+        async with self._acquire_chat_lock(chat_id) as state_key:
+            saved_context, parse_mode, temperature, max_tokens_percent, session_id = (
+                await self._db_call("get_conversation_context", chat_id, session_id)
+            )
+            loaded_session_id = self.loaded_conversation_sessions.get(state_key)
+            session_changed = (
+                state_key in self.loaded_conversation_sessions
+                and loaded_session_id != session_id
+            )
+            if (
+                state_key not in self.conversations
+                or self.__max_age_reached(state_key)
+                or session_changed
+            ):
+                if saved_context and 'messages' in saved_context:
+                    self.conversations[state_key] = self._messages_without_image_payloads(
+                        saved_context['messages']
+                    )
+                else:
+                    await self.reset_chat_history(chat_id, session_id=session_id)
+                self.loaded_conversation_sessions[state_key] = session_id
 
-        self.last_updated[state_key] = datetime.datetime.now()
-        self.conversations[state_key].append({"role": "user", "content": user_text})
-        self.conversations[state_key].append({"role": "assistant", "content": assistant_text})
+            self.last_updated[state_key] = datetime.datetime.now()
+            self.conversations[state_key].append({"role": "user", "content": user_text})
+            self.conversations[state_key].append({"role": "assistant", "content": assistant_text})
+            self._get_chat_states().get_or_create(state_key).message_seq += 2
 
-        await self._persist_conversation_context(
-            chat_id, state_key, parse_mode, temperature, max_tokens_percent, session_id,
-        )
+            await self._persist_conversation_context(
+                chat_id, state_key, parse_mode, temperature, max_tokens_percent, session_id,
+            )
 
     # ------------------------------------------------------------------ #
     # T4: context summarisation on window overflow
     # ------------------------------------------------------------------ #
 
-    SUMMARY_WINDOW_PROMPT = (
-        "Ты — компонент памяти ассистента. Получишь фрагмент истории диалога между\n"
-        "пользователем и ассистентом. Сожми его в краткую сводку (до 800 символов).\n\n"
-        "Правила:\n"
-        "1. ВСЕГДА сохраняй: имя пользователя, локацию, язык, профессию, явные\n"
-        "   предпочтения, упомянутые проекты и сущности.\n"
-        "2. Сохраняй фактические выводы инструментов (результаты поиска, расчёты),"
-        " но без полного текста — только итог.\n"
-        "3. Сохраняй состояние текущей задачи: что сделано, что ещё не закончено"
-        " и какой следующий шаг согласован.\n"
-        "4. Сохраняй явные ограничения и запреты пользователя.\n"
-        "5. Сохраняй неудачные попытки и известные причины неудач,"
-        " чтобы не повторять их.\n"
-        "6. Сохраняй точные пути и ссылки на результаты, итоги их проверки."
-        " Если результат не проверен, явно укажи это; не выдавай его за готовый.\n"
-        "7. При нехватке места отдавай приоритет состоянию текущей задачи,"
-        " ограничениям, неудачным попыткам и результатам с их проверками.\n"
-        "8. Не сохраняй: small-talk, повторы, извинения, форматирование.\n"
-        "9. Пиши третьим лицом: \"Пользователь сказал...\", \"Ассистент сообщил...\".\n"
-        "10. Никаких выдуманных фактов.\n\n"
-        "Формат: один абзац, без списков, без markdown."
-    )
-
-    # Tag prefix shared by both summary producers (`_summarise_window`'s LLM
-    # summary and `_fallback_trim_with_summary`'s deterministic one) so a
-    # `[prior_summary]` system message can be told apart from an ordinary
-    # system prompt regardless of which path created it.
-    _PRIOR_SUMMARY_PREFIX = "[prior_summary]: "
+    SUMMARY_WINDOW_PROMPT = SUMMARY_WINDOW_PROMPT
+    _PRIOR_SUMMARY_PREFIX = PRIOR_SUMMARY_PREFIX
 
     @staticmethod
     def _safe_cut_index(msgs: list, naive_cut: int) -> int:
-        """Adjust ``naive_cut`` so it does not slice the middle of an
-        assistant/tool_calls -> tool_result chain.
-
-        Returns the adjusted cut index, or 0 if the chain can't be resolved
-        within a bounded retry window (caller should then skip summarisation).
-        """
-        if not msgs or naive_cut <= 0 or naive_cut >= len(msgs):
-            return naive_cut if 0 <= naive_cut <= len(msgs) else 0
-
-        cut = naive_cut
-        moves = 0
-        max_moves = 10
-
-        # Step 1: if cut points to a dangling 'tool' message (its assistant
-        # call is in the "to_summarize" half), walk forward past contiguous
-        # tool messages so the tool result stays with its caller.
-        while cut < len(msgs) and isinstance(msgs[cut], dict) and msgs[cut].get('role') == 'tool':
-            cut += 1
-            moves += 1
-            if moves > max_moves:
-                return 0
-
-        # Step 2: if the last message in "to_summarize" is an assistant with
-        # tool_calls, every tool_call_id must be closed by a 'tool' message
-        # within the "to_keep" half. Shift cut forward until all pending ids
-        # are resolved.
-        if cut > 0 and isinstance(msgs[cut - 1], dict):
-            prev = msgs[cut - 1]
-            if prev.get('role') == 'assistant' and prev.get('tool_calls'):
-                pending_ids = set()
-                for tc in prev.get('tool_calls') or ():
-                    if isinstance(tc, dict):
-                        tid = tc.get('id') or (tc.get('function') or {}).get('id')
-                        if tid:
-                            pending_ids.add(tid)
-                # The naive cut already put this assistant in "to_summarize";
-                # consume any pending tool replies that follow.
-                while pending_ids and cut < len(msgs) and moves <= max_moves:
-                    m = msgs[cut]
-                    if isinstance(m, dict) and m.get('role') == 'tool':
-                        tid = m.get('tool_call_id')
-                        if tid in pending_ids:
-                            pending_ids.discard(tid)
-                        cut += 1
-                        moves += 1
-                        continue
-                    # A non-tool message before all ids are closed means we
-                    # can't safely split. Bail.
-                    return 0
-                if pending_ids:
-                    return 0
-
-        if moves > max_moves:
-            return 0
-        return cut
+        return safe_cut_index(msgs, naive_cut)
 
     @staticmethod
     def _serialize_messages_for_summary(msgs: list) -> str:
-        """Render messages as plain text for the summariser prompt.
-
-        Unlike ``str(msg)``, this collapses tool calls / tool results into
-        explicit markers so the summariser sees structure without raw dict
-        noise.
-        """
-        lines: list[str] = []
-        for msg in msgs:
-            if not isinstance(msg, dict):
-                continue
-            role = msg.get('role', 'user')
-            content = msg.get('content')
-            tool_calls = msg.get('tool_calls') or ()
-            if isinstance(content, list):
-                # vision/multimodal payload — keep only text parts
-                text_parts = []
-                for part in content:
-                    if isinstance(part, dict) and part.get('type') == 'text':
-                        text_parts.append(str(part.get('text', '')))
-                content_text = ' '.join(p for p in text_parts if p)
-            elif content is None:
-                content_text = ''
-            else:
-                content_text = str(content)
-            if role == 'tool':
-                name = msg.get('name') or msg.get('tool_call_id') or ''
-                lines.append(f"[tool_result {name}] {content_text}".rstrip())
-                continue
-            if tool_calls:
-                names = []
-                for tc in tool_calls:
-                    if isinstance(tc, dict):
-                        fn = (tc.get('function') or {}).get('name') or tc.get('name') or ''
-                        if fn:
-                            names.append(fn)
-                marker = f"[tool_call {', '.join(names)}]" if names else "[tool_call]"
-                prefix = f"{role}: {content_text}".rstrip()
-                lines.append(f"{prefix} {marker}".strip())
-                continue
-            lines.append(f"{role}: {content_text}".rstrip())
-        return "\n".join(lines)
+        return serialize_messages_for_summary(msgs)
 
     @staticmethod
     def _cap_text_with_notice(rendered: str, *, max_chars: int, tail_chars: int) -> str:
-        """Bound arbitrary text to ``max_chars``, keeping a head+tail excerpt
-        with a truncation notice in between when it doesn't fit.
-
-        ``len(result) <= max_chars`` holds unconditionally, including when
-        ``max_chars`` is too small to fit the notice itself (the notice is
-        then hard-truncated) or when ``max_chars <= 0`` (returns "").
-        """
-        if max_chars <= 0:
-            return ""
-        if len(rendered) <= max_chars:
-            return rendered
-        notice = f"…[truncated — {len(rendered)} chars]…"
-        if len(notice) >= max_chars:
-            return notice[:max_chars]
-        budget = max_chars - len(notice)
-        tail_chars = max(0, min(tail_chars, budget))
-        head_chars = budget - tail_chars
-        return rendered[:head_chars] + notice + (rendered[-tail_chars:] if tail_chars else "")
+        return cap_text_with_notice(rendered, max_chars=max_chars, tail_chars=tail_chars)
 
     @staticmethod
     def _deterministic_summary_text(messages: list, *, max_chars: int = 4000, tail_chars: int = 500) -> str:
-        """Render discarded messages as a bounded head+tail excerpt.
+        return deterministic_summary_text(messages, max_chars=max_chars, tail_chars=tail_chars)
 
-        Used by the head-preserve fallback when the LLM summariser itself
-        fails or is throttled: instead of dropping the discarded window
-        outright, keep a deterministic (no model call) textual trace of it
-        so the conversation retains some memory of what was cut. Below
-        ``max_chars`` the full rendering is kept verbatim; above it, the
-        head is kept up to ``max_chars - tail_chars - len(notice)`` and the
-        last ``tail_chars`` characters are appended after a truncation
-        notice — see ``_cap_text_with_notice`` for the exact bound.
-        """
-        rendered = OpenAIHelper._serialize_messages_for_summary(messages)
-        return OpenAIHelper._cap_text_with_notice(rendered, max_chars=max_chars, tail_chars=tail_chars)
+    def _current_message_counter(self, state_key) -> int:
+        state = self._get_chat_states().peek(state_key)
+        seq = state.message_seq if state is not None else 0
+        conv_len = len(state.history) if (state is not None and state.history is not None) else 0
+        return max(seq, conv_len)
 
     def _should_summarize_now(self, state_key) -> bool:
         """Throttle: skip a fresh summary run if too few messages have been
@@ -3716,7 +3963,7 @@ class OpenAIHelper:
         last = self._last_summary_at.get(state_key)
         if last is None:
             return True
-        current = len(self.conversations.get(state_key) or ())
+        current = self._current_message_counter(state_key)
         return (current - last) >= min_between
 
     async def _summarise_window(self, messages_to_summarize: list) -> str:
@@ -3768,7 +4015,7 @@ class OpenAIHelper:
                 "Summary throttled for state_key=%s (last=%s, current=%s, min=%s)",
                 state_key,
                 self._last_summary_at.get(state_key),
-                len(conv),
+                self._current_message_counter(state_key),
                 self.config.get('summary_min_messages_between_runs', 6),
             )
             return False
@@ -3805,7 +4052,14 @@ class OpenAIHelper:
         to_keep = non_system[cut:]
 
         try:
-            summary = await self._summarise_window(to_summarize)
+            scope_fn = getattr(self, "usage_recording_scope", None)
+            scope = (
+                scope_fn(user_id=memory_user_id or chat_id, source='utility', suppress=False)
+                if callable(scope_fn)
+                else nullcontext()
+            )
+            with scope:
+                summary = await self._summarise_window(to_summarize)
         except Exception as exc:
             logger.error(
                 "Summary window call failed for state_key=%s error=%s",
@@ -3823,217 +4077,89 @@ class OpenAIHelper:
         tail_chars = 500 if tail_chars_cfg is None else int(tail_chars_cfg)
         summary = self._cap_text_with_notice(summary, max_chars=max_chars, tail_chars=tail_chars)
         summary_msg = {"role": "system", "content": self._PRIOR_SUMMARY_PREFIX + summary}
-        self.conversations[state_key] = [*head, summary_msg, *to_keep]
-        self._last_summary_at[state_key] = len(self.conversations[state_key])
+        new_conv = [*head, summary_msg, *to_keep]
+        self.conversations[state_key] = new_conv
+        new_len = len(new_conv)
+        state = self._get_chat_states().get_or_create(state_key)
+        state.message_seq = max(state.message_seq, new_len)
+        self._last_summary_at[state_key] = state.message_seq
         logger.info(
             "Summarised %s messages -> 1 summary; kept %s; new length=%s "
             "(chat_id=%s, session_id=%s)",
-            len(to_summarize), len(to_keep), len(self.conversations[state_key]),
+            len(to_summarize), len(to_keep), new_len,
             chat_id, session_id,
         )
         return True
 
-    def _fallback_trim_with_summary(self, state_key) -> None:
-        """Head-preserve trim fallback used when ``_summarize_and_trim``
-        returns False (throttled, unresolvable cut, or summary-call failure).
-
-        Unlike a bare slice, the discarded middle is not dropped silently:
-        it is rendered into a deterministic (no LLM call) ``[prior_summary]``
-        system message via ``_deterministic_summary_text`` before being cut,
-        so some trace of it survives even when the real summariser is down.
-        Runs ``_repair_tool_call_history`` afterwards because the cut can
-        land inside an assistant/tool_calls -> tool pair.
-
-        Only the leading contiguous run of system messages is protected
-        (same convention as ``_summarize_and_trim``), and the cut point is
-        computed from the non-system message count alone so that repeated
-        calls converge on ``max_history_size`` non-system messages instead
-        of growing unbounded (the leading system block itself grows by at
-        most one message per call — see below).
-
-        A ``[prior_summary]`` message produced by an earlier call (by this
-        method or by ``_summarize_and_trim``) is always contiguous with the
-        leading system block, so it is picked up by the head scan on the
-        next call. It is merged into the new summary text (instead of a
-        second ``[prior_summary]`` message being appended) so the number of
-        such messages never grows across repeated failed summarisations.
-        """
+    def _fallback_trim_with_summary(
+        self,
+        state_key,
+        *,
+        model: str | None = None,
+        token_budget: int | None = None,
+    ) -> None:
+        """Head-preserve trim fallback used when ``_summarize_and_trim`` returns False."""
         conv = self.conversations.get(state_key) or []
         if not conv:
             return
 
-        head_end = leading_system_count(conv)
-        head = conv[:head_end]
-        non_system = conv[head_end:]
-        if not non_system:
-            return
-
-        max_history_size = self.config['max_history_size']
-        naive_cut = max(0, len(non_system) - max_history_size)
-        safe_cut = self._safe_cut_index(non_system, naive_cut)
-        discarded = non_system[:safe_cut]
-        tail = non_system[safe_cut:]
-
-        # Split any earlier [prior_summary] message(s) out of the head so a
-        # new summary merges into them rather than piling up alongside.
-        plain_head = []
-        prior_summary_text = None
-        for m in head:
-            content = m.get('content') if isinstance(m, dict) else None
-            if isinstance(content, str) and content.startswith(self._PRIOR_SUMMARY_PREFIX):
-                piece = content[len(self._PRIOR_SUMMARY_PREFIX):]
-                prior_summary_text = piece if prior_summary_text is None else f"{prior_summary_text}\n{piece}"
-            else:
-                plain_head.append(m)
+        state = self._get_chat_states().get_or_create(state_key)
+        state.message_seq = max(state.message_seq, len(conv))
 
         max_chars_cfg = self.config.get('summary_deterministic_max_chars', 4000)
         max_chars = 4000 if max_chars_cfg is None else int(max_chars_cfg)
         tail_chars_cfg = self.config.get('summary_deterministic_tail_chars', 500)
         tail_chars = 500 if tail_chars_cfg is None else int(tail_chars_cfg)
 
-        new_conv = list(plain_head)
-        if max_chars <= 0:
-            # Deterministic summary disabled: behave like the pre-feature
-            # bare slice and drop discarded content silently. An already
-            # existing summary (from before the setting was turned off) is
-            # kept as-is rather than folding new discarded text into it.
-            if prior_summary_text is not None:
-                new_conv.append({"role": "system", "content": self._PRIOR_SUMMARY_PREFIX + prior_summary_text})
-        elif discarded or prior_summary_text is not None:
-            new_text = self._serialize_messages_for_summary(discarded) if discarded else ""
-            merged = "\n".join(t for t in (prior_summary_text, new_text) if t)
-            text = self._cap_text_with_notice(merged, max_chars=max_chars, tail_chars=tail_chars)
-            new_conv.append({"role": "system", "content": self._PRIOR_SUMMARY_PREFIX + text})
-        new_conv.extend(tail)
+        new_conv = trim_conversation_with_deterministic_summary(
+            conv,
+            max_history_size=self.config['max_history_size'],
+            max_chars=max_chars,
+            tail_chars=tail_chars,
+            model=model,
+            token_budget=token_budget,
+            count_tokens_fn=self.__count_tokens,
+            safe_cut_fn=self._safe_cut_index,
+            prior_summary_prefix=self._PRIOR_SUMMARY_PREFIX,
+        )
         self.conversations[state_key] = new_conv
         self._repair_tool_call_history(state_key)
 
     def check_chat_request_budget(self, messages, tools, model, max_tokens):
         """Check the actual request after prompt additions and tool selection."""
-        try:
-            encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            encoding = tiktoken.get_encoding("cl100k_base")
-        tool_tokens = len(encoding.encode(json.dumps(tools, ensure_ascii=False))) if tools else 0
-        available = int(self._context_window(model) * 0.95) - self.__count_tokens(messages, model) - tool_tokens
-        if available < 1:
-            raise ValueError("Сообщение и доступные инструменты не помещаются в контекст модели. Сократите запрос или начните новый диалог.")
-        return min(max_tokens, available) if max_tokens is not None else available
+        return check_request_budget(
+            messages,
+            tools,
+            model,
+            max_tokens,
+            context_window=self._context_window(model),
+            token_count=self.__count_tokens(messages, model),
+        )
 
-    # https://github.com/openai/openai-cookbook/blob/main/examples/How_to_count_tokens_with_tiktoken.ipynb
-    def __count_tokens(self, messages, model_to_use = None) -> int:
-        """
-        Counts the number of tokens required to send the given messages.
-        :param messages: the messages to send
-        :return: the number of tokens required
-        """
-        model = self.config['model']
-        if model_to_use is not None:
-            model = model_to_use
-        try:
-            encoding = tiktoken.encoding_for_model(model)
-        except KeyError:
-            encoding = tiktoken.get_encoding("cl100k_base")
-
-        tokens_per_message = 3
-        tokens_per_name = 1
-        num_tokens = 0
-        for message in messages:
-            num_tokens += tokens_per_message
-            for key, value in message.items():
-                if key == 'content':
-                    if value is None:
-                        continue
-                    if isinstance(value, str):
-                        num_tokens += len(encoding.encode(value))
-                    elif isinstance(value, list):
-                        for message1 in value:
-                            if not isinstance(message1, dict):
-                                num_tokens += len(encoding.encode(str(message1)))
-                                continue
-                            part_type = message1.get('type')
-                            if part_type == 'image_url':
-                                image = decode_image(message1['image_url']['url'])
-                                num_tokens += self.__count_tokens_vision(image)
-                            elif part_type == 'text':
-                                num_tokens += len(encoding.encode(message1.get('text') or ''))
-                            else:
-                                # Non-standard content part (no 'type', or unknown
-                                # part type). Fall back to a JSON-serialised string
-                                # rather than raising — counting must not break the
-                                # request loop on malformed history.
-                                try:
-                                    num_tokens += len(encoding.encode(
-                                        json.dumps(message1, ensure_ascii=False)
-                                    ))
-                                except (TypeError, ValueError):
-                                    num_tokens += len(encoding.encode(str(message1)))
-                    else:
-                        num_tokens += len(encoding.encode(str(value)))
-                elif key == 'tool_calls':
-                    num_tokens += len(encoding.encode(json.dumps(value, ensure_ascii=False)))
-                else:
-                    if value is None:
-                        continue
-                    num_tokens += len(encoding.encode(str(value)))
-                    if key == "name":
-                        num_tokens += tokens_per_name
-        num_tokens += 3  # every reply is primed with <|start|>assistant<|message|>
-        return num_tokens
-
-    # no longer needed
+    def __count_tokens(self, messages, model_to_use=None) -> int:
+        """Counts the number of tokens required to send the given messages."""
+        model = self.config['model'] if model_to_use is None else model_to_use
+        return count_messages_tokens(
+            messages,
+            model,
+            vision_detail=self.config.get('vision_detail', 'auto'),
+            count_vision_fn=self.__count_tokens_vision,
+        )
 
     def __count_tokens_vision(self, image_bytes: bytes) -> int:
-        """
-        Counts the number of tokens for interpreting an image.
-        :param image_bytes: image to interpret
-        :return: the number of tokens required
-        """
-        try:
-            image_file = io.BytesIO(image_bytes)
-            with Image.open(image_file) as image:
-                w, h = image.size
-                if w > h: 
-                    w, h = h, w
-                
-                # this computation follows https://platform.openai.com/docs/guides/vision and https://openai.com/pricing#gpt-4-turbo
-                base_tokens = 85
-                detail = self.config.get('vision_detail', 'auto')
-                
-                if detail == 'low':
-                    return base_tokens
-                elif detail == 'high' or detail == 'auto': # assuming worst cost for auto
-                    f = max(w / 768, h / 2048)
-                    if f > 1:
-                        w, h = int(w / f), int(h / f)
-                    tw, th = (w + 511) // 512, (h + 511) // 512
-                    tiles = tw * th
-                    num_tokens = base_tokens + tiles * 170
-                    return num_tokens
-                else:
-                    raise ValueError(f"Unknown vision_detail parameter: {detail}")
-        except Exception as e:
-            logger.error("Error processing image for token counting error=%s", log_exception_shape(e))
-            raise
+        """Counts the number of tokens for interpreting an image."""
+        return count_vision_tokens(
+            image_bytes,
+            detail=self.config.get('vision_detail', 'auto'),
+            log=logger,
+        )
 
     async def get_file_data(self, file_id: str) -> bytearray:
-        """
-        Получает данные файла из Telegram по file_id
-        """
-        if self.bot is None:
-            raise ValueError("Bot instance not available")
-        
-        try:
-            file = await self.bot.get_file(file_id)
-            return await file.download_as_bytearray()
-        except Exception as e:
-            logger.error("Error downloading file error=%s", log_exception_shape(e))
-            raise
+        """Получает данные файла из Telegram по file_id."""
+        return await self._get_media_service().get_file_data(file_id)
 
     async def download_file_as_bytes(self, file_id: str) -> bytes:
-        """
-        Downloads a Telegram file by file_id as bytes.
-        """
+        """Downloads a Telegram file by file_id as bytes."""
         return bytes(await self.get_file_data(file_id))
 
     def set_last_image_file_id(self, chat_id: int, file_id: str):

@@ -9,6 +9,7 @@ import re
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Dict, List
 from urllib.parse import quote
@@ -25,6 +26,7 @@ from .hooks import (
     UserMessagePayload,
 )
 from .plugin import Plugin
+from ..chat_response_utils import first_choice_or_raise
 from ..env_utils import env_bool
 from ..session_logger import get_trace
 from ..utils import (
@@ -1721,7 +1723,7 @@ class HindsightMemoryPlugin(Plugin):
                         input_summary,
                     )
                     existing = await self._fetch_approved_memory_documents(user_id)
-                documents = await self._extract_dream_documents(input_summary, existing)
+                documents = await self._extract_dream_documents(input_summary, existing, user_id=user_id)
                 existing_by_path = {doc["path"]: doc for doc in existing}
                 consolidated_documents = []
                 for doc in documents:
@@ -1733,7 +1735,7 @@ class HindsightMemoryPlugin(Plugin):
                     # Existing path: one extra targeted model call replaces the
                     # extractor's full-rewrite proposal with a merged body, so a
                     # single dream pass can't silently drop earlier facts.
-                    merged_body = await self._consolidate_dream_document(prior_doc, input_summary)
+                    merged_body = await self._consolidate_dream_document(prior_doc, input_summary, user_id=user_id)
                     if merged_body is None:
                         continue
                     consolidated_documents.append({**doc, "content": merged_body})
@@ -1865,9 +1867,9 @@ class HindsightMemoryPlugin(Plugin):
         self,
         rendered_events: str,
         existing_documents: list[dict[str, Any]],
+        *,
+        user_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        from ..openai_helper import _first_choice_or_raise
-
         existing = self._render_existing_documents(existing_documents)
         response = await self.openai.chat_completion(
             model=self.openai.config.get('light_model') or self.openai.config.get('model'),
@@ -1890,8 +1892,10 @@ class HindsightMemoryPlugin(Plugin):
             max_tokens=4000,
             json_mode=True,
             stream=False,
+            usage_user_id=user_id,
+            usage_source="hindsight",
         )
-        content = _first_choice_or_raise(response).message.content or ""
+        content = first_choice_or_raise(response).message.content or ""
         return self._parse_dream_documents(content)
 
     @staticmethod
@@ -1915,6 +1919,8 @@ class HindsightMemoryPlugin(Plugin):
         self,
         prior_doc: dict[str, Any],
         rendered_events: str,
+        *,
+        user_id: int | None = None,
     ) -> str | None:
         """Consolidate *prior_doc* against *rendered_events* with one extra,
         targeted model call (UPDATE/DELETE/ADD actions) instead of letting the
@@ -1922,8 +1928,6 @@ class HindsightMemoryPlugin(Plugin):
         merged body, or None when nothing should change (model said NONE, or
         the response was unparseable/produced no effective change) so the
         caller can skip creating a candidate for this path."""
-        from ..openai_helper import _first_choice_or_raise
-
         body = str(prior_doc.get("content") or "")
         numbered = _render_numbered_bullets(body)
         response = await self.openai.chat_completion(
@@ -1945,8 +1949,10 @@ class HindsightMemoryPlugin(Plugin):
             temperature=0.0,
             max_tokens=2000,
             stream=False,
+            usage_user_id=user_id,
+            usage_source="hindsight",
         )
-        content = _first_choice_or_raise(response).message.content or ""
+        content = first_choice_or_raise(response).message.content or ""
         actions = parse_consolidation_actions(content)
         if not actions:
             return None
@@ -2195,7 +2201,11 @@ class HindsightMemoryPlugin(Plugin):
             transcript = self._session_transcript_for_hindsight(messages)
             if not transcript:
                 return []
-            return await self._extract_hindsight_memory_items(transcript, autonomous=autonomous)
+            return await self._extract_hindsight_memory_items(
+                transcript,
+                autonomous=autonomous,
+                user_id=user_id,
+            )
         except Exception as e:
             logger.warning(
                 "Hindsight session extraction failed for user_id=%s session_id=%s: %s",
@@ -2343,10 +2353,8 @@ class HindsightMemoryPlugin(Plugin):
         return len(normalized)
 
     async def _extract_hindsight_memory_items(
-        self, transcript: str, *, autonomous: bool = False,
+        self, transcript: str, *, autonomous: bool = False, user_id: int | None = None,
     ) -> list[dict[str, Any]]:
-        from ..openai_helper import _first_choice_or_raise
-
         system_content = (
             f"{HINDSIGHT_EXTRACTOR_PROMPT}\n\n{AUTONOMOUS_EXTRACTION_ADDENDUM}"
             if autonomous
@@ -2371,8 +2379,10 @@ class HindsightMemoryPlugin(Plugin):
             max_tokens=4000,
             json_mode=True,
             stream=False,
+            usage_user_id=user_id,
+            usage_source="hindsight",
         )
-        content = _first_choice_or_raise(response).message.content or ""
+        content = first_choice_or_raise(response).message.content or ""
         items = self._parse_hindsight_memory_items(content)
         if not items:
             logger.info("Hindsight extractor returned no memory items. content_preview=%r", content[:300])
@@ -2485,7 +2495,7 @@ class HindsightMemoryPlugin(Plugin):
 
         should_retrieve = True
         if needs_baseline_recall or needs_dynamic_recall:
-            should_retrieve = await self._should_retrieve_memory(query)
+            should_retrieve = await self._should_retrieve_memory(query, user_id=user_id)
 
         if needs_baseline_recall and should_retrieve:
             memory = await self._recall_memory_text(
@@ -2570,7 +2580,7 @@ class HindsightMemoryPlugin(Plugin):
             return ""
         return format_recall_results(self._filter_recall_data(data)) if data else ""
 
-    async def _should_retrieve_memory(self, query: str) -> bool:
+    async def _should_retrieve_memory(self, query: str, *, user_id: int | None = None) -> bool:
         """Cheap light-model gate deciding whether a recall is worth doing.
 
         Fail-open: disabled/unconfigured, timeout, transport error, or a
@@ -2584,26 +2594,33 @@ class HindsightMemoryPlugin(Plugin):
         decision = True
         reason = ""
         try:
-            from ..openai_helper import _first_choice_or_raise
-
             timeout = float(self.config.get('hindsight_retrieval_gate_timeout_seconds', 3.0))
             max_tokens = int(self.config.get('hindsight_retrieval_gate_max_tokens', 600))
             gate_query = self._truncate_query_for_recall(query)
-            response = await asyncio.wait_for(
-                self.openai.chat_completion(
-                    model=self.openai.config.get('light_model') or self.openai.config.get('model'),
-                    messages=[
-                        {"role": "system", "content": HINDSIGHT_RETRIEVAL_GATE_PROMPT},
-                        {"role": "user", "content": gate_query},
-                    ],
-                    temperature=0.0,
-                    max_tokens=max_tokens,
-                    json_mode=True,
-                    stream=False,
-                ),
-                timeout=timeout,
+            usage_scope_factory = getattr(self.openai, "usage_recording_scope", None)
+            usage_scope_cm = (
+                usage_scope_factory(user_id=user_id, source="hindsight", suppress=False)
+                if callable(usage_scope_factory)
+                else nullcontext()
             )
-            content = _first_choice_or_raise(response).message.content or ""
+            with usage_scope_cm:
+                response = await asyncio.wait_for(
+                    self.openai.chat_completion(
+                        model=self.openai.config.get('light_model') or self.openai.config.get('model'),
+                        messages=[
+                            {"role": "system", "content": HINDSIGHT_RETRIEVAL_GATE_PROMPT},
+                            {"role": "user", "content": gate_query},
+                        ],
+                        temperature=0.0,
+                        max_tokens=max_tokens,
+                        json_mode=True,
+                        stream=False,
+                        usage_user_id=user_id,
+                        usage_source="hindsight",
+                    ),
+                    timeout=timeout,
+                )
+            content = first_choice_or_raise(response).message.content or ""
             data = json.loads(content)
             if not isinstance(data, dict) or "retrieve" not in data:
                 raise ValueError("retrieval gate response missing 'retrieve' key")

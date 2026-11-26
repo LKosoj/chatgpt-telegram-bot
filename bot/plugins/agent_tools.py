@@ -3392,6 +3392,8 @@ class AgentToolsPlugin(Plugin):
         # (gathered in _run_subagents) never share taint state.
         run_tools_used: tuple[str, ...] = ()
 
+        subagent_user_id = getattr(request_context, "user_id", None) or kwargs.get("user_id")
+
         for round_index in range(max_rounds + 1):
             is_final_round = round_index == max_rounds
             request_kwargs = {
@@ -3400,7 +3402,10 @@ class AgentToolsPlugin(Plugin):
                 "temperature": temperature,
                 "max_tokens": helper.get_output_max_tokens(),
                 "stream": False,
+                "usage_source": "subagent",
             }
+            if subagent_user_id is not None:
+                request_kwargs["usage_user_id"] = subagent_user_id
             if tools:
                 request_kwargs["tools"] = tools
                 request_kwargs["tool_choice"] = "none" if is_final_round else "auto"

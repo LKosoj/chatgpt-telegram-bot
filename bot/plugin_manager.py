@@ -71,6 +71,7 @@ class PluginManager:
         self._model_tool_name_to_canonical: dict[str, str] = {}
         self._canonical_tool_name_to_model: dict[str, str] = {}
         self._function_index: dict[str, tuple[str, dict]] | None = None
+        self._plugin_specs_cache: dict[str, list[dict]] = {}
 
         current_dir = Path(__file__).parent
         self.plugins_directory = current_dir / plugins_directory
@@ -367,7 +368,7 @@ class PluginManager:
                 if not plugin_instance:
                     continue
 
-                specs = self._normalize_specs(plugin_instance.get_spec(), plugin_instance)
+                specs = self._get_normalized_specs(plugin_name, plugin_instance)
                 for spec in specs:
                     if spec and spec.get('name') not in seen_functions:
                         seen_functions.add(spec.get('name'))
@@ -439,6 +440,18 @@ class PluginManager:
             self._canonical_tool_name_to_model = {}
         return self._model_tool_name_to_canonical.get(name, name)
 
+    def invalidate_spec_cache(self, plugin_name: str | None = None) -> None:
+        """Сбрасывает кэш нормализованных спеков (для одного плагина или всех)."""
+        self._function_index = None
+        cache = getattr(self, "_plugin_specs_cache", None)
+        if cache is None:
+            self._plugin_specs_cache = {}
+            return
+        if plugin_name is None:
+            cache.clear()
+        else:
+            cache.pop(plugin_name, None)
+
     def invalidate_function_index(self) -> None:
         """Явно сбрасывает индекс «имя функции → (плагин, spec)».
 
@@ -448,6 +461,21 @@ class PluginManager:
         _refresh_server_tools).
         """
         self._function_index = None
+        self.invalidate_spec_cache()
+
+    def _get_normalized_specs(self, plugin_name: str, plugin_instance: Plugin) -> List[Dict]:
+        if getattr(plugin_instance, "has_dynamic_specs", False):
+            return self._normalize_specs(plugin_instance.get_spec(), plugin_instance)
+        cache = getattr(self, "_plugin_specs_cache", None)
+        if cache is None:
+            cache = {}
+            self._plugin_specs_cache = cache
+        cached = cache.get(plugin_name)
+        if cached is not None:
+            return cached
+        specs = self._normalize_specs(plugin_instance.get_spec(), plugin_instance)
+        cache[plugin_name] = specs
+        return specs
 
     def _get_function_index(self) -> Dict[str, tuple]:
         if self._function_index is None:
@@ -468,7 +496,7 @@ class PluginManager:
                 plugin_instance = self.get_plugin(plugin_name)
                 if not plugin_instance:
                     continue
-                specs = self._normalize_specs(plugin_instance.get_spec(), plugin_instance)
+                specs = self._get_normalized_specs(plugin_name, plugin_instance)
             except Exception as exc:  # noqa: BLE001 — см. docstring
                 logger.error(
                     "Error building function index for plugin %s: %s",
@@ -1010,15 +1038,33 @@ class PluginManager:
     # Hook framework (Stage 0)                                           #
     # ------------------------------------------------------------------ #
 
-    def _active_plugin_instances(self, user_id: int | None) -> List[Plugin]:
+    def _active_plugin_instances(
+        self,
+        user_id: int | None,
+        *,
+        allowed_plugins: list[str] | set[str] | frozenset[str] | None = None,
+    ) -> List[Plugin]:
         """Return live plugin instances respecting per-user disabled set.
 
         Order is **sorted by plugin_name** for deterministic sequential hooks.
         """
         disabled = self.disabled_plugins_for_user(user_id)
+        if allowed_plugins is None or "All" in allowed_plugins:
+            enforce_mode_scope = False
+            allowed_set: frozenset[str] = frozenset()
+        elif not allowed_plugins or (len(allowed_plugins) == 1 and "None" in allowed_plugins):
+            enforce_mode_scope = True
+            allowed_set = frozenset()
+        else:
+            enforce_mode_scope = True
+            allowed_set = frozenset(allowed_plugins)
+
         result: List[Plugin] = []
         for plugin_name in sorted(self.plugins.keys()):
             if plugin_name in disabled:
+                continue
+            out_of_mode = enforce_mode_scope and plugin_name not in allowed_set
+            if out_of_mode and getattr(self.plugins.get(plugin_name), "mode_scoped_hooks", False):
                 continue
             try:
                 instance = self.get_plugin(plugin_name)
@@ -1034,8 +1080,11 @@ class PluginManager:
                     exc_info=exc,
                 )
                 continue
-            if instance is not None:
-                result.append(instance)
+            if instance is None:
+                continue
+            if out_of_mode and getattr(instance, "mode_scoped_hooks", False):
+                continue
+            result.append(instance)
         return result
 
     def _log_hook_error(
@@ -1158,6 +1207,7 @@ class PluginManager:
         value: Any,
         *,
         user_id: int | None = None,
+        allowed_plugins: list[str] | set[str] | frozenset[str] | None = None,
     ) -> Any:
         """Run a mutator chain (currently used for ``on_before_chat_request``).
 
@@ -1165,7 +1215,7 @@ class PluginManager:
         return a replacement. ``None`` means "no change". On exception the
         previous good value is retained and the chain continues.
         """
-        plugins = self._active_plugin_instances(user_id)
+        plugins = self._active_plugin_instances(user_id, allowed_plugins=allowed_plugins)
         for plugin in plugins:
             method = getattr(plugin, event_name, None)
             if method is None:

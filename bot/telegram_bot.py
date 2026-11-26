@@ -13,6 +13,7 @@ import re
 import weakref
 import warnings
 from collections import OrderedDict
+from contextlib import nullcontext
 from typing import Any, Dict, Protocol, cast
 import httpx
 
@@ -45,7 +46,7 @@ from .telegram_rich import (
     send_rich_markdown,
     send_rich_markdown_draft,
 )
-from .telegram_stream import retry_after_seconds, stream_to_telegram
+from .telegram_stream import advance_overflow_chunk, retry_after_seconds, stream_to_telegram
 from .openai_helper import OpenAIHelper
 from .plugins.hooks import AssistantResponsePayload, HookEvent, SessionBeforeDeletePayload, SessionResetPayload, SettingsMenuPayload, StatsBlockPayload, UserMessagePayload
 from .i18n import DEFAULT_LANGUAGE, is_auto_language, language_name, localized_text, normalize_language, set_current_language, supported_languages
@@ -97,6 +98,7 @@ AudioSegment = None
 
 WAITING_PROMPT = 1
 DEFAULT_TELEGRAM_BASE_URL = 'http://localhost:8081/bot'
+DEFAULT_CREDITS_API_URL = "https://api.vsegpt.ru/v1/balance"
 LANGUAGE_MENU_PAGE_SIZE = 10
 SETTINGS_MENU_PAGE_SIZE = 10
 SETTINGS_DESCRIPTION_TEXT_MAX_CHARS = 3900
@@ -270,6 +272,8 @@ class ChatGPTTelegramBot:
             command='chat', description=localized_text('chat_description', bot_language)
         )] + self.commands
         self.usage: dict[int, Any] = {}
+        if hasattr(self.openai, "set_usage_recorder"):
+            self.openai.set_usage_recorder(self._record_background_usage)
         self.last_message = _BoundedLRU(1024)
         self.inline_queries_cache: dict[str, str] = {}
         self._inline_cache_cleanup_time = 0  # Время последней очистки кеша
@@ -911,6 +915,42 @@ class ChatGPTTelegramBot:
             completion_tokens=last_split[1] if last_split else None,
         )
 
+    async def _record_background_usage(
+        self,
+        user_id,
+        total_tokens,
+        *,
+        model=None,
+        prompt_tokens=None,
+        completion_tokens=None,
+        source=None,
+        kind=None,
+    ):
+        if isinstance(user_id, str):
+            stripped = user_id.strip()
+            if stripped:
+                try:
+                    user_id = int(stripped)
+                except ValueError:
+                    pass
+        if user_id not in self.usage:
+            tracker = await asyncio.to_thread(
+                make_usage_tracker, self.config, user_id, str(user_id),
+            )
+            self.usage.setdefault(user_id, tracker)
+        if source == "vision" or kind == "vision":
+            return await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
+        return await record_chat_tokens_async(
+            self.usage,
+            self.config,
+            user_id,
+            total_tokens,
+            model=model,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            source=source,
+        )
+
     async def _run_post_delivery_cleanup(self, response):
         try:
             payload = response if isinstance(response, dict) else json.loads(response)
@@ -1160,15 +1200,16 @@ class ChatGPTTelegramBot:
         user_id = update.effective_user.id
         try:
             image_file = await self._telegram_image_as_png(file_id)
-            interpretation, total_tokens = await self.openai.interpret_image(
-                chat_id,
-                image_file,
-                prompt=prompt,
-                user_id=user_id,
-                image_file_id=file_id,
-                session_id=session_id,
-                conversation_state_key=conversation_state_key,
-            )
+            with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                interpretation, total_tokens = await self.openai.interpret_image(
+                    chat_id,
+                    image_file,
+                    prompt=prompt,
+                    user_id=user_id,
+                    image_file_id=file_id,
+                    session_id=session_id,
+                    conversation_state_key=conversation_state_key,
+                )
             if is_direct_result(interpretation):
                 await self._handle_direct_result(update, interpretation, session_id=session_id)
                 if user_id not in self.usage:
@@ -1428,9 +1469,10 @@ class ChatGPTTelegramBot:
 
     async def get_credits(self):
         api_key = self.config['api_key']
+        credits_url = (self.config.get("credits_api_url") or "").strip() or DEFAULT_CREDITS_API_URL
         async with httpx.AsyncClient(timeout=10.0) as client:
             response = await client.get(
-                url="https://api.vsegpt.ru/v1/balance",
+                url=credits_url,
                 headers={
                     "Authorization": f"Bearer {api_key}",
                     "Content-Type": "application/json"
@@ -2930,14 +2972,15 @@ class ChatGPTTelegramBot:
                     else:
                         kwargs = {}
                     await self._dispatch_session_reset(chat_id, user_id, reason="request_start", session_id=session_id)
-                    response, total_tokens = await self.openai.get_chat_response(
-                        chat_id=chat_id,
-                        query=transcript,
-                        session_id=session_id,
-                        user_id=user_id,
-                        request_context=request_context,
-                        **kwargs,
-                    )
+                    with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                        response, total_tokens = await self.openai.get_chat_response(
+                            chat_id=chat_id,
+                            query=transcript,
+                            session_id=session_id,
+                            user_id=user_id,
+                            request_context=request_context,
+                            **kwargs,
+                        )
 
                     await self._record_chat_usage(chat_id, user_id, total_tokens)
 
@@ -3148,14 +3191,15 @@ class ChatGPTTelegramBot:
             try:
                 interpret_images = getattr(self.openai, "interpret_images", None)
                 if callable(interpret_images):
-                    interpretation, total_tokens = await interpret_images(
-                        chat_id,
-                        fileobjs,
-                        prompt=prompt,
-                        user_id=user_id,
-                        image_file_ids=image_file_ids,
-                        session_id=session_id,
-                    )
+                    with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                        interpretation, total_tokens = await interpret_images(
+                            chat_id,
+                            fileobjs,
+                            prompt=prompt,
+                            user_id=user_id,
+                            image_file_ids=image_file_ids,
+                            session_id=session_id,
+                        )
                 else:
                     raise RuntimeError("OpenAI helper does not support multi-image vision requests")
 
@@ -3364,13 +3408,14 @@ class ChatGPTTelegramBot:
                             await self._handle_direct_result(update, content, session_id=session_id)
                             await record_vision_tokens_async(self.usage, self.config, user_id, tokens)
 
-                        outcome = await stream_to_telegram(
-                            stream_response,
-                            edit=_edit,
-                            send=_send,
-                            cutoff_for=lambda content: get_stream_cutoff_values(update, content),
-                            on_direct_result=_on_direct_result,
-                        )
+                        with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                            outcome = await stream_to_telegram(
+                                stream_response,
+                                edit=_edit,
+                                send=_send,
+                                cutoff_for=lambda content: get_stream_cutoff_values(update, content),
+                                on_direct_result=_on_direct_result,
+                            )
                         if outcome.direct_result is not None:
                             return
                         total_tokens = outcome.total_tokens
@@ -3378,14 +3423,15 @@ class ChatGPTTelegramBot:
                     else:
 
                         try:
-                            interpretation, total_tokens = await self.openai.interpret_image(
-                                chat_id,
-                                temp_file_png,
-                                prompt=prompt,
-                                user_id=user_id,
-                                image_file_id=file_id,
-                                session_id=session_id,
-                            )
+                            with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                                interpretation, total_tokens = await self.openai.interpret_image(
+                                    chat_id,
+                                    temp_file_png,
+                                    prompt=prompt,
+                                    user_id=user_id,
+                                    image_file_id=file_id,
+                                    session_id=session_id,
+                                )
 
                             if is_direct_result(interpretation):
                                 await self._handle_direct_result(update, interpretation, session_id=session_id)
@@ -4235,6 +4281,7 @@ class ChatGPTTelegramBot:
             return
 
         replied_file_context = None
+        suppressed_stream = None
         assistant_response_text = None
         await self._dispatch_user_message(
             chat_id, user_id,
@@ -4296,6 +4343,39 @@ class ChatGPTTelegramBot:
                         reason,
                     )
 
+                async def _iter_suppressed_stream(stream):
+                    it = stream.__aiter__()
+                    try:
+                        while True:
+                            with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                                try:
+                                    item = await it.__anext__()
+                                except StopAsyncIteration:
+                                    return
+                            yield item
+                    finally:
+                        aclose = getattr(it, "aclose", None)
+                        if callable(aclose):
+                            await aclose()
+
+                suppressed_stream = _iter_suppressed_stream(stream_response)
+
+                async def _finish_direct_result(content, direct_tokens: int) -> None:
+                    nonlocal assistant_response_text, total_tokens
+                    total_tokens = direct_tokens
+                    assistant_response_text = self._direct_result_observer_text(content)
+                    await self._handle_direct_result(update, content, session_id=session_id)
+                    await self._dispatch_assistant_response_observer(
+                        chat_id=chat_id,
+                        user_id=user_id,
+                        request_id=request_id,
+                        text=assistant_response_text,
+                        tokens=total_tokens,
+                        model=model_to_use,
+                        ts=request_started_at,
+                    )
+                    await self._record_chat_usage(chat_id, user_id, total_tokens)
+
                 if not rich_stream_active and not rich_stream_final_only:
                     # T12: rich-режим не активен с самого начала стрима — ниже
                     # каждая итерация всё равно проваливалась бы в общий
@@ -4327,29 +4407,14 @@ class ChatGPTTelegramBot:
                             entities=entities,
                         )
 
-                    async def _on_direct_result(content, tokens):
-                        nonlocal assistant_response_text
-                        assistant_response_text = self._direct_result_observer_text(content)
-                        await self._handle_direct_result(update, content, session_id=session_id)
-
                     outcome = await stream_to_telegram(
-                        stream_response,
+                        suppressed_stream,
                         edit=_edit,
                         send=_send,
                         cutoff_for=lambda content: get_stream_cutoff_values(update, content),
-                        on_direct_result=_on_direct_result,
+                        on_direct_result=_finish_direct_result,
                     )
                     if outcome.direct_result is not None:
-                        await self._dispatch_assistant_response_observer(
-                            chat_id=chat_id,
-                            user_id=user_id,
-                            request_id=request_id,
-                            text=assistant_response_text,
-                            tokens=outcome.total_tokens,
-                            model=model_to_use,
-                            ts=request_started_at,
-                        )
-                        await self._record_chat_usage(chat_id, user_id, outcome.total_tokens)
                         return
                     assistant_response_text = outcome.final_text
                     total_tokens = outcome.total_tokens
@@ -4362,6 +4427,19 @@ class ChatGPTTelegramBot:
                     # отдельное сообщение. Растущий tail-чанк публикуется отдельно.
                     last_published_chunk = 0
                     last_stream_content = ''
+                    overflow_message_ids: list = []
+
+                    async def _edit_overflow(message_id, text, markdown):
+                        await edit_message_with_retry(
+                            context, chat_id, str(message_id), text,
+                        )
+
+                    async def _send_overflow(text, markdown):
+                        return await message.reply_text(
+                            message_thread_id=get_thread_id(update),
+                            text=text,
+                        )
+
                     async def _publish_legacy_stream_snapshot(snapshot: str, token_state) -> None:
                         nonlocal sent_message, last_published_chunk, prev
                         snapshot = str(snapshot or "")
@@ -4386,22 +4464,10 @@ class ChatGPTTelegramBot:
                         prev = parts[-1][0]
                         last_published_chunk = max(0, len(split_into_chunks(snapshot)) - 1)
 
-                    async for content, tokens in stream_response:
+                    async for content, tokens in suppressed_stream:
                         if is_direct_result(content):
-                            if tokens != 'not_finished':
-                                total_tokens = int(tokens)
-                            assistant_response_text = self._direct_result_observer_text(content)
-                            await self._handle_direct_result(update, content, session_id=session_id)
-                            await self._dispatch_assistant_response_observer(
-                                chat_id=chat_id,
-                                user_id=user_id,
-                                request_id=request_id,
-                                text=assistant_response_text,
-                                tokens=total_tokens,
-                                model=model_to_use,
-                                ts=request_started_at,
-                            )
-                            await self._record_chat_usage(chat_id, user_id, total_tokens)
+                            direct_tokens = int(tokens) if tokens != 'not_finished' else total_tokens
+                            await _finish_direct_result(content, direct_tokens)
                             return
 
                         if len(content.strip()) == 0:
@@ -4486,52 +4552,21 @@ class ChatGPTTelegramBot:
                             i += 1
                             continue
 
-                        stream_chunks = split_into_chunks(content)
-                        if len(stream_chunks) > 1:
-                            content = stream_chunks[-1]
-                            if last_published_chunk != len(stream_chunks) - 1:
-                                last_published_chunk += 1
-                                previous_chunk = stream_chunks[-2]
-                                if sent_message is not None:
-                                    try:
-                                        await edit_message_with_retry(
-                                            context, chat_id, str(sent_message.message_id),
-                                            previous_chunk,
-                                        )
-                                    except Exception as exc:
-                                        logger.debug(
-                                            "chat stream: edit previous chunk failed error=%s",
-                                            log_exception_shape(exc),
-                                        )
-                                else:
-                                    # Первое сообщение ещё не отправлено: публикуем
-                                    # завершённый предыдущий чанк как новое сообщение.
-                                    try:
-                                        sent_message = await message.reply_text(
-                                            message_thread_id=get_thread_id(update),
-                                            text=previous_chunk or "...",
-                                        )
-                                    except Exception as exc:
-                                        logger.debug(
-                                            "chat stream: initial reply for previous chunk failed error=%s",
-                                            log_exception_shape(exc),
-                                        )
-                                try:
-                                    sent_message = await message.reply_text(
-                                        message_thread_id=get_thread_id(update),
-                                        text=content if len(content) > 0 else "..."
-                                    )
-                                except Exception as exc:
-                                    logger.debug(
-                                        "chat stream: reply for new chunk failed error=%s",
-                                        log_exception_shape(exc),
-                                    )
-                                continue
+                        content, last_published_chunk, sent_message, advanced = await advance_overflow_chunk(
+                            content,
+                            last_published_chunk=last_published_chunk,
+                            sent_message=sent_message,
+                            edit=_edit_overflow,
+                            send=_send_overflow,
+                            message_ids=overflow_message_ids,
+                        )
+                        if advanced:
+                            continue
 
                         cutoff = get_stream_cutoff_values(update, content)
                         cutoff += backoff
 
-                        if i == 0:
+                        if i == 0 or sent_message is None:
                             try:
                                 if sent_message is not None:
                                     await context.bot.delete_message(chat_id=sent_message.chat_id,
@@ -4544,7 +4579,7 @@ class ChatGPTTelegramBot:
                                         initial_text, initial_entities = parts[0]
                                 sent_message = await message.reply_text(
                                     message_thread_id=get_thread_id(update),
-                                    reply_to_message_id=get_reply_to_message_id(self.config, update),
+                                    reply_to_message_id=get_reply_to_message_id(self.config, update) if i == 0 else None,
                                     text=initial_text,
                                     parse_mode=None,
                                     entities=initial_entities,
@@ -4603,16 +4638,17 @@ class ChatGPTTelegramBot:
                     busy_status = self._build_busy_status(update, context, chat_id, user_id, session_id)
                     await busy_status.start()
                     try:
-                        response, total_tokens = await self.openai.get_chat_response(
-                            chat_id=chat_id,
-                            query=prompt,
-                            request_id=request_id,
-                            session_id=session_id,
-                            user_id=user_id,
-                            request_context=request_context,
-                            conversation_state_key=conversation_state_key,
-                            mode_prepared=True,
-                        )
+                        with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                            response, total_tokens = await self.openai.get_chat_response(
+                                chat_id=chat_id,
+                                query=prompt,
+                                request_id=request_id,
+                                session_id=session_id,
+                                user_id=user_id,
+                                request_context=request_context,
+                                conversation_state_key=conversation_state_key,
+                                mode_prepared=True,
+                            )
                         await busy_status.stop()
 
                         if is_direct_result(response):
@@ -4693,7 +4729,11 @@ class ChatGPTTelegramBot:
                 parse_mode=constants.ParseMode.MARKDOWN
             )
         finally:
-            self._cleanup_replied_file_context(replied_file_context)
+            try:
+                if suppressed_stream is not None:
+                    await suppressed_stream.aclose()
+            finally:
+                self._cleanup_replied_file_context(replied_file_context)
 
     async def _try_handle_plugin_prompt(
         self,
@@ -5021,13 +5061,14 @@ class ChatGPTTelegramBot:
                                 text=f'{query}\n\n_{answer_tr}:_\n{fallback_text}', is_inline=True,
                             )
 
-                        outcome = await stream_to_telegram(
-                            stream_response,
-                            edit=_edit,
-                            send=None,
-                            cutoff_for=lambda content: get_stream_cutoff_values(update, content),
-                            on_direct_result=_on_direct_result,
-                        )
+                        with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                            outcome = await stream_to_telegram(
+                                stream_response,
+                                edit=_edit,
+                                send=None,
+                                cutoff_for=lambda content: get_stream_cutoff_values(update, content),
+                                on_direct_result=_on_direct_result,
+                            )
                         if outcome.direct_result is not None:
                             await self._record_chat_usage(user_id, user_id, outcome.total_tokens)
                             return
@@ -5042,14 +5083,15 @@ class ChatGPTTelegramBot:
                                                                 parse_mode=constants.ParseMode.MARKDOWN)
 
                             logger.info(f'Generating response for inline query by {name}')
-                            response, total_tokens = await self.openai.get_chat_response(
-                                chat_id=user_id,
-                                query=query,
-                                user_id=user_id,
-                                request_context=request_context,
-                                session_id=inline_session_id,
-                                mode_prepared=True,
-                            )
+                            with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                                response, total_tokens = await self.openai.get_chat_response(
+                                    chat_id=user_id,
+                                    query=query,
+                                    user_id=user_id,
+                                    request_context=request_context,
+                                    session_id=inline_session_id,
+                                    mode_prepared=True,
+                                )
 
                             if is_direct_result(response):
                                 fallback_text = direct_result_inline_fallback_text(response, unavailable_message)

@@ -12,6 +12,7 @@ from bot.ai_events import (
     AIResponseEnd,
     AIResponseStart,
     AITextDelta,
+    AIThinkingDelta,
     AIToolCall,
     AIToolCallReceived,
     AIUsage,
@@ -23,21 +24,28 @@ from bot.ai_provider import (
     ProviderRateLimitError,
     ProviderStreamError,
 )
+from bot.llm_gateway_client import LLMGatewayError
 
 CreateChatCompletion = Callable[..., Awaitable[Any]]
 
 
-def build_openai_client(config: dict, http_client) -> "openai.AsyncOpenAI":
+def build_openai_client(
+    config: dict,
+    http_client,
+    timeout: float = 300.0,
+    max_retries: int = 3,
+) -> "openai.AsyncOpenAI":
     """Moved from OpenAIHelper.__init__ verbatim (retries only in the SDK,
-    max_retries=3)."""
+    max_retries=3 by default)."""
     client_kwargs = {
         "api_key": config["api_key"],
         "http_client": http_client,
-        "timeout": 300.0,
-        "max_retries": 3,
+        "timeout": timeout,
+        "max_retries": max_retries,
     }
-    if config["openai_base"]:
-        client_kwargs["base_url"] = config["openai_base"]
+    openai_base = config.get("openai_base")
+    if openai_base:
+        client_kwargs["base_url"] = openai_base
     return openai.AsyncOpenAI(**client_kwargs)
 
 
@@ -47,6 +55,8 @@ def _translate(exc: Exception) -> Exception:
     if isinstance(exc, openai.BadRequestError):
         return ProviderBadRequestError(str(exc))
     if isinstance(exc, openai.APIError):
+        return ProviderError(str(exc))
+    if isinstance(exc, LLMGatewayError):
         return ProviderError(str(exc))
     return exc
 
@@ -146,10 +156,16 @@ class OpenAICompatibleProvider:
             raise _translate(exc) from exc
 
     async def edit_image(self, **kwargs: Any) -> Any:
-        return await self._get_gateway_client().image_edit_file(**kwargs)
+        try:
+            return await self._get_gateway_client().image_edit_file(**kwargs)
+        except LLMGatewayError as exc:
+            raise _translate(exc) from exc
 
     async def list_voices(self, **kwargs: Any) -> Any:
-        return await self._get_gateway_client().audio_voices(**kwargs)
+        try:
+            return await self._get_gateway_client().audio_voices(**kwargs)
+        except LLMGatewayError as exc:
+            raise _translate(exc) from exc
 
 
 def _request_to_kwargs(request: AIProviderRequest) -> dict[str, Any]:
@@ -191,6 +207,9 @@ def _response_events(response: Any) -> tuple[AIEvent, ...]:
         content = getattr(message, "content", None)
         tool_calls = _message_tool_calls(message)
         if index == 0:
+            reasoning_content = getattr(message, "reasoning_content", None)
+            if isinstance(reasoning_content, str) and reasoning_content:
+                events.append(AIThinkingDelta(reasoning_content))
             if isinstance(content, str) and content:
                 events.append(AITextDelta(content))
             events.extend(AIToolCallReceived(tool_call) for tool_call in tool_calls)
@@ -228,6 +247,15 @@ def stream_chunk_text_delta(chunk: Any) -> str:
     delta = getattr(choice, "delta", None)
     content = getattr(delta, "content", "")
     return content if isinstance(content, str) else ""
+
+
+def stream_chunk_thinking_delta(chunk: Any) -> str:
+    choice = _first_choice(chunk)
+    if choice is None:
+        return ""
+    delta = getattr(choice, "delta", None)
+    thinking = getattr(delta, "reasoning_content", "")
+    return thinking if isinstance(thinking, str) else ""
 
 
 def stream_chunk_finish_reason(chunk: Any) -> str | None:
@@ -312,13 +340,20 @@ class OpenAIStreamEventRecorder:
         self.content_parts: list[str] = []
         self.tool_call_builders: dict[int, _ToolCallStreamBuilder] = {}
         self.finish_reason: str | None = None
+        self.usage: AIUsage | None = None
 
     def record_chunk(self, chunk: Any) -> tuple[AIEvent, ...]:
+        chunk_usage = _usage(chunk)
+        if chunk_usage is not None:
+            self.usage = chunk_usage
         if not stream_chunk_has_choice(chunk):
             return ()
         self.finish_reason = stream_chunk_finish_reason(chunk) or self.finish_reason
+        thinking = stream_chunk_thinking_delta(chunk)
         content = stream_chunk_text_delta(chunk)
         events: list[AIEvent] = []
+        if thinking:
+            events.append(AIThinkingDelta(thinking))
         if content:
             self.content_parts.append(content)
             events.append(AITextDelta(content))
@@ -347,6 +382,7 @@ class OpenAIStreamEventRecorder:
                     tool_calls=tool_calls or None,
                 ),
                 finish_reason=self.finish_reason,
+                usage=self.usage,
             )
         )
         return tuple(events)

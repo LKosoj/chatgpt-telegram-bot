@@ -1,3 +1,4 @@
+import asyncio
 import types
 
 import pytest
@@ -81,6 +82,97 @@ async def test_web_research_uses_light_model_then_deep_research():
     assert helper.client.calls[0]["model"] == LLMGATEWAY_LIGHT_MODEL
     assert helper.gateway_client.calls[0][0] == "deep_research"
     assert result["result"]["output"] == "deep"
+
+
+@pytest.mark.asyncio
+async def test_web_research_depth_timeout_falls_back_to_regular_research():
+    helper = FakeHelper('{"research_type":"deep_research","reason":"broad"}')
+    helper.config["web_research_depth_timeout_seconds"] = 0.01
+
+    async def slow_chat_completion(**kwargs):
+        await asyncio.sleep(0.05)
+        return await helper.client.chat.completions.create(**kwargs)
+
+    helper.chat_completion = slow_chat_completion
+    result = await WebResearchPlugin().execute("research_articles", helper, query="slow topic")
+
+    assert helper.gateway_client.calls[0][0] == "research"
+    assert result["result"]["research_type"] == "research"
+    assert result["result"]["decision_reason"] == "fallback"
+    assert result["result"]["output"] == "regular"
+
+
+@pytest.mark.asyncio
+async def test_web_research_depth_error_falls_back_to_regular_research():
+    helper = FakeHelper('{"research_type":"deep_research","reason":"broad"}')
+
+    async def failing_chat_completion(**kwargs):
+        raise RuntimeError("gateway unavailable")
+
+    helper.chat_completion = failing_chat_completion
+    result = await WebResearchPlugin().execute("research_articles", helper, query="error topic")
+
+    assert helper.gateway_client.calls[0][0] == "research"
+    assert result["result"]["research_type"] == "research"
+    assert result["result"]["decision_reason"] == "fallback"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_content",
+    [
+        "",
+        None,
+        "not json at all",
+        "{malformed json}",
+        '{"research_type":"ultra_deep","reason":"unknown"}',
+        '{"reason":"missing type"}',
+    ],
+)
+async def test_web_research_depth_invalid_json_or_type_falls_back_to_regular_research(bad_content):
+    helper = FakeHelper(bad_content)
+    result = await WebResearchPlugin().execute("research_articles", helper, query="bad json topic")
+
+    assert helper.gateway_client.calls[0][0] == "research"
+    assert result["result"]["research_type"] == "research"
+    assert result["result"]["decision_reason"] == "fallback"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_timeout", [0, -5, "bad", float("nan"), float("inf")])
+async def test_web_research_depth_invalid_timeout_falls_back_to_default(monkeypatch, bad_timeout):
+    helper = FakeHelper('{"research_type":"research","reason":"narrow"}')
+    helper.config["web_research_depth_timeout_seconds"] = bad_timeout
+    seen_timeouts = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(coro, timeout=None):
+        seen_timeouts.append(timeout)
+        return await real_wait_for(coro, timeout=timeout)
+
+    monkeypatch.setattr("bot.model_utilities.asyncio.wait_for", spy_wait_for)
+    result = await WebResearchPlugin().execute("research_articles", helper, query="timeout fallback")
+
+    assert result["result"]["research_type"] == "research"
+    assert seen_timeouts == [10.0]
+
+
+@pytest.mark.asyncio
+async def test_web_research_depth_respects_custom_timeout_config(monkeypatch):
+    helper = FakeHelper('{"research_type":"research","reason":"narrow"}')
+    helper.config["web_research_depth_timeout_seconds"] = 3.5
+    seen_timeouts = []
+    real_wait_for = asyncio.wait_for
+
+    async def spy_wait_for(coro, timeout=None):
+        seen_timeouts.append(timeout)
+        return await real_wait_for(coro, timeout=timeout)
+
+    monkeypatch.setattr("bot.model_utilities.asyncio.wait_for", spy_wait_for)
+    result = await WebResearchPlugin().execute("research_articles", helper, query="timeout check")
+
+    assert result["result"]["research_type"] == "research"
+    assert seen_timeouts == [3.5]
 
 
 @pytest.mark.asyncio
