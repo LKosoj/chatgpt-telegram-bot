@@ -16,6 +16,7 @@ from bot.tool_router import (
     append_enable_domain_tool,
     build_decision_state,
     build_enable_domain_tool_spec,
+    route_chat_mode_via_decisions,
     route_turn_tools,
 )
 
@@ -330,3 +331,49 @@ async def test_handle_function_call_intercepts_enable_tool_domain_and_expands_re
     # Remaining domains should now only contain 'lifestyle'
     meta_spec = next(t for t in seen_reentry_tools[0] if t["function"]["name"] == ENABLE_DOMAIN_TOOL_NAME)
     assert meta_spec["function"]["parameters"]["properties"]["domains"]["items"]["enum"] == ["lifestyle"]
+
+
+@pytest.mark.asyncio
+async def test_route_chat_mode_via_decisions_returns_choice_and_falls_back_on_error():
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(
+            return_value={
+                "answers": {
+                    "chat_mode": {
+                        "type": "choice",
+                        "choice": "code_assistant",
+                        "confidence": 0.91,
+                    }
+                },
+                "usage": {"cost_rub": 0.02},
+            }
+        ),
+    )
+    criteria = {
+        "assistant": "General assistant",
+        "code_assistant": "Programming helper",
+        "skills_agent": "Multi-step agent",
+    }
+
+    picked = await route_chat_mode_via_decisions(
+        gateway_client=gateway,
+        query="Fix a Python traceback",
+        modes_criteria=criteria,
+        instructions="Pick the best chat mode",
+    )
+    assert picked == "code_assistant"
+    _, questions = gateway.decisions.call_args.args
+    assert questions["chat_mode"]["type"] == "choice"
+    assert questions["chat_mode"]["criteria"] == criteria
+
+    failing_gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(side_effect=RuntimeError("timeout")),
+    )
+    assert await route_chat_mode_via_decisions(
+        gateway_client=failing_gateway,
+        query="Fix a Python traceback",
+        modes_criteria=criteria,
+        instructions="Pick the best chat mode",
+    ) is None

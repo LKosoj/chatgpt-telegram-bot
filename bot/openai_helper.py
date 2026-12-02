@@ -95,6 +95,7 @@ from .tool_router import (
     DEFAULT_TOOL_ROUTER_MIN_PLUGINS,
     DEFAULT_TOOL_ROUTER_THRESHOLD,
     append_enable_domain_tool,
+    route_chat_mode_via_decisions,
     route_turn_tools,
 )
 from .user_settings import (
@@ -1685,43 +1686,66 @@ class OpenAIHelper:
         if system_message and system_message.get('mode_key'):
             return
 
-        model_to_use = cast(str, self.config.get('light_model') or self.config.get('model'))
         auto_mode_prompt = await self._build_auto_chat_mode_prompt(
             query, chat_id=chat_id, user_id=user_id
         )
-        try:
-            timeout_seconds = float(self.config.get('auto_chat_mode_timeout_seconds', 10.0))
-        except (TypeError, ValueError):
-            timeout_seconds = 10.0
-        if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
-            timeout_seconds = 10.0
-        response = await ModelUtilities(self).one_shot(
-            kind='auto_chat_mode',
-            model=model_to_use,
-            messages=[
-                {
-                    "role": "system",
-                    "content": "Ты маршрутизатор режимов работы. Возвращай только ключ режима без пояснений.",
-                },
-                {"role": "user", "content": auto_mode_prompt},
-            ],
-            timeout_seconds=timeout_seconds,
-            temperature=0.0,
-            max_tokens=self.get_max_tokens(model_to_use, 20, chat_id),
-        )
-        if response is None:
-            return
-        mode_tokens = _response_total_tokens(response)
-        if mode_tokens:
-            self._chat_request_extra_tokens[state_key] = (
-                self._chat_request_extra_tokens.get(state_key, 0) + mode_tokens
+        mode_key: str | None = None
+        get_all_modes = getattr(self.chat_modes_registry, 'get_all_modes', None)
+        if callable(get_all_modes):
+            modes_criteria = {
+                key: str(
+                    mode_cfg.get('welcome_message')
+                    or mode_cfg.get('name')
+                    or key
+                ).strip()
+                for key, mode_cfg in get_all_modes().items()
+                if isinstance(mode_cfg, dict)
+            }
+            if modes_criteria:
+                mode_key = await route_chat_mode_via_decisions(
+                    gateway_client=getattr(self, 'gateway_client', None),
+                    query=query,
+                    modes_criteria=modes_criteria,
+                    instructions=auto_mode_prompt,
+                    enabled=bool(self.config.get('tool_router_enabled', True)),
+                    model=self.config.get('tool_router_model') or None,
+                )
+
+        if not mode_key:
+            model_to_use = cast(str, self.config.get('light_model') or self.config.get('model'))
+            try:
+                timeout_seconds = float(self.config.get('auto_chat_mode_timeout_seconds', 10.0))
+            except (TypeError, ValueError):
+                timeout_seconds = 10.0
+            if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+                timeout_seconds = 10.0
+            response = await ModelUtilities(self).one_shot(
+                kind='auto_chat_mode',
+                model=model_to_use,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "Ты маршрутизатор режимов работы. Возвращай только ключ режима без пояснений.",
+                    },
+                    {"role": "user", "content": auto_mode_prompt},
+                ],
+                timeout_seconds=timeout_seconds,
+                temperature=0.0,
+                max_tokens=self.get_max_tokens(model_to_use, 20, chat_id),
             )
-        try:
-            mode_name = _required_choice_message_text(_first_choice_or_raise(response))
-        except (ValueError, AttributeError, IndexError, TypeError) as exc:
-            logger.warning("Invalid auto mode response; retaining current mode error=%s", type(exc).__name__)
-            return
-        mode_key = mode_name.strip().lower()
+            if response is None:
+                return
+            mode_tokens = _response_total_tokens(response)
+            if mode_tokens:
+                self._chat_request_extra_tokens[state_key] = (
+                    self._chat_request_extra_tokens.get(state_key, 0) + mode_tokens
+                )
+            try:
+                mode_name = _required_choice_message_text(_first_choice_or_raise(response))
+            except (ValueError, AttributeError, IndexError, TypeError) as exc:
+                logger.warning("Invalid auto mode response; retaining current mode error=%s", type(exc).__name__)
+                return
+            mode_key = mode_name.strip().lower()
         mode_data = self.chat_modes_registry.get_mode_by_key(mode_key)
         if not mode_data:
             logger.warning("Auto mode returned an unknown mode; retaining current mode")

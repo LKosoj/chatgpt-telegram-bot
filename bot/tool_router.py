@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 ENABLE_DOMAIN_TOOL_NAME = "enable_tool_domain"
 DEFAULT_TOOL_ROUTER_THRESHOLD = 0.35
-DEFAULT_TOOL_ROUTER_MIN_PLUGINS = 9
+DEFAULT_TOOL_ROUTER_MIN_PLUGINS = 15
 
 
 @dataclass(frozen=True)
@@ -445,3 +445,61 @@ async def route_turn_tools(
         enabled_domains=selected_domains,
         remaining_domains=remaining_domains,
     )
+
+
+async def route_chat_mode_via_decisions(
+    *,
+    gateway_client: Any,
+    query: str,
+    modes_criteria: Mapping[str, str],
+    instructions: str,
+    enabled: bool = True,
+    model: str | None = None,
+) -> str | None:
+    if not enabled or not query or not query.strip() or not modes_criteria:
+        return None
+    if gateway_client is None or not getattr(gateway_client, "base_url", ""):
+        return None
+    if not hasattr(gateway_client, "decisions"):
+        return None
+
+    questions = {
+        "chat_mode": {
+            "type": "choice",
+            "instructions": instructions,
+            "criteria": dict(modes_criteria),
+        }
+    }
+    try:
+        response = await gateway_client.decisions(
+            query.strip()[:1500],
+            questions,
+            model=(model or "").strip() or LLMGATEWAY_DECISIONS_MODEL,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Chat mode decisions call failed; falling back to LLM mode router error=%s",
+            type(exc).__name__,
+        )
+        return None
+
+    answers = response.get("answers") if isinstance(response, Mapping) else None
+    answer = answers.get("chat_mode") if isinstance(answers, Mapping) else None
+    choice = answer.get("choice") if isinstance(answer, Mapping) else None
+    if not isinstance(choice, str):
+        return None
+    mode_key = choice.strip().lower()
+    if mode_key not in modes_criteria:
+        logger.warning("Chat mode decisions returned unknown mode_key=%r", mode_key)
+        return None
+
+    usage = response.get("usage") if isinstance(response, Mapping) else None
+    cost_rub = usage.get("cost_rub") if isinstance(usage, Mapping) else None
+    confidence = answer.get("confidence") if isinstance(answer, Mapping) else None
+    logger.info(
+        "Chat mode decisions selected mode=%s confidence=%s cost_rub=%s",
+        mode_key,
+        confidence,
+        cost_rub,
+    )
+    return mode_key

@@ -287,7 +287,7 @@ def main():
         'tool_router_enabled': env_bool('TOOL_ROUTER_ENABLED', True),
         'tool_router_model': os.environ.get('TOOL_ROUTER_MODEL', ''),
         'tool_router_threshold': _parse_numeric_env('TOOL_ROUTER_THRESHOLD', 0.35, float, minimum=0.0),
-        'tool_router_min_plugins': _parse_numeric_env('TOOL_ROUTER_MIN_PLUGINS', 9, int, minimum=1),
+        'tool_router_min_plugins': _parse_numeric_env('TOOL_ROUTER_MIN_PLUGINS', 15, int, minimum=1),
         # hindsight_* keys live in bot/plugins/hindsight_memory.py (Stage 4A migration).
         'session_log_enabled': env_bool('SESSION_LOG_ENABLED', False),
         'session_log_dir': os.environ.get('SESSION_LOG_DIR', './log'),
