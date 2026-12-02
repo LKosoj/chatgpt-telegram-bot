@@ -91,6 +91,12 @@ from .openai_tool_handler import DELIVERY_TOOL_NAME, handle_function_call
 from .i18n import get_current_language, language_name, localized_text
 from .request_context import RequestContext
 from .session_logger import SessionLogger, set_trace, get_trace, clear_trace
+from .tool_router import (
+    DEFAULT_TOOL_ROUTER_MIN_PLUGINS,
+    DEFAULT_TOOL_ROUTER_THRESHOLD,
+    append_enable_domain_tool,
+    route_turn_tools,
+)
 from .user_settings import (
     USER_TTS_MODEL_SETTING,
     USER_TTS_VOICE_SETTING,
@@ -334,6 +340,7 @@ class OpenAIHelper:
         # docstring there for what each field means and why evict() no longer leaks
         # _gate_fired/_last_summary_at.
         self._chat_states = ChatStateRegistry()
+        self._chat_request_tool_routing: dict[Any, Any] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._media_service: MediaService | None = None
         self.bot: Bot | None = None
@@ -353,6 +360,10 @@ class OpenAIHelper:
         self.config.setdefault('summary_max_tokens', 400)
         self.config.setdefault('summary_timeout_seconds', 20.0)
         self.config.setdefault('summary_min_messages_between_runs', 6)
+        self.config.setdefault('tool_router_enabled', True)
+        self.config.setdefault('tool_router_model', '')
+        self.config.setdefault('tool_router_threshold', DEFAULT_TOOL_ROUTER_THRESHOLD)
+        self.config.setdefault('tool_router_min_plugins', DEFAULT_TOOL_ROUTER_MIN_PLUGINS)
         self.config.setdefault('summary_target_keep_ratio', 0.5)
         # Timeouts for the other cheap one-off model utility calls (ModelUtilities);
         # unlike summary_timeout_seconds above, these previously had no timeout at all.
@@ -1414,6 +1425,7 @@ class OpenAIHelper:
                 )
             except Exception as e:
                 self._chat_request_extra_tokens.pop(state_key, None)
+                self._tool_routing_store().pop(state_key, None)
                 logger.error("Error getting chat response error=%s", type(e).__name__)
                 _record_run_end_once("error")
                 yield f"Error: {str(e)}", '0'
@@ -1426,9 +1438,14 @@ class OpenAIHelper:
 
             model_to_use = self._chat_request_models.get(state_key)
             extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
+            tool_routing = self._tool_routing_store().pop(state_key, None)
             if self.config['enable_functions']:
                 try:
-                    allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id)
+                    allowed_plugins = (
+                        list(tool_routing.active_plugins)
+                        if tool_routing is not None
+                        else await self.resolve_allowed_plugins(chat_id, session_id, user_id)
+                    )
                     response, plugins_used = await self._handle_function_call(
                         chat_id,
                         response,
@@ -1437,6 +1454,7 @@ class OpenAIHelper:
                         user_id=user_id,
                         request_context=request_context,
                         model_to_use=model_to_use,
+                        tool_routing=tool_routing,
                     )
                     if is_direct_result(response):
                         tokens_used = extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
@@ -1599,6 +1617,47 @@ class OpenAIHelper:
 
         allowed_plugins = self._apply_user_disabled_plugins(allowed_plugins, user_id)
         return self.plugin_manager.filter_allowed_plugins(allowed_plugins)
+
+    def _tool_routing_store(self) -> dict[Any, Any]:
+        store = getattr(self, '_chat_request_tool_routing', None)
+        if store is None:
+            store = {}
+            self._chat_request_tool_routing = store
+        return store
+
+    async def _prepare_turn_tools(
+        self,
+        chat_id: int,
+        session_id: str | None,
+        user_id: int | None,
+        model_to_use: str,
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        full_allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id)
+        system_message = next((m for m in messages if m.get('role') == 'system'), None)
+        mode_key = system_message.get('mode_key') if isinstance(system_message, dict) else None
+        if not mode_key and system_message is not None:
+            current_mode = self._mode_from_system_message(system_message)
+            get_all_modes = getattr(self.chat_modes_registry, 'get_all_modes', None)
+            if current_mode is not None and callable(get_all_modes):
+                for key, mode_data in get_all_modes().items():
+                    if mode_data is current_mode:
+                        mode_key = key
+                        break
+
+        routing = await route_turn_tools(
+            gateway_client=getattr(self, 'gateway_client', None),
+            full_allowed_plugins=full_allowed_plugins,
+            messages=messages,
+            mode_key=mode_key,
+            enabled=bool(self.config.get('tool_router_enabled', True)),
+            model=self.config.get('tool_router_model') or None,
+            threshold=float(self.config.get('tool_router_threshold', DEFAULT_TOOL_ROUTER_THRESHOLD)),
+            min_plugins=int(self.config.get('tool_router_min_plugins', DEFAULT_TOOL_ROUTER_MIN_PLUGINS)),
+        )
+        self._tool_routing_store()[self._chat_state_key(chat_id)] = routing
+        tools = self.plugin_manager.get_functions_specs(self, model_to_use, routing.active_plugins)
+        return append_enable_domain_tool(tools, routing)
 
     async def _maybe_apply_auto_chat_mode(
         self,
@@ -1856,8 +1915,9 @@ class OpenAIHelper:
                 common_args['stream_options'] = {'include_usage': True}
 
             if self.config['enable_functions']:
-                allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, memory_user_id)
-                tools = self.plugin_manager.get_functions_specs(self, model_to_use, allowed_plugins)
+                tools = await self._prepare_turn_tools(
+                    chat_id, session_id, memory_user_id, model_to_use, messages
+                )
 
                 if tools:
                     common_args['tools'] = tools
@@ -1911,6 +1971,7 @@ class OpenAIHelper:
         retry_plain_text_tool_intent=False,
         token_accumulator=None,
         usage_accumulator=None,
+        tool_routing=None,
     ):
         return await handle_function_call(
             self,
@@ -1926,6 +1987,7 @@ class OpenAIHelper:
             retry_plain_text_tool_intent=retry_plain_text_tool_intent,
             token_accumulator=token_accumulator,
             usage_accumulator=usage_accumulator,
+            tool_routing=tool_routing,
         )
 
     def _uses_structured_tool_history(self, model_to_use: str) -> bool:
@@ -2603,8 +2665,9 @@ class OpenAIHelper:
 
 
             if self.config['enable_functions']:
-                allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
-                tools = self.plugin_manager.get_functions_specs(self, vision_model, allowed_plugins)
+                tools = await self._prepare_turn_tools(
+                    chat_id, session_id, user_id or chat_id, vision_model, common_args['messages']
+                )
                 if tools:
                     common_args['tools'] = tools
                     common_args['tool_choice'] = 'auto'
@@ -2783,13 +2846,19 @@ class OpenAIHelper:
                 except Exception as exc:
                     last_error = exc
                     self._chat_request_extra_tokens.pop(state_key, None)
+                    self._tool_routing_store().pop(state_key, None)
                 else:
                     extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
+                    tool_routing = self._tool_routing_store().pop(state_key, None)
                     if extra_tokens:
                         token_accumulator.append(extra_tokens)
                     plugins_used = ()
                     if self.config['enable_functions']:
-                        allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
+                        allowed_plugins = (
+                            list(tool_routing.active_plugins)
+                            if tool_routing is not None
+                            else await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
+                        )
                         request_context = RequestContext(
                             chat_id=chat_id,
                             user_id=user_id or chat_id,
@@ -2805,6 +2874,7 @@ class OpenAIHelper:
                             retry_plain_text_tool_intent=True,
                             token_accumulator=token_accumulator,
                             usage_accumulator=usage_accumulator,
+                            tool_routing=tool_routing,
                         )
                         if is_direct_result(response):
                             self._get_chat_states().get_or_create(state_key).usage_split = aggregate_usage_split(
@@ -2926,9 +2996,14 @@ class OpenAIHelper:
                 )
             finally:
                 extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
+                tool_routing = self._tool_routing_store().pop(state_key, None)
 
             if self.config['enable_functions']:
-                allowed_plugins = await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
+                allowed_plugins = (
+                    list(tool_routing.active_plugins)
+                    if tool_routing is not None
+                    else await self.resolve_allowed_plugins(chat_id, session_id, user_id or chat_id)
+                )
                 request_context = RequestContext(
                     chat_id=chat_id,
                     user_id=user_id or chat_id,
@@ -2943,6 +3018,7 @@ class OpenAIHelper:
                     request_context=request_context,
                     model_to_use=self.config['vision_model'],
                     retry_plain_text_tool_intent=True,
+                    tool_routing=tool_routing,
                 )
                 if is_direct_result(response):
                     direct_tokens = str(

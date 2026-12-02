@@ -38,6 +38,7 @@ from .chat_response_utils import (
     response_prompt_completion_tokens as _response_prompt_completion_tokens,
 )
 from .session_logger import get_trace
+from .tool_router import ENABLE_DOMAIN_TOOL_NAME, append_enable_domain_tool
 from .utils import compute_session_scope_key, is_direct_result
 
 logger = logging.getLogger(__name__)
@@ -1030,6 +1031,7 @@ async def _run_reentry_completion(
     force_planner_tool=False,
     ephemeral_messages=None,
     completed_tool_calls_count=None,
+    tool_routing=None,
 ):
     session_id, max_tokens_percent = await _reentry_session(helper, chat_id, user_id, request_context)
     if completed_tool_calls_count is not None:
@@ -1047,6 +1049,7 @@ async def _run_reentry_completion(
     suppressed_reentry_tools = set(suppressed_reentry_tools or ())
     max_consecutive_calls = helper.config['functions_max_consecutive_calls']
     tools = helper.plugin_manager.get_functions_specs(helper, model_to_use, allowed_plugins)
+    tools = append_enable_domain_tool(tools, tool_routing)
     tools = _filter_tools_by_name(tools, suppressed_reentry_tools, helper.plugin_manager)
     if final_delivery_required and times >= max_consecutive_calls:
         tools = _filter_tools_to_names(tools, {DELIVERY_TOOL_NAME}, helper.plugin_manager)
@@ -1107,6 +1110,7 @@ async def _run_reentry_completion(
         token_accumulator=token_accumulator,
         failure_escalation_state=failure_escalation_state,
         usage_accumulator=usage_accumulator,
+        tool_routing=tool_routing,
     )
 
 
@@ -1127,6 +1131,7 @@ async def _retry_missing_delivery_tool(
     token_accumulator=None,
     failure_escalation_state=None,
     usage_accumulator=None,
+    tool_routing=None,
 ):
     if not _delivery_tool_is_allowed(helper, allowed_plugins):
         logger.error("Delivery contract is required, but %s is not allowed", DELIVERY_TOOL_NAME)
@@ -1168,6 +1173,7 @@ async def _retry_missing_delivery_tool(
         failure_escalation_state=failure_escalation_state,
         usage_accumulator=usage_accumulator,
         ephemeral_messages=[{"role": "user", "content": repair_content}],
+        tool_routing=tool_routing,
     )
 
 
@@ -1188,6 +1194,7 @@ async def _retry_plain_text_tool_intent(
     token_accumulator=None,
     failure_escalation_state=None,
     usage_accumulator=None,
+    tool_routing=None,
 ):
     plain_text_preview = str(plain_text or "").strip()[:_TEXT_PREVIEW_LIMIT]
     repair_content = (
@@ -1215,6 +1222,7 @@ async def _retry_plain_text_tool_intent(
         failure_escalation_state=failure_escalation_state,
         usage_accumulator=usage_accumulator,
         ephemeral_messages=[{"role": "user", "content": repair_content}],
+        tool_routing=tool_routing,
     )
 
 
@@ -1238,6 +1246,7 @@ async def handle_function_call(
     token_accumulator=None,
     failure_escalation_state=None,
     usage_accumulator=None,
+    tool_routing=None,
 ):
     tool_calls = []
     offered_tool_names = getattr(response, "offered_tool_names", None)
@@ -1540,6 +1549,7 @@ async def handle_function_call(
 
         prepared = []
         errors = []
+        synthetic_results = []
         offered_canonical_names = (
             {_to_canonical_tool_name(helper.plugin_manager, name) for name in offered_tool_names}
             if offered_tool_names is not None else None
@@ -1554,6 +1564,42 @@ async def handle_function_call(
                 error = 'The model requested a tool that was not offered in this request'
                 logger.warning("%s chat_id=%s tool_call_id=%s", error, chat_id, tool_call_id)
                 errors.append((tool_name, canonical_arguments, tool_call_id, json.dumps({'error': error}, ensure_ascii=False)))
+                continue
+            if tool_name == ENABLE_DOMAIN_TOOL_NAME:
+                try:
+                    args = json.loads(arguments)
+                    if not isinstance(args, dict):
+                        raise TypeError("tool arguments must be a JSON object")
+                    raw_domains = args.get("domains")
+                    if isinstance(raw_domains, str):
+                        raw_domains = [raw_domains]
+                    if not isinstance(raw_domains, list) or not raw_domains:
+                        raise TypeError("domains must be a non-empty list")
+                    if tool_routing is None:
+                        outcome = {
+                            "enabled_domains": [],
+                            "added_plugins": [],
+                            "message": "Dynamic tool routing is not active for this turn.",
+                        }
+                    else:
+                        outcome = tool_routing.enable_domains(raw_domains)
+                        allowed_plugins = helper.plugin_manager.filter_allowed_plugins(
+                            tool_routing.active_plugins
+                        )
+                    synthetic_results.append(
+                        (tool_name, tool_call_id, json.dumps(outcome, ensure_ascii=False))
+                    )
+                except (json.JSONDecodeError, TypeError) as exc:
+                    logger.warning(
+                        "Invalid arguments for %s chat_id=%s error=%s",
+                        ENABLE_DOMAIN_TOOL_NAME, chat_id, type(exc).__name__,
+                    )
+                    errors.append((
+                        tool_name,
+                        canonical_arguments,
+                        tool_call_id,
+                        json.dumps({'error': f'Invalid arguments for {tool_name}'}, ensure_ascii=False),
+                    ))
                 continue
             logger.info(
                 "Preparing tool call chat_id=%s tool_call_id=%s model_name=%s canonical_name=%s",
@@ -1774,6 +1820,11 @@ async def handle_function_call(
                             (tool_name, tool_result.error or tool_result.content[:200])
                         )
 
+        for tool_name, tool_call_id, tool_response in synthetic_results:
+            if tool_name not in tools_used:
+                tools_used += (tool_name,)
+            add_tool_result(tool_name, tool_response, tool_call_id)
+
         for tool_name, canonical_arguments, tool_call_id, tool_response in errors:
             if tool_name not in tools_used:
                 tools_used += (tool_name,)
@@ -1890,6 +1941,7 @@ async def handle_function_call(
             force_planner_tool=bool(plan_required and not prepared),
             ephemeral_messages=ephemeral_messages,
             completed_tool_calls_count=len(tool_calls),
+            tool_routing=tool_routing,
         )
     except Exception as exc:
         logger.error('Error in function call handling error=%s', type(exc).__name__)

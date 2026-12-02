@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 import httpx
 
 from .model_constants import (
+    LLMGATEWAY_DECISIONS_MODEL,
     LLMGATEWAY_WEB_DEEP_RESEARCH_MODEL,
     LLMGATEWAY_WEB_READ_MODEL,
     LLMGATEWAY_WEB_RESEARCH_MODEL,
@@ -42,6 +43,7 @@ DEFAULT_RETRY_AFTER_MAX_DELAY = 30.0
 DEFAULT_ENDPOINT_TIMEOUTS: dict[str, float] = {
     "default": 120.0,
     "audio_voices": 30.0,
+    "decisions": 8.0,
     "web_search": 90.0,
     "web_read": 120.0,
     "web_research": 300.0,
@@ -504,6 +506,23 @@ class LLMGatewayClient:
         if not isinstance(response_data, dict):
             raise LLMGatewayError("LLMGateway returned an unexpected response shape.")
         return response_data
+
+    async def decisions(
+        self,
+        state: str | dict[str, Any] | list[Any],
+        questions: dict[str, dict[str, Any]],
+        *,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        return await self.post_json(
+            "/decisions",
+            {
+                "model": (model or "").strip() or LLMGATEWAY_DECISIONS_MODEL,
+                "state": state,
+                "questions": questions,
+            },
+            timeout=self._endpoint_timeout("decisions"),
+        )
 
     async def web_search(
         self,

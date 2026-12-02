@@ -1,0 +1,332 @@
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from bot.llm_gateway_client import LLMGatewayClient
+from bot.model_constants import LLMGATEWAY_DECISIONS_MODEL
+from bot.openai_tool_handler import handle_function_call
+from bot.tool_router import (
+    ENABLE_DOMAIN_TOOL_NAME,
+    TOOL_DOMAINS,
+    ToolRoutingState,
+    append_enable_domain_tool,
+    build_decision_state,
+    build_enable_domain_tool_spec,
+    route_turn_tools,
+)
+
+
+def _all_mapped_plugins() -> list[str]:
+    plugins: list[str] = []
+    for domain in TOOL_DOMAINS.values():
+        plugins.extend(domain.plugins)
+    return plugins
+
+
+@pytest.mark.asyncio
+async def test_gateway_client_decisions_posts_expected_payload():
+    client = LLMGatewayClient("https://gateway.example/v1", "secret-key")
+    client.post_json = AsyncMock(return_value={"answers": {}, "usage": {"cost_rub": 0.01}})
+
+    questions = {
+        "web": {
+            "type": "noul",
+            "instructions": "Need web?",
+            "criteria": {"true": "yes", "false": "no"},
+        }
+    }
+    resp = await client.decisions("user: check news", questions)
+
+    assert resp["usage"]["cost_rub"] == 0.01
+    client.post_json.assert_awaited_once()
+    path, payload = client.post_json.call_args.args
+    assert path == "/decisions"
+    assert payload == {
+        "model": LLMGATEWAY_DECISIONS_MODEL,
+        "state": "user: check news",
+        "questions": questions,
+    }
+    assert client.post_json.call_args.kwargs["timeout"] == client._endpoint_timeout("decisions")
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_skips_when_narrow_mode_or_disabled():
+    gateway = SimpleNamespace(base_url="https://gateway.example/v1", decisions=AsyncMock())
+    narrow = ["ddg_web_search", "website_content", "prompt_perfect"]
+
+    res_narrow = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=narrow,
+        messages=[{"role": "user", "content": "hello"}],
+        min_plugins=9,
+    )
+    assert res_narrow.routed is False
+    assert res_narrow.active_plugins == narrow
+    gateway.decisions.assert_not_called()
+
+    res_disabled = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "hello"}],
+        enabled=False,
+    )
+    assert res_disabled.routed is False
+    assert res_disabled.active_plugins == _all_mapped_plugins()
+    gateway.decisions.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_selects_domains_by_probability_and_keeps_unmapped():
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(
+            return_value={
+                "answers": {
+                    "web": {"type": "noul", "noul": True, "probabilities": {"true": 0.82, "false": 0.18}},
+                    "code_dev": {"type": "noul", "noul": False, "probabilities": {"true": 0.40, "false": 0.60}},
+                    "docs_text": {"type": "noul", "noul": False, "probabilities": {"true": 0.10, "false": 0.90}},
+                    "media": {"type": "noul", "noul": False, "probabilities": {"true": 0.05, "false": 0.95}},
+                    "memory_tasks": {"type": "noul", "noul": False, "probabilities": {"true": 0.02, "false": 0.98}},
+                    "lifestyle": {"type": "noul", "noul": False, "probabilities": {"true": 0.01, "false": 0.99}},
+                    "agent_skills": {"type": "noul", "noul": False, "probabilities": {"true": 0.03, "false": 0.97}},
+                },
+                "usage": {"cost_rub": 0.05},
+            }
+        ),
+    )
+
+    full_plugins = _all_mapped_plugins() + ["custom_external_plugin"]
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=full_plugins,
+        messages=[{"role": "user", "content": "Find latest Python release and run a benchmark"}],
+        mode_key="assistant",
+        threshold=0.35,
+    )
+
+    assert routing.routed is True
+    assert routing.enabled_domains == {"web", "code_dev"}
+    assert "ddg_web_search" in routing.active_plugins
+    assert "terminal" in routing.active_plugins
+    assert "custom_external_plugin" in routing.active_plugins
+    assert "skills" not in routing.active_plugins
+    assert "vkusvill" not in routing.active_plugins
+    assert "agent_skills" in routing.remaining_domains
+    assert "lifestyle" in routing.remaining_domains
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_pins_core_plugins_for_skills_agent():
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(
+            return_value={
+                "answers": {
+                    domain_id: {"type": "noul", "noul": False, "probabilities": {"true": 0.05, "false": 0.95}}
+                    for domain_id in TOOL_DOMAINS
+                }
+            }
+        ),
+    )
+
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "Help me plan a task"}],
+        mode_key="skills_agent",
+        threshold=0.35,
+    )
+
+    assert routing.routed is True
+    assert "agent_tools" in routing.active_plugins
+    assert "skills" in routing.active_plugins
+    # mcp_server is not pinned so agent_skills remains available for mcp_server
+    assert routing.remaining_domains.get("agent_skills") == ["mcp_server"]
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_falls_back_on_gateway_error():
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(side_effect=RuntimeError("gateway down")),
+    )
+    full_plugins = _all_mapped_plugins()
+
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=full_plugins,
+        messages=[{"role": "user", "content": "hello"}],
+    )
+
+    assert routing.routed is False
+    assert routing.active_plugins == full_plugins
+    assert build_enable_domain_tool_spec(routing) is None
+
+
+def test_enable_domains_expands_active_plugins_and_shrinks_meta_tool():
+    routing = ToolRoutingState(
+        routed=True,
+        active_plugins=[],
+        full_allowed_plugins=["ddg_web_search", "website_content", "weather"],
+        enabled_domains=set(),
+        remaining_domains={
+            "web": ["ddg_web_search", "website_content"],
+            "lifestyle": ["weather"],
+        },
+    )
+
+    spec_before = build_enable_domain_tool_spec(routing)
+    assert spec_before is not None
+    assert spec_before["function"]["name"] == ENABLE_DOMAIN_TOOL_NAME
+    assert set(spec_before["function"]["parameters"]["properties"]["domains"]["items"]["enum"]) == {"web", "lifestyle"}
+
+    outcome = routing.enable_domains(["web", "nonexistent"])
+    assert outcome["enabled_domains"] == ["web"]
+    assert outcome["added_plugins"] == ["ddg_web_search", "website_content"]
+    assert outcome["unknown_domains"] == ["nonexistent"]
+    assert routing.active_plugins == ["ddg_web_search", "website_content"]
+
+    spec_after = build_enable_domain_tool_spec(routing)
+    assert spec_after is not None
+    assert spec_after["function"]["parameters"]["properties"]["domains"]["items"]["enum"] == ["lifestyle"]
+
+    routing.enable_domains(["lifestyle"])
+    assert build_enable_domain_tool_spec(routing) is None
+
+
+def test_build_decision_state_handles_multimodal_and_skips_system():
+    messages = [
+        {"role": "system", "content": "huge system prompt"},
+        {"role": "user", "content": [{"type": "text", "text": "What is on this photo?"}, {"type": "image_url", "image_url": {"url": "x"}}]},
+    ]
+    state = build_decision_state(messages)
+    assert "system" not in state
+    assert "What is on this photo?" in state
+    assert "[image attached]" in state
+
+
+@pytest.mark.asyncio
+async def test_handle_function_call_intercepts_enable_tool_domain_and_expands_reentry_tools():
+    routing = ToolRoutingState(
+        routed=True,
+        active_plugins=[],
+        full_allowed_plugins=["ddg_web_search", "weather"],
+        enabled_domains=set(),
+        remaining_domains={
+            "web": ["ddg_web_search"],
+            "lifestyle": ["weather"],
+        },
+    )
+
+    first_tool_call = SimpleNamespace(
+        id="call_enable_1",
+        function=SimpleNamespace(
+            name=ENABLE_DOMAIN_TOOL_NAME,
+            arguments=json.dumps({"domains": ["web"]}),
+        ),
+    )
+    first_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(content=None, tool_calls=[first_tool_call]),
+            )
+        ],
+        usage=None,
+    )
+    final_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(content="Done!", tool_calls=None),
+            )
+        ],
+        usage=None,
+    )
+
+    seen_reentry_tools = []
+
+    class FakePluginManager:
+        def filter_allowed_plugins(self, allowed):
+            return list(allowed or [])
+
+        def get_functions_specs(self, helper, model_to_use, allowed_plugins):
+            return [
+                {"type": "function", "function": {"name": f"{p}.run", "parameters": {"type": "object"}}}
+                for p in (allowed_plugins or [])
+            ]
+
+        def resolve_function_name(self, name):
+            return name
+
+        def get_plugin(self, _name):
+            return None
+
+    class FakeHelper:
+        def __init__(self):
+            self.plugin_manager = FakePluginManager()
+            self.db = SimpleNamespace(list_user_sessions_async=AsyncMock(return_value=[]))
+            self.config = {
+                "functions_max_consecutive_calls": 5,
+                "max_tokens_percent": 70,
+                "bot_language": "ru",
+            }
+            self.conversations = {1: [{"role": "user", "content": "Search something"}]}
+
+        def _chat_state_key(self, chat_id):
+            return chat_id
+
+        def _get_chat_states(self):
+            return SimpleNamespace(peek=lambda _k: None)
+
+        def _uses_structured_tool_history(self, _model):
+            return True
+
+        def _tool_arguments_for_history(self, args):
+            return args if isinstance(args, str) else json.dumps(args)
+
+        def _add_function_call_to_history(self, **kwargs):
+            self.conversations[kwargs["chat_id"]].append({
+                "role": "tool",
+                "tool_call_id": kwargs.get("tool_call_id"),
+                "name": kwargs.get("function_name"),
+                "content": kwargs.get("content"),
+            })
+
+        async def _apply_before_chat_request_mutators(self, chat_id, **_kwargs):
+            return list(self.conversations[chat_id])
+
+        def get_max_tokens(self, _model, _pct, _chat_id):
+            return 1000
+
+        def check_chat_request_budget(self, _messages, _tools, _model, max_tokens):
+            return max_tokens
+
+        async def chat_completion(self, *, tools=None, **_kwargs):
+            seen_reentry_tools.append(tools)
+            return final_response
+
+    helper = FakeHelper()
+    resp, tools_used = await handle_function_call(
+        helper,
+        chat_id=1,
+        response=first_response,
+        stream=False,
+        allowed_plugins=[],
+        model_to_use="llmgateway/high",
+        tool_routing=routing,
+    )
+
+    assert resp is final_response
+    assert ENABLE_DOMAIN_TOOL_NAME in tools_used
+    assert len(seen_reentry_tools) == 1
+    reentry_tool_names = [t["function"]["name"] for t in seen_reentry_tools[0]]
+    assert "ddg_web_search.run" in reentry_tool_names
+    assert ENABLE_DOMAIN_TOOL_NAME in reentry_tool_names
+    # Remaining domains should now only contain 'lifestyle'
+    meta_spec = next(t for t in seen_reentry_tools[0] if t["function"]["name"] == ENABLE_DOMAIN_TOOL_NAME)
+    assert meta_spec["function"]["parameters"]["properties"]["domains"]["items"]["enum"] == ["lifestyle"]
