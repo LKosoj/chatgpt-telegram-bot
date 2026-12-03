@@ -1195,21 +1195,22 @@ class PluginManager:
 
         Plugin exceptions are logged and swallowed; they never propagate.
         """
-        plugins = self._active_plugin_instances(user_id)
-        coros = []
-        targets: List[Plugin] = []
-        for plugin in plugins:
-            method = getattr(plugin, event_name, None)
-            if method is None:
-                continue
-            coros.append(method(payload))
-            targets.append(plugin)
-        if not coros:
-            return
-        results = await asyncio.gather(*coros, return_exceptions=True)
-        for plugin, result in zip(targets, results):
-            if isinstance(result, BaseException):
-                self._log_hook_error(plugin, event_name, "observe", result)
+        async with self.user_settings_scope_async(user_id):
+            plugins = self._active_plugin_instances(user_id)
+            coros = []
+            targets: List[Plugin] = []
+            for plugin in plugins:
+                method = getattr(plugin, event_name, None)
+                if method is None:
+                    continue
+                coros.append(method(payload))
+                targets.append(plugin)
+            if not coros:
+                return
+            results = await asyncio.gather(*coros, return_exceptions=True)
+            for plugin, result in zip(targets, results):
+                if isinstance(result, BaseException):
+                    self._log_hook_error(plugin, event_name, "observe", result)
 
     async def dispatch_blocking(
         self, event_name: str, payload: Any, *, user_id: int | None = None
@@ -1219,15 +1220,16 @@ class PluginManager:
         Policy A: every subscriber gets a chance to handle the event; the
         dispatcher returns normally only after all of them have tried.
         """
-        plugins = self._active_plugin_instances(user_id)
-        for plugin in plugins:
-            method = getattr(plugin, event_name, None)
-            if method is None:
-                continue
-            try:
-                await method(payload)
-            except Exception as exc:  # noqa: BLE001
-                self._log_hook_error(plugin, event_name, "blocking", exc)
+        async with self.user_settings_scope_async(user_id):
+            plugins = self._active_plugin_instances(user_id)
+            for plugin in plugins:
+                method = getattr(plugin, event_name, None)
+                if method is None:
+                    continue
+                try:
+                    await method(payload)
+                except Exception as exc:  # noqa: BLE001
+                    self._log_hook_error(plugin, event_name, "blocking", exc)
 
     async def collect_fragments(
         self, slot: str, payload: Any, *, user_id: int | None = None
@@ -1238,28 +1240,29 @@ class PluginManager:
         Plugins that raise are skipped; plugins returning ``None`` or empty
         strings are skipped.
         """
-        plugins = self._active_plugin_instances(user_id)
-        fragments: List[str] = []
-        for plugin in plugins:
-            method = getattr(plugin, "contribute_prompt_fragment", None)
-            if method is None:
-                continue
-            try:
-                fragment = await method(slot, payload)
-            except Exception as exc:  # noqa: BLE001
-                self._log_hook_error(plugin, slot, "fragment", exc)
-                continue
-            if not fragment:
-                continue
-            if not isinstance(fragment, str):
-                # Why: collect_fragments всегда ждёт строки; объекты идут через collect_objects.
-                logger.warning(
-                    "Plugin %s returned non-string fragment for slot=%s (got %s); skipping",
-                    type(plugin).__name__, slot, type(fragment).__name__,
-                )
-                continue
-            fragments.append(fragment)
-        return fragments
+        async with self.user_settings_scope_async(user_id):
+            plugins = self._active_plugin_instances(user_id)
+            fragments: List[str] = []
+            for plugin in plugins:
+                method = getattr(plugin, "contribute_prompt_fragment", None)
+                if method is None:
+                    continue
+                try:
+                    fragment = await method(slot, payload)
+                except Exception as exc:  # noqa: BLE001
+                    self._log_hook_error(plugin, slot, "fragment", exc)
+                    continue
+                if not fragment:
+                    continue
+                if not isinstance(fragment, str):
+                    # Why: collect_fragments всегда ждёт строки; объекты идут через collect_objects.
+                    logger.warning(
+                        "Plugin %s returned non-string fragment for slot=%s (got %s); skipping",
+                        type(plugin).__name__, slot, type(fragment).__name__,
+                    )
+                    continue
+                fragments.append(fragment)
+            return fragments
 
     async def collect_objects(
         self, slot: str, payload: Any, *, user_id: int | None = None
@@ -1270,21 +1273,22 @@ class PluginManager:
         Plugins that raise are skipped. Plugins returning ``None`` are skipped;
         other falsy values (empty list, ``0``) are kept — caller decides semantics.
         """
-        plugins = self._active_plugin_instances(user_id)
-        objects: List[Any] = []
-        for plugin in plugins:
-            method = getattr(plugin, "contribute_prompt_fragment", None)
-            if method is None:
-                continue
-            try:
-                obj = await method(slot, payload)
-            except Exception as exc:  # noqa: BLE001
-                self._log_hook_error(plugin, slot, "object", exc)
-                continue
-            if obj is None:
-                continue
-            objects.append(obj)
-        return objects
+        async with self.user_settings_scope_async(user_id):
+            plugins = self._active_plugin_instances(user_id)
+            objects: List[Any] = []
+            for plugin in plugins:
+                method = getattr(plugin, "contribute_prompt_fragment", None)
+                if method is None:
+                    continue
+                try:
+                    obj = await method(slot, payload)
+                except Exception as exc:  # noqa: BLE001
+                    self._log_hook_error(plugin, slot, "object", exc)
+                    continue
+                if obj is None:
+                    continue
+                objects.append(obj)
+            return objects
 
     async def apply_mutators(
         self,
@@ -1301,19 +1305,20 @@ class PluginManager:
         return a replacement. ``None`` means "no change". On exception the
         previous good value is retained and the chain continues.
         """
-        plugins = self._active_plugin_instances(user_id, allowed_plugins=allowed_plugins)
-        for plugin in plugins:
-            method = getattr(plugin, event_name, None)
-            if method is None:
-                continue
-            try:
-                new_value = await method(value, payload)
-            except Exception as exc:  # noqa: BLE001
-                self._log_hook_error(plugin, event_name, "mutator", exc)
-                continue
-            if new_value is not None:
-                value = new_value
-        return value
+        async with self.user_settings_scope_async(user_id):
+            plugins = self._active_plugin_instances(user_id, allowed_plugins=allowed_plugins)
+            for plugin in plugins:
+                method = getattr(plugin, event_name, None)
+                if method is None:
+                    continue
+                try:
+                    new_value = await method(value, payload)
+                except Exception as exc:  # noqa: BLE001
+                    self._log_hook_error(plugin, event_name, "mutator", exc)
+                    continue
+                if new_value is not None:
+                    value = new_value
+            return value
 
     async def start_background_tasks(self, application: Any) -> None:
         """Start every plugin-declared background task as a supervised asyncio task.

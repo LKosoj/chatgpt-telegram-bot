@@ -879,6 +879,48 @@ async def test_user_settings_scope_async_preloads_via_async_db_call(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_async_hook_dispatchers_preload_user_settings_async(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    class FakeDB:
+        def __init__(self):
+            self.sync_calls = []
+            self.async_calls = []
+
+        def get_user_settings(self, user_id):
+            self.sync_calls.append(user_id)
+            return {"disabled_plugins": []}
+
+        async def get_user_settings_async(self, user_id):
+            self.async_calls.append(user_id)
+            return {"disabled_plugins": []}
+
+    db = FakeDB()
+    pm.set_db(db)
+
+    await pm.dispatch_observe("on_user_message", object(), user_id=42)
+    await pm.dispatch_blocking("on_session_before_delete", object(), user_id=42)
+    assert await pm.collect_fragments("stats_block", object(), user_id=42) == []
+    assert await pm.collect_objects("settings_menu_buttons", object(), user_id=42) == []
+    assert await pm.apply_mutators("on_before_chat_request", object(), ["m"], user_id=42) == ["m"]
+    assert db.sync_calls == []
+    assert len(db.async_calls) == 5
+
+    # Inside an outer async scope, all hook dispatchers reuse the preloaded cache.
+    db.async_calls.clear()
+    async with pm.user_settings_scope_async(42):
+        await pm.dispatch_observe("on_user_message", object(), user_id=42)
+        await pm.dispatch_blocking("on_session_before_delete", object(), user_id=42)
+        await pm.collect_fragments("stats_block", object(), user_id=42)
+        await pm.collect_objects("settings_menu_buttons", object(), user_id=42)
+        await pm.apply_mutators("on_before_chat_request", object(), ["m"], user_id=42)
+    assert db.sync_calls == []
+    assert db.async_calls == [42]
+
+
+@pytest.mark.asyncio
 async def test_call_function_records_tool_telemetry(tmp_path):
     plugin_dir = tmp_path / "plugins"
     plugin_dir.mkdir()
