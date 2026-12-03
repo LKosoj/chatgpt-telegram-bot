@@ -1,3 +1,4 @@
+import asyncio
 import os
 from typing import Dict, List
 
@@ -10,16 +11,20 @@ class WolframAlphaPlugin(Plugin):
     """
     A plugin to answer questions using WolframAlpha.
     """
+
+    returns_untrusted_content = True
+    DEFAULT_TIMEOUT = 15.0
+
     def __init__(self):
-        wolfram_app_id = os.getenv('WOLFRAM_APP_ID')
-        if not wolfram_app_id:
-            raise ValueError('WOLFRAM_APP_ID environment variable must be set to use WolframAlphaPlugin')
-        self.app_id = wolfram_app_id
+        self.app_id = os.getenv('WOLFRAM_APP_ID')
+        self._client = wolframalpha.Client(self.app_id) if self.app_id else None
 
     def get_source_name(self) -> str:
         return "WolframAlpha"
 
     def get_spec(self) -> List[Dict]:
+        if not self.app_id:
+            return []
         return [{
             "name": "answer_with_wolfram_alpha",
             "description": (
@@ -40,16 +45,34 @@ class WolframAlphaPlugin(Plugin):
         }]
 
     async def execute(self, function_name, helper, **kwargs) -> Dict:
-        client = wolframalpha.Client(self.app_id)
-        res = client.query(kwargs['query'])
+        if function_name != "answer_with_wolfram_alpha":
+            return {"error": f"Unknown function: {function_name}"}
+
+        if not self.app_id or self._client is None:
+            return {"error": "WOLFRAM_APP_ID is not configured"}
+
+        query = str(kwargs.get("query") or "").strip()
+        if not query:
+            return {"error": "Query must not be empty"}
+
         try:
+            res = await asyncio.wait_for(
+                asyncio.to_thread(self._client.query, query),
+                timeout=self.DEFAULT_TIMEOUT,
+            )
             assumption = next(res.pods).text
             answer = next(res.results).text
+        except (asyncio.TimeoutError, TimeoutError):
+            return {"error": "Wolfram Alpha request timed out"}
         except StopIteration:
-            return {'answer': 'Wolfram Alpha wasn\'t able to answer it'}
+            return {"error": "Wolfram Alpha wasn't able to answer it"}
+        except Exception as e:
+            message = str(e)
+            if self.app_id:
+                message = message.replace(self.app_id, "[REDACTED]")
+            return {"error": f"Wolfram Alpha request failed: {message}"}
 
         if answer is None or answer == "":
             return {'answer': 'No good Wolfram Alpha Result was found'}
-        else:
-            return {'assumption': assumption, 'answer': answer}
+        return {'assumption': assumption, 'answer': answer}
 

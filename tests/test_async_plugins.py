@@ -3,11 +3,7 @@ from datetime import datetime
 
 import pytest
 
-from bot.plugins import crypto as crypto_module
-from bot.plugins import iplocation as iplocation_module
 from bot.plugins import weather as weather_module
-from bot.plugins.crypto import CryptoPlugin
-from bot.plugins.iplocation import IpLocationPlugin
 from bot.plugins.weather import WeatherPlugin
 
 
@@ -129,38 +125,6 @@ SUCCESS_CASES = [
         },
         id="weather-forecast",
     ),
-    pytest.param(
-        crypto_module,
-        CryptoPlugin,
-        "get_crypto_rate",
-        {"asset": "bitcoin"},
-        {"data": {"symbol": "BTC", "rateUsd": "60000.00"}},
-        {"data": {"symbol": "BTC", "rateUsd": "60000.00"}},
-        id="crypto",
-    ),
-    pytest.param(
-        iplocation_module,
-        IpLocationPlugin,
-        "iplocation",
-        {"ip": "8.8.8.8"},
-        {
-            "data": {
-                "country": "US",
-                "subdivisions": "California",
-                "city": "Mountain View",
-                "asn": 15169,
-                "as_name": "Google LLC",
-                "as_domain": "google.com",
-            }
-        },
-        {
-            "Location": "US, California, Mountain View",
-            "ASN": 15169,
-            "AS Name": "Google LLC",
-            "AS Domain": "google.com",
-        },
-        id="iplocation",
-    ),
 ]
 
 
@@ -171,20 +135,6 @@ ERROR_CASES = [
         "get_current_weather",
         {"latitude": "52.52", "longitude": "13.41", "unit": "celsius"},
         id="weather",
-    ),
-    pytest.param(
-        crypto_module,
-        CryptoPlugin,
-        "get_crypto_rate",
-        {"asset": "bitcoin"},
-        id="crypto",
-    ),
-    pytest.param(
-        iplocation_module,
-        IpLocationPlugin,
-        "iplocation",
-        {"ip": "8.8.8.8"},
-        id="iplocation",
     ),
 ]
 
@@ -268,31 +218,6 @@ NON_BLOCKING_CASES = [
         {"current_weather": {"temperature": 21.5}},
         id="weather",
     ),
-    pytest.param(
-        crypto_module,
-        CryptoPlugin,
-        "get_crypto_rate",
-        {"asset": "bitcoin"},
-        {"data": {"symbol": "BTC", "rateUsd": "60000.00"}},
-        id="crypto",
-    ),
-    pytest.param(
-        iplocation_module,
-        IpLocationPlugin,
-        "iplocation",
-        {"ip": "8.8.8.8"},
-        {
-            "data": {
-                "country": "US",
-                "subdivisions": "California",
-                "city": "Mountain View",
-                "asn": 15169,
-                "as_name": "Google LLC",
-                "as_domain": "google.com",
-            }
-        },
-        id="iplocation",
-    ),
 ]
 
 
@@ -330,34 +255,129 @@ async def test_slow_http_does_not_block_parallel_async_task(
     assert len(calls) == 1
 
 
-@pytest.mark.asyncio
-async def test_iplocation_rejects_invalid_ip_without_network(monkeypatch):
-    calls = []
-    _patch_get(monkeypatch, iplocation_module, calls, payload={})
-
-    result = await IpLocationPlugin().execute("iplocation", helper=None, ip="not an ip")
-
-    _assert_controlled_error(result, "Invalid IP address")
-    assert calls == []
+def test_weather_spec_constraints_and_description():
+    specs = {spec["name"]: spec for spec in WeatherPlugin().get_spec()}
+    forecast_spec = specs["get_forecast_weather"]
+    assert "APIs. Today is " in forecast_spec["description"]
+    forecast_days = forecast_spec["parameters"]["properties"]["forecast_days"]
+    assert forecast_days["minimum"] == 1
+    assert forecast_days["maximum"] == 14
 
 
 @pytest.mark.asyncio
-async def test_iplocation_handles_unexpected_payload_shape(monkeypatch):
-    calls = []
-    _patch_get(monkeypatch, iplocation_module, calls, payload=["unexpected"])
-
-    result = await IpLocationPlugin().execute("iplocation", helper=None, ip="8.8.8.8")
-
-    _assert_controlled_error(result, "Unexpected IP location response shape")
-    assert len(calls) == 1
+async def test_weather_unknown_function_does_not_require_location_kwargs():
+    result = await WeatherPlugin().execute("unknown_func", helper=None)
+    assert "error" in result
+    assert "Unknown function" in result["error"]
 
 
 @pytest.mark.asyncio
-async def test_iplocation_handles_unexpected_nested_data_shape(monkeypatch):
+async def test_weather_forecast_passes_params_without_trailing_comma(monkeypatch):
     calls = []
-    _patch_get(monkeypatch, iplocation_module, calls, payload={"data": []})
+    payload = {
+        "daily": {
+            "time": ["2026-05-04"],
+            "weathercode": [1],
+            "temperature_2m_max": [18],
+            "temperature_2m_min": [9],
+            "precipitation_probability_mean": [15],
+        }
+    }
+    _patch_get(monkeypatch, weather_module, calls, payload=payload)
 
-    result = await IpLocationPlugin().execute("iplocation", helper=None, ip="8.8.8.8")
+    result = await WeatherPlugin().execute(
+        "get_forecast_weather",
+        helper=None,
+        latitude="52.52",
+        longitude="13.41",
+        unit="celsius",
+        forecast_days=3,
+    )
 
-    _assert_controlled_error(result, "Unexpected IP location response shape")
-    assert len(calls) == 1
+    assert "forecast" in result
+    url, kwargs = calls[0]
+    assert url == "https://api.open-meteo.com/v1/forecast"
+    params = kwargs["params"]
+    assert params["latitude"] == "52.52"
+    assert params["longitude"] == "13.41"
+    assert params["temperature_unit"] == "celsius"
+    assert params["forecast_days"] == 3
+    assert params["timezone"] == "auto"
+    assert not params["daily"].endswith(",")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {},
+        {"daily": "invalid"},
+        {"daily": {"time": "not-a-list"}},
+    ],
+)
+async def test_weather_forecast_handles_missing_daily_structure(monkeypatch, payload):
+    calls = []
+    _patch_get(monkeypatch, weather_module, calls, payload=payload)
+
+    result = await WeatherPlugin().execute(
+        "get_forecast_weather",
+        helper=None,
+        latitude="52.52",
+        longitude="13.41",
+        unit="celsius",
+        forecast_days=1,
+    )
+
+    assert "error" in result
+
+
+@pytest.mark.asyncio
+async def test_weather_forecast_handles_short_arrays_and_bad_date(monkeypatch):
+    calls = []
+    payload = {
+        "daily": {
+            "time": ["2026-05-04", "not-a-date"],
+            "weathercode": [0],
+            "temperature_2m_max": [20],
+            "temperature_2m_min": [],
+        }
+    }
+    _patch_get(monkeypatch, weather_module, calls, payload=payload)
+
+    result = await WeatherPlugin().execute(
+        "get_forecast_weather",
+        helper=None,
+        latitude="52.52",
+        longitude="13.41",
+        unit="celsius",
+        forecast_days=2,
+    )
+
+    assert result["forecast"]["Monday, May 04, 2026"] == {
+        "weathercode": 0,
+        "temperature_2m_max": 20,
+        "temperature_2m_min": None,
+        "precipitation_probability_mean": None,
+    }
+    assert result["forecast"]["not-a-date"] == {
+        "weathercode": None,
+        "temperature_2m_max": None,
+        "temperature_2m_min": None,
+        "precipitation_probability_mean": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_weather_rejects_non_dict_json_response(monkeypatch):
+    calls = []
+    _patch_get(monkeypatch, weather_module, calls, payload=["unexpected", "list"])
+
+    result = await WeatherPlugin().execute(
+        "get_current_weather",
+        helper=None,
+        latitude="52.52",
+        longitude="13.41",
+        unit="celsius",
+    )
+
+    assert result == {"error": "Unexpected response format"}

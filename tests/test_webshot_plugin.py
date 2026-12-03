@@ -1,77 +1,87 @@
-"""Tests for WebshotPlugin's timeout/to_thread fix (T07).
+"""Tests for WebshotPlugin (httpx async streaming, URL validation, size cap, cleanup)."""
 
-``execute`` used to call ``requests.get`` directly on the event loop (blocking it)
-and the warm-up call had no timeout at all. Both calls must now go through
-``asyncio.to_thread`` with an explicit ``timeout``. A separate regression covers
-the ``os.remove`` in the ``except`` branch, which used to be able to raise
-``FileNotFoundError`` and mask the original error.
-"""
-
-from types import SimpleNamespace
+import os
+import time
+from contextlib import asynccontextmanager
 
 import pytest
 
 import bot.plugins.webshot as webshot
 
 
-class FakeRequests:
-    """Records every ``get`` call and returns a canned successful response."""
+class FakeStreamResponse:
+    def __init__(self, status_code=200, headers=None, chunks=None):
+        self.status_code = status_code
+        self.headers = headers if headers is not None else {"content-type": "image/png"}
+        self._chunks = chunks if chunks is not None else [b"fake-png-bytes"]
 
-    def __init__(self, response):
-        self.calls = []
+    async def aiter_bytes(self):
+        for chunk in self._chunks:
+            yield chunk
+
+
+class FakeAsyncClient:
+    def __init__(self, response, recorder, **client_kwargs):
         self._response = response
+        self._recorder = recorder
+        self._recorder["client_kwargs"].append(client_kwargs)
 
-    def get(self, url, **kwargs):
-        self.calls.append({"url": url, "kwargs": kwargs})
-        return self._response
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    @asynccontextmanager
+    async def stream(self, method, url, **kwargs):
+        self._recorder["stream_calls"].append({"method": method, "url": url, "kwargs": kwargs})
+        yield self._response
 
 
-async def fake_to_thread(func, *args, **kwargs):
-    to_thread_calls.append(getattr(func, "__name__", repr(func)))
-    return func(*args, **kwargs)
+def _patch_httpx(monkeypatch, response):
+    recorder = {"client_kwargs": [], "stream_calls": []}
 
+    def _factory(**kwargs):
+        return FakeAsyncClient(response, recorder, **kwargs)
 
-to_thread_calls = []
-
-
-@pytest.fixture(autouse=True)
-def _reset_to_thread_calls():
-    to_thread_calls.clear()
-    yield
-    to_thread_calls.clear()
+    monkeypatch.setattr(webshot.httpx, "AsyncClient", _factory)
+    return recorder
 
 
 @pytest.mark.asyncio
-async def test_execute_passes_timeout_and_uses_to_thread(monkeypatch, tmp_path):
-    fake_response = SimpleNamespace(status_code=200, content=b"fake-png-bytes")
-    fake_requests = FakeRequests(fake_response)
+async def test_execute_uses_single_async_stream_and_writes_via_to_thread(monkeypatch, tmp_path):
+    response = FakeStreamResponse(status_code=200, chunks=[b"part1-", b"part2"])
+    recorder = _patch_httpx(monkeypatch, response)
+    to_thread_calls = []
 
-    monkeypatch.setattr(webshot, "requests", fake_requests)
+    async def fake_to_thread(func, *args, **kwargs):
+        to_thread_calls.append(getattr(func, "__name__", repr(func)))
+        return func(*args, **kwargs)
+
     monkeypatch.setattr(webshot.asyncio, "to_thread", fake_to_thread)
     monkeypatch.chdir(tmp_path)
 
     plugin = webshot.WebshotPlugin()
     result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
 
-    assert len(fake_requests.calls) == 2
-    assert to_thread_calls == ["get", "get"]
-
-    first_call, second_call = fake_requests.calls
-    assert first_call["kwargs"]["timeout"] == 10
-    assert second_call["kwargs"]["timeout"] == 30
+    assert recorder["client_kwargs"] == [{"timeout": 30.0, "follow_redirects": True}]
+    assert len(recorder["stream_calls"]) == 1
+    assert recorder["stream_calls"][0]["method"] == "GET"
+    assert recorder["stream_calls"][0]["url"].endswith("/https://example.com")
+    assert to_thread_calls == ["_write_webshot_file"]
 
     assert result["direct_result"]["kind"] == "photo"
+    saved_path = result["direct_result"]["value"]
+    assert os.path.isfile(saved_path)
+    with open(saved_path, "rb") as f:
+        assert f.read() == b"part1-part2"
 
 
 @pytest.mark.asyncio
 async def test_write_failure_does_not_raise(monkeypatch, tmp_path):
-    """Regression: a failure writing the file used to leak FileNotFoundError from
-    ``os.remove`` on the never-created path, masking the real error."""
-    fake_response = SimpleNamespace(status_code=200, content=b"fake-png-bytes")
-    fake_requests = FakeRequests(fake_response)
-
-    monkeypatch.setattr(webshot, "requests", fake_requests)
-    monkeypatch.setattr(webshot.asyncio, "to_thread", fake_to_thread)
+    """Regression: a failure writing the file must return error without leaking OSError."""
+    response = FakeStreamResponse(status_code=200, chunks=[b"fake-png-bytes"])
+    _patch_httpx(monkeypatch, response)
     monkeypatch.chdir(tmp_path)
 
     def failing_open(*_args, **_kwargs):
@@ -82,22 +92,53 @@ async def test_write_failure_does_not_raise(monkeypatch, tmp_path):
     plugin = webshot.WebshotPlugin()
     result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
 
-    assert result == {"result": "Unable to screenshot website"}
+    assert result == {"error": "Unable to screenshot website"}
 
 
 @pytest.mark.asyncio
 async def test_execute_rejects_oversized_response(monkeypatch, tmp_path):
-    """T03: a response bigger than MAX_WEBSHOT_BYTES must be refused, no file written."""
-    fake_response = SimpleNamespace(status_code=200, content=b"x" * 11)
-    fake_requests = FakeRequests(fake_response)
-
-    monkeypatch.setattr(webshot, "requests", fake_requests)
-    monkeypatch.setattr(webshot.asyncio, "to_thread", fake_to_thread)
+    """A response bigger than MAX_WEBSHOT_BYTES must be refused mid-stream, no file written."""
+    response = FakeStreamResponse(status_code=200, chunks=[b"x" * 6, b"y" * 6])
+    _patch_httpx(monkeypatch, response)
     monkeypatch.setattr(webshot, "MAX_WEBSHOT_BYTES", 10)
     monkeypatch.chdir(tmp_path)
 
     plugin = webshot.WebshotPlugin()
     result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
 
-    assert result == {"result": "Unable to screenshot website"}
+    assert result == {"error": "Unable to screenshot website"}
     assert not (tmp_path / "uploads" / "webshot").exists()
+
+
+@pytest.mark.asyncio
+async def test_execute_rejects_non_image_content_type(monkeypatch, tmp_path):
+    response = FakeStreamResponse(status_code=200, headers={"content-type": "text/html; charset=utf-8"})
+    _patch_httpx(monkeypatch, response)
+    monkeypatch.chdir(tmp_path)
+
+    plugin = webshot.WebshotPlugin()
+    result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
+
+    assert result == {"error": "Unable to screenshot website"}
+    assert not (tmp_path / "uploads" / "webshot").exists()
+
+
+def test_cleanup_old_webshots_removes_only_expired(tmp_path):
+    shot_dir = tmp_path / "uploads" / "webshot"
+    shot_dir.mkdir(parents=True)
+    old_file = shot_dir / "old.png"
+    fresh_file = shot_dir / "fresh.png"
+    old_file.write_bytes(b"old")
+    fresh_file.write_bytes(b"fresh")
+
+    old_mtime = time.time() - 7200
+    os.utime(old_file, (old_mtime, old_mtime))
+
+    removed = webshot.cleanup_old_webshots(str(shot_dir), ttl_seconds=3600)
+    assert removed == 1
+    assert not old_file.exists()
+    assert fresh_file.exists()
+
+    tasks = webshot.WebshotPlugin().get_background_tasks()
+    assert len(tasks) == 1
+    assert tasks[0].name == "webshot_cleanup"

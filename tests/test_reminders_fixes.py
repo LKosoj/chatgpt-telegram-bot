@@ -625,3 +625,145 @@ async def test_list_reminders_excludes_sent_status(tmp_path, reminders_db):
     value = result["direct_result"]["value"]
     assert "r1" in value, "pending reminder must still be listed"
     assert "r2" not in value, "sent reminder must be excluded from the listing"
+
+
+@pytest.mark.asyncio
+async def test_command_handlers_set_and_delete_in_group(tmp_path, reminders_db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    plugin = _make_plugin(tmp_path, reminders_db)
+    commands = {c.get("command"): c for c in plugin.get_commands() if c.get("command")}
+    assert commands["set_reminder"]["handler"] == plugin.handle_set_reminder_command
+    assert commands["delete_reminder"]["handler"] == plugin.handle_delete_reminder_command
+
+    # Bad args -> usage
+    bad_msg = SimpleNamespace(text="/set_reminder bad", chat_id=-100500, message_id=1, reply_text=AsyncMock())
+    bad_update = SimpleNamespace(
+        effective_message=bad_msg,
+        effective_chat=SimpleNamespace(id=-100500),
+        effective_user=SimpleNamespace(id=42),
+    )
+    await plugin.handle_set_reminder_command(bad_update, SimpleNamespace(args=["bad"]))
+    bad_msg.reply_text.assert_awaited_once()
+    assert "Usage:" in bad_msg.reply_text.call_args.args[0]
+
+    # Valid /set_reminder in group
+    set_msg = SimpleNamespace(
+        text="/set_reminder 2030-05-01 12:30 standup meeting",
+        chat_id=-100500,
+        message_id=2,
+        reply_text=AsyncMock(),
+    )
+    set_update = SimpleNamespace(
+        effective_message=set_msg,
+        effective_chat=SimpleNamespace(id=-100500),
+        effective_user=SimpleNamespace(id=42),
+    )
+    with patch.object(plugin, "t", side_effect=lambda key, **kw: key):
+        await plugin.handle_set_reminder_command(
+            set_update, SimpleNamespace(args=["2030-05-01", "12:30", "standup", "meeting"])
+        )
+
+    rows = await plugin.db_handle.fetch_all("SELECT * FROM reminders WHERE owner_id = ?", ("42",))
+    assert len(rows) == 1
+    assert rows[0]["target_chat_id"] == "-100500"
+    assert rows[0]["message"] == "standup meeting"
+    reminder_id = rows[0]["id"]
+
+    # Valid /delete_reminder in group uses effective_user.id (42)
+    del_msg = SimpleNamespace(
+        text=f"/delete_reminder {reminder_id}",
+        chat_id=-100500,
+        message_id=3,
+        reply_text=AsyncMock(),
+    )
+    del_update = SimpleNamespace(
+        effective_message=del_msg,
+        effective_chat=SimpleNamespace(id=-100500),
+        effective_user=SimpleNamespace(id=42),
+    )
+    with patch.object(plugin, "t", side_effect=lambda key, **kw: key):
+        await plugin.handle_delete_reminder_command(del_update, SimpleNamespace(args=[reminder_id]))
+
+    remaining = await plugin.db_handle.fetch_all("SELECT * FROM reminders WHERE id = ?", (reminder_id,))
+    assert remaining == []
+
+
+@pytest.mark.asyncio
+async def test_execute_missing_owner_and_bad_time_return_error(tmp_path, reminders_db):
+    plugin = _make_plugin(tmp_path, reminders_db)
+    res_no_owner = await plugin.execute("list_reminders", helper=None)
+    assert "error" in res_no_owner
+
+    res_empty_owner = await plugin.execute("list_reminders", helper=None, user_id="", chat_id="   ")
+    assert "error" in res_empty_owner
+
+    with patch.object(plugin, "t", side_effect=lambda key, **kw: key):
+        res_bad_time = await plugin.execute(
+            "set_reminder",
+            helper=None,
+            user_id="42",
+            time="not-a-time",
+            message="hi",
+            integration="telegram",
+            current_time="2030-01-01 09:00",
+        )
+    assert "error" in res_bad_time
+
+
+@pytest.mark.asyncio
+async def test_set_reminder_same_second_generates_distinct_ids(tmp_path, reminders_db):
+    plugin = _make_plugin(tmp_path, reminders_db)
+    with patch.object(plugin, "t", side_effect=lambda key, **kw: key):
+        with patch("bot.plugins.reminders.datetime") as mock_dt:
+            mock_dt.strptime = datetime.strptime
+            mock_dt.now.return_value = datetime(2030, 1, 1, 9, 0, 0)
+            for msg in ("first", "second"):
+                await plugin.execute(
+                    "set_reminder",
+                    helper=None,
+                    user_id="42",
+                    chat_id="42",
+                    time="2030-01-01 10:00",
+                    message=msg,
+                    integration="telegram",
+                    current_time="2030-01-01 09:00",
+                )
+
+    rows = await plugin.db_handle.fetch_all("SELECT id FROM reminders WHERE owner_id = ?", ("42",))
+    assert len(rows) == 2
+    assert rows[0]["id"] != rows[1]["id"]
+
+
+@pytest.mark.asyncio
+async def test_reminder_callback_truncates_alert_and_swallows_edit_error_after_delete(tmp_path, reminders_db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    plugin = _make_plugin(tmp_path, reminders_db)
+    long_message = "x" * 250
+    await _insert_reminder(plugin.db_handle, id="rlong", owner_id="42", target_chat_id="42", message=long_message)
+
+    view_query = SimpleNamespace(
+        data="reminder:view:rlong",
+        from_user=SimpleNamespace(id=42),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    await plugin.handle_reminder_callback(SimpleNamespace(callback_query=view_query), context=None)
+    view_query.answer.assert_awaited_once()
+    alert_text = view_query.answer.call_args.kwargs["text"]
+    assert len(alert_text) == 200
+    assert alert_text.endswith("...")
+
+    # close_menu with failing delete + failing edit_message_text must not raise
+    close_query = SimpleNamespace(
+        data="reminder:close_menu:",
+        from_user=SimpleNamespace(id=42),
+        answer=AsyncMock(),
+        message=SimpleNamespace(delete=AsyncMock(side_effect=RuntimeError("already deleted"))),
+        edit_message_text=AsyncMock(side_effect=RuntimeError("message to edit not found")),
+    )
+    await plugin.handle_reminder_callback(SimpleNamespace(callback_query=close_query), context=None)
+

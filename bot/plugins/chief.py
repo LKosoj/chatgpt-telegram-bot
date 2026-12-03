@@ -13,30 +13,36 @@ class ChiefPlugin(Plugin):
     """
     Плагин для создания рецептов и кулинарных рекомендаций с использованием API Edamam и OpenAI
     """
-    
+
+    returns_untrusted_content = True
+    MAX_CACHE_ENTRIES = 128
+
     def __init__(self):
         self.edamam_app_id = os.getenv("EDAMAM_APP_ID")
         self.edamam_app_key = os.getenv("EDAMAM_APP_KEY")
         self.edamam_user_id = os.getenv("EDAMAM_APP_ID")
-        self._validate_credentials()
         self._init_schemas()
         self.session = None
         self._recipe_cache = {}
         self._cache_timeout = 180  # 3 минуты
-        self._api_timeout = 120  # 2 минуты
+        self._api_timeout = 30
+
+    def _has_credentials(self) -> bool:
+        return all([self.edamam_app_id, self.edamam_app_key, self.edamam_user_id])
 
     def get_source_name(self) -> str:
         return "Chief"
 
     def get_spec(self) -> List[Dict]:
+        if not self._has_credentials():
+            return []
         return [{
             "name": "get_recipe",
             "description": (
-                "Generates a fresh recipe from scratch via LLM — does not query any product database. "
-                "AI-generated cooking recipe by ingredients and preferences. Use when the user "
-                "lists ingredients they have, asks for a custom recipe by description, or wants "
-                "creative culinary suggestions. Returns a freshly AI-generated recipe with steps "
-                "and substitutions."
+                "Search cooking recipes via the Edamam Recipe API by ingredients, cooking time, "
+                "and dietary preferences, then enhance the top matches with LLM cooking tips, "
+                "substitutions, and serving suggestions. Use when the user lists ingredients "
+                "they have or asks for a recipe by description."
             ),
             "parameters": {
                 "type": "object",
@@ -57,6 +63,8 @@ class ChiefPlugin(Plugin):
                 "properties": {
                     "days": {
                         "type": "integer",
+                        "minimum": 1,
+                        "maximum": 14,
                         "description": "Number of days to plan."
                     },
                     "preferences": {
@@ -128,9 +136,15 @@ class ChiefPlugin(Plugin):
             "required": ["days", "dietary_preferences", "meal_types"]
         }
 
-    def _validate_credentials(self):
-        if not all([self.edamam_app_id, self.edamam_app_key, self.edamam_user_id]):
-            raise ValueError("Edamam credentials not set (APP_ID, APP_KEY, USER_ID required)")
+    def _sanitize_error(self, err: Exception) -> str:
+        if isinstance(err, aiohttp.ClientResponseError):
+            text = f"HTTP {err.status}: {err.message}"
+        else:
+            text = str(err)
+        for secret in (self.edamam_app_id, self.edamam_app_key):
+            if secret:
+                text = text.replace(secret, "[REDACTED]")
+        return text
 
     async def _parse_with_retry(self, user_query: str, helper, user_id: int, retries=3) -> Tuple[Optional[Dict], int]:
         """Парсит запрос пользователя с несколькими попытками"""
@@ -217,13 +231,33 @@ class ChiefPlugin(Plugin):
             cached_data = self._recipe_cache[cache_key]
             if time.time() - cached_data['timestamp'] < self._cache_timeout:
                 return cached_data['recipes']
+            del self._recipe_cache[cache_key]
         return None
 
     def _cache_recipes(self, cache_key: str, recipes: List):
-        """Сохраняет рецепты в кэш"""
+        """Сохраняет рецепты в кэш с очисткой протухших записей и лимитом размера"""
+        now = time.time()
+        expired_keys = [
+            key
+            for key, entry in self._recipe_cache.items()
+            if now - entry['timestamp'] >= self._cache_timeout
+        ]
+        for key in expired_keys:
+            del self._recipe_cache[key]
+
+        while (
+            cache_key not in self._recipe_cache
+            and len(self._recipe_cache) >= self.MAX_CACHE_ENTRIES
+        ):
+            oldest_key = min(
+                self._recipe_cache,
+                key=lambda k: self._recipe_cache[k]['timestamp'],
+            )
+            del self._recipe_cache[oldest_key]
+
         self._recipe_cache[cache_key] = {
             'recipes': recipes,
-            'timestamp': time.time()
+            'timestamp': now
         }
 
     async def _search_recipes(self, params: Dict) -> List:
@@ -238,15 +272,34 @@ class ChiefPlugin(Plugin):
             return cached_recipes
 
         base_url = "https://api.edamam.com/api/recipes/v2"
-        
+
+        raw_ingredients = params.get("ingredients") or []
+        positive_ingredients: List[str] = []
+        excluded_ingredients: List[str] = []
+        for item in raw_ingredients:
+            token = str(item).strip()
+            if not token:
+                continue
+            if token.startswith("-"):
+                excluded = token[1:].strip()
+                if excluded:
+                    excluded_ingredients.append(excluded)
+            else:
+                positive_ingredients.append(token)
+
+        query_text = " ".join(positive_ingredients) if positive_ingredients else "healthy"
+
         query_params = {
             "type": "public",
             "app_id": self.edamam_app_id,
             "app_key": self.edamam_app_key,
-            "q": "healthy",  # Базовый запрос для здоровой пищи
+            "q": query_text,
             "field": ["label", "url", "ingredientLines", "totalTime", "cuisineType"],
             "random": "true"
         }
+
+        if excluded_ingredients:
+            query_params["excluded"] = excluded_ingredients
 
         # Добавляем время приготовления
         if params.get('max_time', 0) > 15:
@@ -256,26 +309,40 @@ class ChiefPlugin(Plugin):
         if params.get('meal_type') and params['meal_type'].lower() != "other":
             query_params["mealType"] = params['meal_type'].lower()
 
-        # Добавляем диетические ограничения
-        if params.get('dietary_restrictions'):
-            query_params["health"] = params['dietary_restrictions']
-
-        # Добавляем дополнительные фильтры здоровья
-        if params.get('health_filters'):
-            if "health" not in query_params:
-                query_params["health"] = []
-            elif isinstance(query_params["health"], str):
-                query_params["health"] = [query_params["health"]]
-            query_params["health"].extend(params['health_filters'])
+        # Объединяем диетические ограничения и фильтры здоровья без мутации входных списков
+        health_values: List[str] = []
+        dietary = params.get('dietary_restrictions')
+        if dietary:
+            if isinstance(dietary, str):
+                health_values.append(dietary)
+            else:
+                health_values.extend(dietary)
+        health_filters = params.get('health_filters')
+        if health_filters:
+            if isinstance(health_filters, str):
+                health_values.append(health_filters)
+            else:
+                health_values.extend(health_filters)
+        if health_values:
+            query_params["health"] = list(dict.fromkeys(health_values))
 
         headers = {
             "Edamam-Account-User": self.edamam_user_id
         }
 
-        logging.info(f"Searching recipes with params: {query_params}")
-        
+        safe_log_params = {
+            k: v for k, v in query_params.items() if k not in ("app_id", "app_key")
+        }
+        logging.info("Searching recipes with params: %s", safe_log_params)
+        request_timeout = aiohttp.ClientTimeout(total=self._api_timeout)
+
         try:
-            async with self.session.get(base_url, params=query_params, headers=headers, timeout=self._api_timeout) as response:
+            async with self.session.get(
+                base_url,
+                params=query_params,
+                headers=headers,
+                timeout=request_timeout,
+            ) as response:
                 response.raise_for_status()
                 data = await response.json()
                 
@@ -291,9 +358,16 @@ class ChiefPlugin(Plugin):
                         "random": "true"
                     }
                     if query_params.get("health"):
-                        simplified_params["health"] = query_params["health"]
+                        simplified_params["health"] = list(query_params["health"])
+                    if query_params.get("excluded"):
+                        simplified_params["excluded"] = list(query_params["excluded"])
                     
-                    async with self.session.get(base_url, params=simplified_params, headers=headers, timeout=self._api_timeout) as response:
+                    async with self.session.get(
+                        base_url,
+                        params=simplified_params,
+                        headers=headers,
+                        timeout=request_timeout,
+                    ) as response:
                         response.raise_for_status()
                         data = await response.json()
                 
@@ -308,7 +382,7 @@ class ChiefPlugin(Plugin):
             logging.error("API request timed out")
             raise TimeoutError("Превышено время ожидания ответа от API")
         except aiohttp.ClientError as e:
-            logging.error(f"Error searching recipes: {str(e)}")
+            logging.error("Error searching recipes: %s", self._sanitize_error(e))
             raise
 
     async def _enhance_recipe(self, recipe, user_query, helper, user_id):
@@ -358,7 +432,8 @@ class ChiefPlugin(Plugin):
         base_params = {
             'ingredients': [],  # Не предполагаем конкретные ингредиенты
             'max_time': 60,
-            'dietary_restrictions': preferences.get('dietary_preferences', [])
+            'dietary_restrictions': list(preferences.get('dietary_preferences', [])),
+            'health_filters': list(preferences.get('health_filters', [])),
         }
 
         # Словарь для отслеживания использованных рецептов по типам приема пищи
@@ -368,15 +443,14 @@ class ChiefPlugin(Plugin):
 
         for meal_type in preferences.get('meal_types', list(meal_queries.keys())):
             try:
-                # Настраиваем параметры для конкретного приема пищи
-                params = base_params.copy()
-                params['meal_type'] = meal_type
-
-                # Устанавливаем разумные ограничения по времени для разных приемов пищи
-                if meal_type == 'breakfast':
-                    params['max_time'] = 30
-                else:
-                    params['max_time'] = 60
+                # Настраиваем параметры для конкретного приема пищи (копируем списки, чтобы не мутировать base_params)
+                params = {
+                    'ingredients': list(base_params['ingredients']),
+                    'max_time': 30 if meal_type == 'breakfast' else 60,
+                    'dietary_restrictions': list(base_params['dietary_restrictions']),
+                    'health_filters': list(base_params['health_filters']),
+                    'meal_type': meal_type,
+                }
 
                 # Исключаем нежелательные ингредиенты
                 if preferences.get('excluded_ingredients'):
@@ -413,14 +487,19 @@ class ChiefPlugin(Plugin):
                             break
                     except (TimeoutError, aiohttp.ClientError) as e:
                         if attempt == max_retries - 1:
-                            logging.error(f"Failed to get recipe for {meal_type} after {max_retries} attempts: {str(e)}")
+                            logging.error(
+                                "Failed to get recipe for %s after %d attempts: %s",
+                                meal_type,
+                                max_retries,
+                                self._sanitize_error(e),
+                            )
                             daily_menu[meal_type] = f"⚠️ Не удалось получить рецепт для {meal_queries[meal_type]}"
                         else:
                             await asyncio.sleep(1)  # Пауза перед повторной попыткой
                             continue
 
             except Exception as e:
-                logging.error(f"Error generating menu for {meal_type}: {str(e)}")
+                logging.error("Error generating menu for %s: %s", meal_type, self._sanitize_error(e))
                 daily_menu[meal_type] = f"⚠️ Не удалось получить рецепт для {meal_queries[meal_type]}"
 
         return daily_menu, total_tokens_used
@@ -502,6 +581,12 @@ class ChiefPlugin(Plugin):
 
     async def execute(self, function_name: str, helper, **kwargs) -> Dict:
         try:
+            if function_name not in ("get_recipe", "plan_menu"):
+                return {"error": f"Unknown function: {function_name}"}
+
+            if not self._has_credentials():
+                return {"error": "Edamam credentials not set (EDAMAM_APP_ID and EDAMAM_APP_KEY required)"}
+
             if function_name == "get_recipe":
                 user_query = kwargs.get('query', '')
                 user_id = kwargs.get('user_id', 0)
@@ -519,11 +604,13 @@ class ChiefPlugin(Plugin):
                 if not results:
                     return {"result": "К сожалению, не удалось найти подходящие рецепты. Попробуйте изменить параметры поиска."}
                 
-                # Process and enhance results
+                # Process and enhance results in parallel
+                top_recipes = [hit['recipe'] for hit in results[:3]]
+                enhanced_pairs = await asyncio.gather(
+                    *(self._enhance_recipe(recipe, user_query, helper, user_id) for recipe in top_recipes)
+                )
                 enhanced = []
-                for hit in results[:3]:
-                    recipe = hit['recipe']
-                    tips, tokens = await self._enhance_recipe(recipe, user_query, helper, user_id)
+                for recipe, (tips, tokens) in zip(top_recipes, enhanced_pairs):
                     total_tokens_used += tokens
                     enhanced.append({
                         'title': recipe['label'],
@@ -571,4 +658,4 @@ class ChiefPlugin(Plugin):
 
             return {"error": f"Unknown function: {function_name}"}
         except Exception as e:
-            return {"error": self.t("chief_request_error", error=str(e))}
+            return {"error": self.t("chief_request_error", error=self._sanitize_error(e))}

@@ -343,15 +343,15 @@ def test_namespacing_and_collision(tmp_path):
     plugin_dir.mkdir()
 
     _write_plugin(plugin_dir / "deepl.py", "DeeplPlugin", "translate")
-    _write_plugin(plugin_dir / "ddg_translate.py", "DDGTranslatePlugin", "translate")
+    _write_plugin(plugin_dir / "alt_translate.py", "AltTranslatePlugin", "translate")
 
     pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
     specs = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"])
     names = [s["function"]["name"] for s in specs]
     assert "deepl_translate" in names
-    assert "ddg_translate_translate" in names
+    assert "alt_translate_translate" in names
     assert pm.to_canonical_function_name("deepl_translate") == "deepl.translate"
-    assert pm.to_canonical_function_name("ddg_translate_translate") == "ddg_translate.translate"
+    assert pm.to_canonical_function_name("alt_translate_translate") == "alt_translate.translate"
 
 
 @pytest.mark.asyncio

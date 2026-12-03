@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from datetime import datetime
 from typing import Any, ClassVar, Dict, List
 
@@ -32,9 +34,13 @@ class PravoGovRuAPIPlugin(Plugin):
     function_prefix = "pravo_gov_ru_api"
     returns_untrusted_content = True
 
-    BASE_URL = "http://publication.pravo.gov.ru/api"
-    DOCUMENT_URL = "http://publication.pravo.gov.ru/document/{eo_number}"
-    _reference_cache: ClassVar[dict[str, list[dict[str, Any]]]] = {}
+    BASE_URL = "https://publication.pravo.gov.ru/api"
+    DOCUMENT_URL = "https://publication.pravo.gov.ru/document/{eo_number}"
+    REFERENCE_CACHE_TTL_SECONDS = 3600.0
+    REFERENCE_CACHE_MAX_ENTRIES = 64
+    MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+    MAX_DOCUMENT_TEXT_CHARS = 20_000
+    _reference_cache: ClassVar[dict[str, tuple[float, list[dict[str, Any]]]]] = {}
 
     def get_source_name(self) -> str:
         return "publication.pravo.gov.ru"
@@ -181,45 +187,58 @@ class PravoGovRuAPIPlugin(Plugin):
             params["NumberSearchType"] = 0
 
         block = self._clean(kwargs.get("block"))
+        cache_refs = True
         if block:
-            block = await self._resolve_block(client, block)
+            block, cache_refs = await self._resolve_block(client, block)
             params["Block"] = block
+
+        ref_params = self._reference_params(block)
+        lookup_specs: list[tuple[str, str, str, str]] = []
 
         document_type = self._clean(kwargs.get("document_type"))
         if document_type:
-            document_type_id = await self._resolve_reference_id(
-                client,
+            lookup_specs.append((
+                "DocumentTypeId",
                 "/DocumentTypes",
                 document_type,
-                self._reference_params(block),
-            )
-            if not document_type_id:
-                raise ValueError(f"Вид документа «{document_type}» не найден в справочнике.")
-            params["DocumentTypeId"] = document_type_id
+                f"Вид документа «{document_type}» не найден в справочнике.",
+            ))
 
         signatory_authority = self._clean(kwargs.get("signatory_authority"))
         if signatory_authority:
-            authority_id = await self._resolve_reference_id(
-                client,
+            lookup_specs.append((
+                "SignatoryAuthorityId",
                 "/SignatoryAuthorities",
                 signatory_authority,
-                self._reference_params(block),
-            )
-            if not authority_id:
-                raise ValueError(f"Принявший орган «{signatory_authority}» не найден в справочнике.")
-            params["SignatoryAuthorityId"] = authority_id
+                f"Принявший орган «{signatory_authority}» не найден в справочнике.",
+            ))
 
         category = self._clean(kwargs.get("category"))
         if category:
-            category_id = await self._resolve_reference_id(
-                client,
+            lookup_specs.append((
+                "CategoryId",
                 "/Categories",
                 category,
-                self._reference_params(block),
+                f"Категория «{category}» не найдена в справочнике.",
+            ))
+
+        if lookup_specs:
+            resolved_ids = await asyncio.gather(
+                *(
+                    self._resolve_reference_id(
+                        client,
+                        endpoint,
+                        name,
+                        ref_params,
+                        use_cache=cache_refs,
+                    )
+                    for _, endpoint, name, _ in lookup_specs
+                )
             )
-            if not category_id:
-                raise ValueError(f"Категория «{category}» не найдена в справочнике.")
-            params["CategoryId"] = category_id
+            for (param_key, _, _, error_msg), resolved_id in zip(lookup_specs, resolved_ids):
+                if not resolved_id:
+                    raise ValueError(error_msg)
+                params[param_key] = resolved_id
 
         self._add_extra_params(params, kwargs.get("extra_params"))
         self._add_extra_params(
@@ -232,15 +251,18 @@ class PravoGovRuAPIPlugin(Plugin):
         )
         return params
 
-    async def _resolve_block(self, client: httpx.AsyncClient, block: str) -> str:
+    async def _resolve_block(self, client: httpx.AsyncClient, block: str) -> tuple[str, bool]:
         blocks = await self._fetch_reference(client, "/PublicBlocks")
         if not blocks:
-            return block
-        return self._find_reference_value(
+            return block, False
+        matched = self._find_reference_value(
             block,
             blocks,
             value_keys=("code", "id", "value"),
-        ) or block
+        )
+        if matched:
+            return matched, True
+        return block, False
 
     async def _resolve_reference_id(
         self,
@@ -248,8 +270,10 @@ class PravoGovRuAPIPlugin(Plugin):
         endpoint: str,
         name: str,
         params: dict[str, Any] | None = None,
+        *,
+        use_cache: bool = True,
     ) -> str | None:
-        items = await self._fetch_reference(client, endpoint, params=params)
+        items = await self._fetch_reference(client, endpoint, params=params, use_cache=use_cache)
         return self._find_reference_value(name, items, value_keys=("id", "guid", "code"))
 
     async def _fetch_reference(
@@ -257,16 +281,53 @@ class PravoGovRuAPIPlugin(Plugin):
         client: httpx.AsyncClient,
         endpoint: str,
         params: dict[str, Any] | None = None,
+        *,
+        use_cache: bool = True,
     ) -> list[dict[str, Any]]:
         params = params or {}
         cache_key = f"{endpoint}:{json.dumps(params, ensure_ascii=False, sort_keys=True)}"
-        if cache_key in self._reference_cache:
-            return self._reference_cache[cache_key]
+        now = time.monotonic()
+
+        if use_cache and cache_key in self._reference_cache:
+            cached_at, cached_items = self._reference_cache[cache_key]
+            if now - cached_at < self.REFERENCE_CACHE_TTL_SECONDS:
+                return cached_items
+            del self._reference_cache[cache_key]
 
         data = await self._get_json(client, endpoint, params=params)
         items = self._extract_items(data)
-        self._reference_cache[cache_key] = items
+
+        if use_cache:
+            self._store_reference_cache(cache_key, items, now)
+
         return items
+
+    @classmethod
+    def _store_reference_cache(
+        cls,
+        cache_key: str,
+        items: list[dict[str, Any]],
+        now: float,
+    ) -> None:
+        expired_keys = [
+            key
+            for key, (cached_at, _) in cls._reference_cache.items()
+            if now - cached_at >= cls.REFERENCE_CACHE_TTL_SECONDS
+        ]
+        for key in expired_keys:
+            del cls._reference_cache[key]
+
+        while (
+            cache_key not in cls._reference_cache
+            and len(cls._reference_cache) >= cls.REFERENCE_CACHE_MAX_ENTRIES
+        ):
+            oldest_key = min(
+                cls._reference_cache,
+                key=lambda k: cls._reference_cache[k][0],
+            )
+            del cls._reference_cache[oldest_key]
+
+        cls._reference_cache[cache_key] = (now, items)
 
     async def _get_json(
         self,
@@ -276,6 +337,23 @@ class PravoGovRuAPIPlugin(Plugin):
     ) -> Any:
         response = await client.get(f"{self.BASE_URL}{endpoint}", params=params or {})
         response.raise_for_status()
+        headers = getattr(response, "headers", None)
+        if headers:
+            content_length = headers.get("content-length")
+            if content_length is not None:
+                try:
+                    parsed_length = int(content_length)
+                except (TypeError, ValueError):
+                    parsed_length = None
+                if parsed_length is not None and parsed_length > self.MAX_RESPONSE_BYTES:
+                    raise ValueError(
+                        f"pravo.gov.ru response exceeds {self.MAX_RESPONSE_BYTES} bytes limit."
+                    )
+        content = getattr(response, "content", None)
+        if isinstance(content, (bytes, bytearray)) and len(content) > self.MAX_RESPONSE_BYTES:
+            raise ValueError(
+                f"pravo.gov.ru response exceeds {self.MAX_RESPONSE_BYTES} bytes limit."
+            )
         return response.json()
 
     def _format_search_item(self, item: dict[str, Any]) -> dict[str, Any]:
@@ -321,7 +399,12 @@ class PravoGovRuAPIPlugin(Plugin):
         }
         for text_key in ("text", "content", "body", "html", "documentText"):
             if data.get(text_key):
-                document[text_key] = data[text_key]
+                text_value = data[text_key]
+                if isinstance(text_value, str) and len(text_value) > self.MAX_DOCUMENT_TEXT_CHARS:
+                    document[text_key] = text_value[: self.MAX_DOCUMENT_TEXT_CHARS]
+                    document["truncated"] = True
+                else:
+                    document[text_key] = text_value
                 break
         return document
 

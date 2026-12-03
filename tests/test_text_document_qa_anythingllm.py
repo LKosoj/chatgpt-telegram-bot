@@ -378,3 +378,175 @@ async def test_missing_anythingllm_configuration_fails_before_upload(tmp_path, m
     )
 
     assert result["error"] == "Missing AnythingLLM configuration: ANYTHINGLLM_BASE_URL, ANYTHINGLLM_API_KEY"
+
+
+def test_text_doc_qa_declares_cleanup_background_task_and_no_init_mkdir(tmp_path, monkeypatch):
+    from bot.plugins.background import BackgroundTask
+
+    called_dirs = []
+    orig_makedirs = __import__("os").makedirs
+
+    def spy_makedirs(path, *args, **kwargs):
+        called_dirs.append(str(path))
+        return orig_makedirs(path, *args, **kwargs)
+
+    monkeypatch.setattr("bot.plugins.text_document_qa.os.makedirs", spy_makedirs)
+    plugin = TextDocumentQAPlugin(http_transport=httpx.MockTransport(lambda r: httpx.Response(200)))
+    assert called_dirs == []
+    assert not hasattr(plugin, "cleanup_task")
+
+    tasks = plugin.get_background_tasks()
+    assert len(tasks) == 1
+    assert isinstance(tasks[0], BackgroundTask)
+    assert tasks[0].name == "cleanup"
+    assert tasks[0].interval_seconds == 24 * 60 * 60
+
+
+@pytest.mark.asyncio
+async def test_shared_http_client_reused_recreated_and_closed_with_tasks(tmp_path, monkeypatch):
+    import asyncio
+
+    _set_anythingllm_env(monkeypatch)
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda r: httpx.Response(200, json={"workspaces": []})))
+
+    await plugin._list_workspaces()
+    first_client = plugin._http_client
+    assert first_client is not None and not first_client.is_closed
+
+    await plugin._list_workspaces()
+    assert plugin._http_client is first_client
+
+    plugin._http_transport = httpx.MockTransport(lambda r: httpx.Response(200, json={"workspaces": []}))
+    await plugin._list_workspaces()
+    second_client = plugin._http_client
+    assert second_client is not first_client
+    assert first_client.is_closed
+
+    started = asyncio.Event()
+
+    async def pending_job():
+        started.set()
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(pending_job())
+    plugin.processing_tasks["t1"] = task
+    await started.wait()
+
+    await plugin.close_async()
+    assert task.cancelled()
+    assert plugin.processing_tasks == {}
+    assert second_client.is_closed
+    assert plugin._http_client is None
+
+
+@pytest.mark.asyncio
+async def test_send_deletion_warning_uses_bot_send_message_and_persists_flag(tmp_path):
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda r: httpx.Response(200)))
+    doc_id = plugin._document_id("123", "loc/file.txt")
+    metadata = {
+        "backend": "anythingllm",
+        "doc_id": doc_id,
+        "owner_chat_id": "123",
+        "file_name": "my_file*1.txt",
+        "created_at": 100,
+        "last_accessed": 100,
+        "warning_sent": False,
+    }
+    await plugin._save_document_metadata(doc_id, metadata)
+
+    async def send_and_touch(**kwargs):
+        # Simulate concurrent access updating last_accessed before warning_sent is saved
+        path = tmp_path / "document_metadata" / f"{doc_id}.json"
+        current = json.loads(path.read_text())
+        current["last_accessed"] = 999
+        path.write_text(json.dumps(current))
+
+    fake_bot = SimpleNamespace(send_message=AsyncMock(side_effect=send_and_touch))
+    await plugin._send_deletion_warning(metadata, doc_id, bot=fake_bot)
+
+    fake_bot.send_message.assert_awaited_once()
+    call_kwargs = fake_bot.send_message.call_args.kwargs
+    assert call_kwargs["chat_id"] == "123"
+    assert call_kwargs["parse_mode"] == "Markdown"
+    assert r"my\_file\*1.txt" in call_kwargs["text"]
+    saved = json.loads((tmp_path / "document_metadata" / f"{doc_id}.json").read_text())
+    assert saved["warning_sent"] is True
+    assert saved["last_accessed"] == 999
+
+
+@pytest.mark.asyncio
+async def test_list_documents_escapes_markdown_in_name_and_summary(tmp_path):
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda r: httpx.Response(200)))
+    doc_id = plugin._document_id("123", "loc/a")
+    await plugin._save_document_metadata(doc_id, {
+        "backend": "anythingllm",
+        "doc_id": doc_id,
+        "owner_chat_id": "123",
+        "file_name": "my_doc*`[1].txt",
+        "summary": "sum_with*`[chars]",
+        "created_at": 100,
+        "last_accessed": 100,
+    })
+
+    result = await plugin.execute("list_documents", helper=None, chat_id="123")
+    text = _direct_value(result)
+    assert r"my\_doc\*\`\[1].txt" in text
+    assert r"sum\_with\*\`\[chars]" in text
+
+
+def test_safe_env_parsing_falls_back_to_defaults(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda r: httpx.Response(200)))
+    monkeypatch.setenv("ANYTHINGLLM_TIMEOUT", "not-a-float")
+    monkeypatch.setenv("ANYTHINGLLM_TOP_N", "-5")
+    monkeypatch.setenv("ANYTHINGLLM_SIMILARITY_THRESHOLD", "9.9")
+
+    assert plugin._timeout() == 120.0
+    assert plugin._top_n() == 6
+    assert plugin._similarity_threshold() == 0.25
+
+
+@pytest.mark.asyncio
+async def test_handle_document_upload_handles_none_file_name(tmp_path, monkeypatch):
+    _set_anythingllm_env(monkeypatch)
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda r: httpx.Response(200)))
+    plugin.db = SimpleNamespace(
+        get_chat_settings_async=AsyncMock(return_value={plugin.RAG_MODE_SETTING: True}),
+    )
+    plugin.execute = AsyncMock(return_value={"direct_result": {"value": "ok"}})
+
+    fake_file = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(b"hello")))
+    context = SimpleNamespace(bot=SimpleNamespace(get_file=AsyncMock(return_value=fake_file)))
+    document = SimpleNamespace(file_name=None, mime_type="text/plain", file_id="fid123")
+    update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=123),
+        message=SimpleNamespace(document=document, reply_text=AsyncMock()),
+    )
+
+    res = await plugin.handle_document_upload(update, context)
+    assert res == {"direct_result": {"value": "ok"}}
+    plugin.execute.assert_awaited_once()
+    assert plugin.execute.call_args.kwargs["file_name"].startswith("document_fid123")
+
+
+@pytest.mark.asyncio
+async def test_async_rag_settings_prefer_db_async_methods(tmp_path):
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda r: httpx.Response(200)))
+    store = {}
+
+    async def get_async(chat_id):
+        return dict(store.get(chat_id, {}))
+
+    async def save_async(chat_id, settings):
+        store[chat_id] = dict(settings)
+
+    plugin.db = SimpleNamespace(
+        get_chat_settings_async=AsyncMock(side_effect=get_async),
+        save_chat_settings_async=AsyncMock(side_effect=save_async),
+    )
+
+    assert await plugin.is_rag_enabled_async("123") is False
+    await plugin.set_rag_enabled_async("123", True)
+    assert await plugin.is_rag_enabled_async("123") is True
+    assert plugin.db.get_chat_settings_async.await_count == 3
+    assert plugin.db.save_chat_settings_async.await_count == 1
+

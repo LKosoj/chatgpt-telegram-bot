@@ -19,11 +19,6 @@ agents:
           region: 'wt-wt'
           max_results: 5
 
-      - plugin: conversation_analytics
-        function: analyze_text
-        name: TextAnalysis
-        description: "Анализ тональности и содержания текста"
-
   planner:
     system_prompt: "Ты - профессиональный планировщик. Создавай четкие выполнимые планы. Каждый шаг должен быть конкретным и измеримым. Используй только русский язык."
     max_iterations: 10

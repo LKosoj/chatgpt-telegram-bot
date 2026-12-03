@@ -1,7 +1,10 @@
+import asyncio
+import sys
+import time
 import pytest
 
 from bot.plugins import terminal as terminal_module
-from bot.plugins.terminal import BOUNDED_OUTPUT_HINT, TerminalPlugin
+from bot.plugins.terminal import BOUNDED_OUTPUT_HINT, MAX_TIMEOUT_SECONDS, TerminalPlugin
 
 
 @pytest.mark.asyncio
@@ -161,3 +164,165 @@ async def test_terminal_output_exactly_at_limit_not_truncated(monkeypatch):
     assert result.get("output_truncated") is not True
     assert result.get("stdout_truncated") is not True
     assert result["stdout"] == payload
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_timeout",
+    [
+        True,
+        False,
+        "10",
+        "not-a-number",
+        [],
+        0,
+        0.0,
+        -1,
+        -0.5,
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+        MAX_TIMEOUT_SECONDS + 1,
+    ],
+)
+async def test_terminal_rejects_invalid_timeout(bad_timeout):
+    plugin = TerminalPlugin()
+    result = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="echo hi",
+        shell=True,
+        timeout=bad_timeout,
+    )
+    assert "error" in result
+    assert "timeout" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_none_timeout_uses_default():
+    plugin = TerminalPlugin()
+    result = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=None,
+    )
+    assert result["success"] is True
+    assert result["stdout"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_terminal_preserves_stderr_when_stdout_hits_limit(monkeypatch):
+    monkeypatch.setattr(terminal_module, "OUTPUT_BYTE_LIMIT", 64)
+    plugin = TerminalPlugin()
+
+    result = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf 'ERR_MARKER\\n' >&2; sleep 0.05; yes",
+        shell=True,
+        timeout=5.0,
+    )
+
+    assert result["output_truncated"] is True
+    assert result["stdout_truncated"] is True
+    assert "ERR_MARKER" in result["stderr"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_post_kill_drain_timeout_handles_daemonized_grandchild(monkeypatch):
+    monkeypatch.setattr(terminal_module, "POST_KILL_DRAIN_TIMEOUT_SECONDS", 0.2)
+    plugin = TerminalPlugin()
+
+    # Spawn a grandchild in its own session that keeps stdout open for 3s.
+    cmd = (
+        f"{sys.executable} -c "
+        "\"import os, subprocess, sys, time; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(3)'], start_new_session=True); "
+        "time.sleep(3)\""
+    )
+    start = time.monotonic()
+    result = await plugin.execute(
+        "terminal",
+        helper=None,
+        command=cmd,
+        shell=True,
+        timeout=0.2,
+    )
+    elapsed = time.monotonic() - start
+
+    assert result["success"] is False
+    assert "timed out" in result["error"]
+    assert elapsed < 2.0
+
+
+@pytest.mark.asyncio
+async def test_terminal_close_async_terminates_active_processes():
+    plugin = TerminalPlugin()
+
+    task = asyncio.create_task(
+        plugin.execute(
+            "terminal",
+            helper=None,
+            command="sleep 30",
+            shell=True,
+            timeout=30,
+        )
+    )
+    for _ in range(50):
+        if plugin._active_processes:
+            break
+        await asyncio.sleep(0.02)
+    assert plugin._active_processes
+
+    await plugin.close_async()
+    assert not plugin._active_processes
+
+    result = await asyncio.wait_for(task, timeout=3.0)
+    assert result["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_terminal_external_cancel_kills_process_and_cleans_active_set():
+    plugin = TerminalPlugin()
+
+    task = asyncio.create_task(
+        plugin.execute(
+            "terminal",
+            helper=None,
+            command="sleep 30",
+            shell=True,
+            timeout=30,
+        )
+    )
+    for _ in range(50):
+        if plugin._active_processes:
+            break
+        await asyncio.sleep(0.02)
+    assert plugin._active_processes
+    proc = next(iter(plugin._active_processes))
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert not plugin._active_processes
+    await asyncio.wait_for(proc.wait(), timeout=2.0)
+    assert proc.returncode is not None
+
+
+@pytest.mark.asyncio
+async def test_terminal_timeout_when_process_closes_pipes_and_keeps_sleeping():
+    plugin = TerminalPlugin()
+
+    result = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="exec >/dev/null 2>&1; sleep 5",
+        shell=True,
+        timeout=0.2,
+    )
+
+    assert result["success"] is False
+    assert "timed out" in result["error"]

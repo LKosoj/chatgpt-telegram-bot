@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import base64
-import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -137,7 +136,9 @@ async def test_edit_image_by_short_id_uses_local_cache(isolated_db, tmp_path):
     )
 
     helper.download_file_as_bytes.assert_not_awaited()
-    helper.edit_image_bytes.assert_awaited_once_with("make the sky darker", b"original-image-bytes")
+    helper.edit_image_bytes.assert_awaited_once_with(
+        "make the sky darker", b"original-image-bytes", mime_type="image/png"
+    )
 
     dr = res["direct_result"]
     assert dr["caption"] == "F2 (из F1)"
@@ -190,7 +191,9 @@ async def test_edit_image_by_short_id_redownloads_when_cache_missing(isolated_db
     )
 
     helper.download_file_as_bytes.assert_awaited_once_with("tg-file-1")
-    helper.edit_image_bytes.assert_awaited_once_with("add snow", b"redownloaded-bytes")
+    helper.edit_image_bytes.assert_awaited_once_with(
+        "add snow", b"redownloaded-bytes", mime_type="image/png"
+    )
 
     # Verify F1 was re-cached on disk and updated in DB
     row_f1 = await db.get_session_file_by_short_id_async(session_id, "F1")
@@ -251,8 +254,8 @@ async def test_edit_image_unknown_short_id_returns_error(isolated_db):
     )
 
     assert "direct_result" not in res
-    assert "F99" in res["result"]
-    assert "not found" in res["result"].lower()
+    assert "F99" in res["error"]
+    assert "not found" in res["error"].lower()
     helper.edit_image_bytes.assert_not_awaited()
 
 
@@ -517,8 +520,8 @@ async def test_non_image_short_id_rejected_by_edit_and_inspect(isolated_db, tmp_
         session_id=session_id,
     )
     assert "direct_result" not in edit_res
-    assert "not an image" in edit_res["result"].lower()
-    assert "document" in edit_res["result"].lower()
+    assert "not an image" in edit_res["error"].lower()
+    assert "document" in edit_res["error"].lower()
     helper.edit_image_bytes.assert_not_awaited()
 
     inspect_res = await plugin.execute(
@@ -530,8 +533,8 @@ async def test_non_image_short_id_rejected_by_edit_and_inspect(isolated_db, tmp_
         user_id=42,
         session_id=session_id,
     )
-    assert "not an image" in inspect_res["result"].lower()
-    assert "document" in inspect_res["result"].lower()
+    assert "not an image" in inspect_res["error"].lower()
+    assert "document" in inspect_res["error"].lower()
     helper.inspect_image_bytes.assert_not_awaited()
 
 

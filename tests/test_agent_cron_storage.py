@@ -335,3 +335,54 @@ async def test_advance_job_persists_next_run_at_after_success(cron_db):
     assert row["locked_by"] is None
     next_run = datetime.fromisoformat(row["next_run_at"])
     assert next_run > datetime.now()
+
+
+@pytest.mark.asyncio
+async def test_format_jobs_orders_active_scheduled_before_paused_and_completed(cron_db):
+    from bot.utils import compute_scope_key
+
+    plugin = AgentCronPlugin()
+    plugin.db_handle = DbHandle(cron_db)
+    scope = compute_scope_key(chat_id=100, user_id=42)
+
+    _insert_job(
+        cron_db,
+        id="j_active_old",
+        scope=scope,
+        chat_id=100,
+        user_id=42,
+        paused=0,
+        next_run_at="2030-01-01T10:00:00",
+        created_at="2029-01-01T00:00:00",
+        prompt="active scheduled",
+    )
+    _insert_job(
+        cron_db,
+        id="j_paused_new",
+        scope=scope,
+        chat_id=100,
+        user_id=42,
+        paused=1,
+        next_run_at="2030-01-01T10:00:00",
+        created_at="2029-01-03T00:00:00",
+        prompt="paused newer",
+    )
+    _insert_job(
+        cron_db,
+        id="j_done_newest",
+        scope=scope,
+        chat_id=100,
+        user_id=42,
+        paused=0,
+        next_run_at=None,
+        created_at="2029-01-04T00:00:00",
+        prompt="completed once",
+    )
+
+    text = await plugin._format_jobs(chat_id=100, user_id=42)
+    idx_active = text.index("j_active_old")
+    idx_paused = text.index("j_paused_new")
+    idx_done = text.index("j_done_newest")
+    assert idx_active < idx_done
+    assert idx_active < idx_paused
+

@@ -34,20 +34,22 @@ ALLOWLIST: dict[tuple[str, str], str] = {
         "http.client.HTTPSConnection -- stdlib module, not the OpenAI SDK.",
     ("bot/net_safety.py", "client_attr:HTTPConnection"):
         "http.client.HTTPConnection -- stdlib module, not the OpenAI SDK.",
-    # bot/plugins/hindsight_memory.py: self.client there is a HindsightClient
-    # (bot/plugins/hindsight_memory.py:594), an unrelated plain-httpx client for the
-    # memory service, not the OpenAI SDK. Verified during T10 inventory (T10-plan.md §0).
-    ("bot/plugins/hindsight_memory.py", "client_attr:enabled"):
+    # bot/plugins/hindsight_memory/: self.client there is a HindsightClient,
+    # an unrelated plain-httpx client for the memory service, not the OpenAI SDK.
+    # Verified during T10 inventory (T10-plan.md §0).
+    ("bot/plugins/hindsight_memory/__init__.py", "client_attr:enabled"):
         "self.client is HindsightClient, not the OpenAI SDK.",
-    ("bot/plugins/hindsight_memory.py", "client_attr:retain_memories"):
+    ("bot/plugins/hindsight_memory/__init__.py", "client_attr:recall"):
         "self.client is HindsightClient, not the OpenAI SDK.",
-    ("bot/plugins/hindsight_memory.py", "client_attr:recall"):
+    ("bot/plugins/hindsight_memory/workers.py", "client_attr:retain_memories"):
         "self.client is HindsightClient, not the OpenAI SDK.",
-    ("bot/plugins/hindsight_memory.py", "client_attr:list_memories"):
+    ("bot/plugins/hindsight_memory/ui.py", "client_attr:recall"):
         "self.client is HindsightClient, not the OpenAI SDK.",
-    ("bot/plugins/hindsight_memory.py", "client_attr:stats"):
+    ("bot/plugins/hindsight_memory/ui.py", "client_attr:list_memories"):
         "self.client is HindsightClient, not the OpenAI SDK.",
-    ("bot/plugins/hindsight_memory.py", "client_attr:clear_bank"):
+    ("bot/plugins/hindsight_memory/ui.py", "client_attr:stats"):
+        "self.client is HindsightClient, not the OpenAI SDK.",
+    ("bot/plugins/hindsight_memory/ui.py", "client_attr:clear_bank"):
         "self.client is HindsightClient, not the OpenAI SDK.",
 }
 

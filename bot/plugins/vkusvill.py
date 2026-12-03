@@ -13,7 +13,8 @@ logger = logging.getLogger(__name__)
 
 VKUSVILL_MCP_URL = "https://mcp001.vkusvill.ru/mcp"
 MCP_PROTOCOL_VERSION = "2025-03-26"
-INTERNAL_ARGUMENTS = {"chat_id", "user_id", "request_context"}
+INTERNAL_ARGUMENTS = {"chat_id", "user_id", "message_id", "request_context"}
+MAX_RESPONSE_CHARS = 30_000
 
 
 class VkusVillPlugin(Plugin):
@@ -22,6 +23,7 @@ class VkusVillPlugin(Plugin):
     """
 
     returns_untrusted_content = True
+    MAX_RESPONSE_CHARS = MAX_RESPONSE_CHARS
 
     _tools: dict[str, dict[str, Any]] = {
         "shops": {
@@ -280,9 +282,12 @@ class VkusVillPlugin(Plugin):
             return {"error": f"VkusVill MCP request failed: {str(exc)}"}
 
         try:
-            data = response.json()
+            data = self._parse_response_payload(response)
         except ValueError:
             return {"error": "VkusVill MCP returned a non-JSON response"}
+
+        if not isinstance(data, dict):
+            return {"error": "VkusVill MCP returned an unexpected response format"}
 
         if data.get("error"):
             error = data["error"]
@@ -291,13 +296,53 @@ class VkusVillPlugin(Plugin):
 
         return self._extract_result(data.get("result"))
 
+    def _parse_response_payload(self, response: Any) -> Any:
+        headers = getattr(response, "headers", None) or {}
+        content_type = str(headers.get("content-type", "")).lower()
+        if "text/event-stream" in content_type:
+            return self._parse_sse_payload(getattr(response, "text", ""))
+        return response.json()
+
+    def _parse_sse_payload(self, text: str) -> Any:
+        events: list[Any] = []
+        data_lines: list[str] = []
+
+        def _flush() -> None:
+            if not data_lines:
+                return
+            raw_event = "\n".join(data_lines).strip()
+            data_lines.clear()
+            if not raw_event or raw_event == "[DONE]":
+                return
+            events.append(json.loads(raw_event))
+
+        for line in text.splitlines():
+            if not line.strip():
+                _flush()
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+        _flush()
+
+        if not events:
+            raise ValueError("Empty SSE response")
+
+        for event in reversed(events):
+            if isinstance(event, dict) and ("result" in event or "error" in event):
+                return event
+        return events[-1]
+
     def _extract_result(self, result: Any) -> Dict:
         if not isinstance(result, dict):
-            return {"result": result}
+            return self._truncate_if_needed({"result": result})
+
+        if result.get("isError"):
+            message = self._extract_error_text(result)
+            return {"error": f"VkusVill MCP tool error: {message}"}
 
         content = result.get("content")
         if not isinstance(content, list):
-            return result
+            return self._truncate_if_needed(result)
 
         values = []
         for item in content:
@@ -309,9 +354,30 @@ class VkusVillPlugin(Plugin):
         if len(values) == 1:
             value = values[0]
             if isinstance(value, dict):
-                return value
-            return {"result": value}
-        return {"result": values}
+                return self._truncate_if_needed(value)
+            return self._truncate_if_needed({"result": value})
+        return self._truncate_if_needed({"result": values})
+
+    def _extract_error_text(self, result: dict[str, Any]) -> str:
+        content = result.get("content")
+        if isinstance(content, list):
+            parts = [
+                str(item.get("text", "")).strip()
+                for item in content
+                if isinstance(item, dict) and item.get("type") == "text" and item.get("text")
+            ]
+            if parts:
+                return "; ".join(parts)
+        return "tool execution failed"
+
+    def _truncate_if_needed(self, payload: Dict) -> Dict:
+        serialized = json.dumps(payload, ensure_ascii=False, default=str)
+        if len(serialized) <= self.MAX_RESPONSE_CHARS:
+            return payload
+        return {
+            "result": serialized[: self.MAX_RESPONSE_CHARS],
+            "truncated": True,
+        }
 
     def _parse_text_content(self, text: str) -> Any:
         try:

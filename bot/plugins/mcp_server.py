@@ -4,8 +4,9 @@ from contextlib import AsyncExitStack
 from typing import Dict, List, Any, Optional
 import json
 import asyncio
-from urllib.parse import urljoin
+import math
 import os
+import tempfile
 from pathlib import Path
 
 from mcp.client.stdio import stdio_client, StdioServerParameters
@@ -57,6 +58,18 @@ def _mcp_call_result_to_dict(result: Any) -> Dict[str, Any]:
     return out
 
 
+def _escape_md_legacy(text: str) -> str:
+    """Экранирует спецсимволы Telegram legacy Markdown (_ * ` [)."""
+    for ch in ("_", "*", "`", "["):
+        text = text.replace(ch, f"\\{ch}")
+    return text
+
+
+def _escape_md_inline_code(text: str) -> str:
+    """Заменяет обратный апостроф внутри inline-кода Telegram legacy Markdown."""
+    return text.replace("`", "'")
+
+
 class MCPServerPlugin(Plugin):
     """
     Плагин для поддержки сторонних MCP (Machine Conversation Protocol) серверов.
@@ -94,7 +107,10 @@ class MCPServerPlugin(Plugin):
         super().initialize(openai=openai, bot=bot, storage_root=storage_root)
         if invalidate_function_index is not None:
             self._invalidate_function_index = invalidate_function_index
-        if storage_root:
+        configured = os.getenv("MCP_SERVERS_CONFIG_PATH")
+        if configured:
+            self.config_path = Path(configured)
+        elif storage_root:
             os.makedirs(storage_root, exist_ok=True)
             self.config_path = Path(storage_root) / "mcp_servers.json"
         else:
@@ -126,19 +142,38 @@ class MCPServerPlugin(Plugin):
             logger.error("Некорректный формат ADMIN_USER_IDS, должны быть указаны числовые ID пользователей")
             return []
 
-    def _get_allowed_users(self) -> List[int]:
-        """Получает список пользователей, которым разрешено использовать MCP серверы"""
-        allowed_users_str = os.getenv("MCP_SERVERS_ALLOWED_USERS", "*")
+    def _get_allowed_users(self) -> Optional[List[int]]:
+        """Получает список пользователей, которым разрешено использовать MCP серверы.
+
+        Возвращает None для "*" (разрешено всем) или список user_id.
+        При пустой строке, "-" или ошибке парсинга возвращает [] (fail-closed: только админы).
+        """
+        allowed_users_str = os.getenv("MCP_SERVERS_ALLOWED_USERS", "*").strip()
         if allowed_users_str == "*":
             # Разрешено всем пользователям
+            return None
+        if not allowed_users_str or allowed_users_str == "-":
+            # Fail-closed: только администраторы
             return []
-        
+
         try:
             # Парсим список идентификаторов
             return [int(user_id.strip()) for user_id in allowed_users_str.split(",") if user_id.strip()]
         except ValueError:
             logger.error("Некорректный формат MCP_SERVERS_ALLOWED_USERS, должны быть указаны числовые ID пользователей или *")
             return []
+
+    def _get_request_timeout(self) -> float:
+        """Единый парсер таймаута MCP_REQUEST_TIMEOUT для stdio и HTTP."""
+        raw = os.getenv("MCP_REQUEST_TIMEOUT", "30")
+        try:
+            value = float(raw)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError("timeout must be positive and finite")
+            return value
+        except (TypeError, ValueError):
+            logger.warning("Некорректный MCP_REQUEST_TIMEOUT=%r, используем 30.0", raw)
+            return 30.0
 
     def is_user_allowed(self, user_id: int) -> bool:
         """
@@ -151,11 +186,11 @@ class MCPServerPlugin(Plugin):
         if self.is_admin(user_id):
             return True
         
-        # Если список разрешенных пользователей пуст - разрешено всем
-        if not self.allowed_users:
+        # None означает "*" — разрешено всем
+        if self.allowed_users is None:
             return True
         
-        # Иначе проверяем наличие в списке разрешенных
+        # Иначе проверяем наличие в списке разрешенных (пустой список = только админы)
         return user_id in self.allowed_users
 
     def load_servers_config(self):
@@ -205,15 +240,33 @@ class MCPServerPlugin(Plugin):
             logger.error(f"Ошибка при загрузке серверов по умолчанию: {str(e)}")
 
     def save_servers_config(self):
-        """Сохраняет конфигурацию серверов в JSON файл"""
+        """Сохраняет конфигурацию серверов в JSON файл атомарно."""
         config_path = self._ensure_config_path()
+        tmp_path: Optional[str] = None
         try:
             config_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(config_path, 'w', encoding='utf-8') as f:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=str(config_path.parent),
+                prefix=f".{config_path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as f:
+                tmp_path = f.name
                 json.dump(self.servers, f, ensure_ascii=False, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_path, config_path)
+            tmp_path = None
             logger.info(f"Сохранена конфигурация {len(self.servers)} MCP серверов")
         except Exception as e:
             logger.error(f"Ошибка при сохранении конфигурации MCP серверов: {str(e)}")
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
 
     def is_admin(self, user_id: int) -> bool:
         """Проверяет, является ли пользователь администратором"""
@@ -281,7 +334,7 @@ class MCPServerPlugin(Plugin):
                         "description": "Telegram user id of the caller; checked against the admin list."
                     }
                 },
-                "required": ["server_name", "user_id"]
+                "required": ["server_name"]
             }
         })
 
@@ -299,7 +352,7 @@ class MCPServerPlugin(Plugin):
                         "description": "Telegram user id of the caller; used for logging."
                     }
                 },
-                "required": ["user_id"]
+                "required": []
             }
         })
 
@@ -321,18 +374,29 @@ class MCPServerPlugin(Plugin):
                         "description": "Telegram user id of the caller; checked against the admin list."
                     }
                 },
-                "required": ["server_name", "user_id"]
+                "required": ["server_name"]
             }
         })
         
         # Динамически добавляем функции от зарегистрированных серверов
         for server_name, server_config in self.servers.items():
-            if "tools" in server_config and server_config["tools"]:
-                for tool in server_config["tools"]:
+            if not isinstance(server_config, dict):
+                continue
+            tools = server_config.get("tools")
+            if isinstance(tools, list) and tools:
+                for tool in tools:
+                    if not isinstance(tool, dict):
+                        continue
+                    tool_name = tool.get("name")
+                    if not isinstance(tool_name, str) or not tool_name:
+                        continue
                     # Модифицируем спецификацию, добавляя серверу префикс
                     tool_spec = tool.copy()
-                    tool_spec["name"] = f"{server_name}_{tool['name']}"
-                    tool_spec["description"] = f"[{server_name}] {tool['description']}"
+                    tool_spec["name"] = f"{server_name}_{tool_name}"
+                    tool_desc = tool.get("description") or f"Tool {tool_name}"
+                    tool_spec["description"] = f"[{server_name}] {tool_desc}"
+                    if not isinstance(tool_spec.get("parameters"), dict):
+                        tool_spec["parameters"] = {"type": "object", "properties": {}, "required": []}
                     specs.append(tool_spec)
             else:
                 # Если инструменты не загружены, планируем фоновое обновление, но
@@ -530,7 +594,7 @@ class MCPServerPlugin(Plugin):
                     read_stream, write_stream = await stack.enter_async_context(
                         stdio_client(server_params)
                     )
-                    timeout = float(os.getenv("MCP_REQUEST_TIMEOUT", "30"))
+                    timeout = self._get_request_timeout()
                     session = await stack.enter_async_context(
                         ClientSession(read_stream, write_stream, read_timeout_seconds=timeout)
                     )
@@ -540,6 +604,7 @@ class MCPServerPlugin(Plugin):
                     await close_event.wait()
             except Exception as exc:
                 result["error"] = exc
+            finally:
                 if not ready.is_set():
                     ready.set()
 
@@ -599,13 +664,16 @@ class MCPServerPlugin(Plugin):
                 if not session:
                     # Удаляем сервер из конфигурации, если не удалось подключиться
                     del self.servers[server_name]
+                    self._connect_locks.pop(server_name, None)
                     return {"error": self.t("mcp_stdio_connect_failed", server_name=server_name)}
                 
                 # Получаем список инструментов
                 tools_data = await self._fetch_stdio_tools(session)
                 
                 if not tools_data:
-                    # Удаляем сервер из конфигурации, если не удалось получить инструменты
+                    # Закрываем stdio-сессию и удаляем сервер из конфигурации, если не удалось получить инструменты
+                    await self._close_session(server_name)
+                    self._connect_locks.pop(server_name, None)
                     del self.servers[server_name]
                     return {"error": self.t("mcp_tools_fetch_failed", server_name=server_name)}
                 
@@ -661,6 +729,14 @@ class MCPServerPlugin(Plugin):
         }
         
         for server_name, config in self.servers.items():
+            if not isinstance(config, dict):
+                continue
+            raw_tools = config.get("tools")
+            valid_tools = [
+                tool["name"]
+                for tool in (raw_tools if isinstance(raw_tools, list) else [])
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str) and tool["name"]
+            ]
             server_info = {
                 "name": server_name,
                 "transport": config.get("transport", "http"),
@@ -668,14 +744,14 @@ class MCPServerPlugin(Plugin):
                 "command": config.get("command", ""),
                 "args": config.get("args", []),
                 "description": config.get("description", ""),
-                "tools_count": len(config.get("tools", [])),
-                "tools": [tool["name"] for tool in config.get("tools", [])]
+                "tools_count": len(valid_tools),
+                "tools": valid_tools,
             }
             result["servers"].append(server_info)
         
         return result
 
-    async def remove_server(self, server_name: str, user_id: int) -> Dict:
+    async def remove_server(self, server_name: str, user_id: int, **_kwargs) -> Dict:
         """
         Удаляет зарегистрированный MCP сервер.
         
@@ -690,11 +766,19 @@ class MCPServerPlugin(Plugin):
         if server_name not in self.servers:
             return {"error": self.t("mcp_server_not_found", server_name=server_name)}
 
+        # Удаляем из self.servers до любых await, чтобы исключить гонку/KeyError при конкурентном вызове
+        self.servers.pop(server_name, None)
+
+        # Отменяем и дожидаемся фоновой задачи обновления инструментов, если она есть
+        refresh_task = self._refresh_tasks.pop(server_name, None)
+        if refresh_task is not None and not refresh_task.done():
+            refresh_task.cancel()
+            await asyncio.gather(refresh_task, return_exceptions=True)
+
         # Закрываем активную сессию и чистим per-server lock, чтобы они не
         # утекали при последующих регистрациях с тем же или другими именами.
         await self._close_session(server_name)
         self._connect_locks.pop(server_name, None)
-        del self.servers[server_name]
 
         # Сохраняем обновленную конфигурацию
         self.save_servers_config()
@@ -732,7 +816,18 @@ class MCPServerPlugin(Plugin):
                 
                 # Вызываем инструмент
                 result = await session.call_tool(function_name, arguments=kwargs)
-                return _mcp_call_result_to_dict(result)
+                converted = _mcp_call_result_to_dict(result)
+                serialized_size = len(
+                    json.dumps(converted, ensure_ascii=False, default=str).encode("utf-8")
+                )
+                if serialized_size > self.max_response_bytes:
+                    return {
+                        "error": (
+                            f"MCP stdio response exceeded limit "
+                            f"({serialized_size} > {self.max_response_bytes} bytes)"
+                        )
+                    }
+                return converted
             except Exception as e:
                 logger.error(f"Ошибка при вызове функции {function_name} через stdio: {str(e)}")
                 return {"error": str(e)}
@@ -753,13 +848,13 @@ class MCPServerPlugin(Plugin):
             }
             
             # Устанавливаем таймаут из конфигурации
-            timeout = int(os.getenv("MCP_REQUEST_TIMEOUT", "30"))
+            timeout = self._get_request_timeout()
             
             try:
                 # Выполнение запроса к MCP серверу
                 response = await net_safety.safe_request(
                     "POST",
-                    urljoin(base_url, "/execute"),
+                    f"{base_url.rstrip('/')}/execute",
                     headers=headers,
                     json=request_data,
                     timeout=timeout,
@@ -806,17 +901,26 @@ class MCPServerPlugin(Plugin):
         
         result = self.t("mcp_list_title") + "\n\n"
         for server in servers:
-            result += f"• **{server['name']}**\n"
-            result += self.t("mcp_transport_label", transport=server.get('transport', 'http')) + "\n"
+            name = _escape_md_legacy(str(server['name']))
+            transport = _escape_md_legacy(str(server.get('transport', 'http')))
+            result += f"• **{name}**\n"
+            result += self.t("mcp_transport_label", transport=transport) + "\n"
             if server.get('transport') == 'stdio':
+                raw_args = server.get('args')
+                args_str = ' '.join(str(a) for a in raw_args) if isinstance(raw_args, list) else ''
+                cmd = f"{server.get('command', '')} {args_str}".strip()
                 result += self.t(
                     "mcp_command_label",
-                    command=f"{server.get('command', '')} {' '.join(server.get('args', []))}".strip()
+                    command=_escape_md_inline_code(cmd),
                 ) + "\n"
             else:
-                result += self.t("mcp_url_label", url=server.get('base_url', '')) + "\n"
+                url = str(server.get('base_url', ''))
+                result += self.t("mcp_url_label", url=_escape_md_inline_code(url)) + "\n"
             if server.get("description"):
-                result += self.t("mcp_description_label", description=server['description']) + "\n"
+                result += self.t(
+                    "mcp_description_label",
+                    description=_escape_md_legacy(str(server['description'])),
+                ) + "\n"
             result += self.t("mcp_tools_count_label", count=server['tools_count']) + "\n\n"
         
         if is_admin:
@@ -839,11 +943,11 @@ class MCPServerPlugin(Plugin):
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         
-        timeout = int(os.getenv("MCP_REQUEST_TIMEOUT", "30"))
+        timeout = self._get_request_timeout()
         
         try:
             response = await net_safety.safe_get(
-                urljoin(base_url, "/tools"),
+                f"{base_url.rstrip('/')}/tools",
                 headers=headers,
                 timeout=timeout,
                 max_bytes=self.max_response_bytes,
@@ -870,7 +974,13 @@ class MCPServerPlugin(Plugin):
             request_context = kwargs.get("request_context")
             user_id = kwargs.get("user_id")
             if user_id is None and request_context is not None:
-                user_id = request_context.user_id
+                user_id = getattr(request_context, "user_id", None)
+
+            # Отфильтровываем служебные ключи плагина
+            clean_kwargs = {
+                k: v for k, v in kwargs.items()
+                if k not in ("user_id", "chat_id", "message_id", "request_context")
+            }
             
             # Если user_id отсутствует и это вызов функции управления MCP сервером,
             # возвращаем ошибку авторизации
@@ -882,38 +992,42 @@ class MCPServerPlugin(Plugin):
             if function_name == "register_mcp_server":
                 if not user_id or not self.is_admin(user_id):
                     return {"error": self.t("mcp_manage_admin_only")}
-                return await self.register_server(**kwargs)
+                return await self.register_server(user_id=user_id, **clean_kwargs)
                 
             elif function_name == "list_mcp_servers":
-                if user_id and not self.is_user_allowed(user_id):
+                if self.allowed_users is not None and (user_id is None or not self.is_user_allowed(user_id)):
                     return {"error": self.t("mcp_access_denied")}
                 return await self.list_servers()
                 
             elif function_name == "remove_mcp_server":
                 if not user_id or not self.is_admin(user_id):
                     return {"error": self.t("mcp_manage_admin_only")}
-                return await self.remove_server(**kwargs)
+                return await self.remove_server(user_id=user_id, **clean_kwargs)
             
             # Проверка прав доступа для использования инструментов MCP серверов
-            if user_id and not self.is_user_allowed(user_id):
+            if self.allowed_users is not None and (user_id is None or not self.is_user_allowed(user_id)):
                 return {"error": self.t("mcp_access_denied")}
             
-            # Проверяем, является ли это вызовом функции MCP сервера
-            for server_name, server_config in self.servers.items():
+            # Проверяем, является ли это вызовом функции MCP сервера.
+            # Сортируем по длине имени сервера по убыванию и проверяем, что
+            # original_function_name действительно есть среди tools этого сервера.
+            for server_name, server_config in sorted(
+                self.servers.items(), key=lambda item: len(item[0]), reverse=True
+            ):
+                if not isinstance(server_config, dict):
+                    continue
                 prefix = f"{server_name}_"
                 if function_name.startswith(prefix):
-                    # Извлекаем исходное имя функции
                     original_function_name = function_name[len(prefix):]
-                    
-                    # Создаем копию kwargs без внутренних параметров плагина
-                    filtered_kwargs = kwargs.copy()
-                    # Удаляем параметры, которые не должны передаваться внешнему серверу
-                    filtered_kwargs.pop('user_id', None)
-                    filtered_kwargs.pop('chat_id', None)
-                    filtered_kwargs.pop('request_context', None)
-                    
-                    # Вызываем функцию на сервере с отфильтрованными параметрами
-                    return await self.call_mcp_function(server_name, original_function_name, **filtered_kwargs)
+                    raw_tools = server_config.get("tools")
+                    tool_names = {
+                        t["name"]
+                        for t in (raw_tools if isinstance(raw_tools, list) else [])
+                        if isinstance(t, dict) and isinstance(t.get("name"), str)
+                    }
+                    if original_function_name not in tool_names:
+                        continue
+                    return await self.call_mcp_function(server_name, original_function_name, **clean_kwargs)
             
             return {"error": self.t("mcp_function_not_found", function_name=function_name)}
         

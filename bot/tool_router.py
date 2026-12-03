@@ -25,99 +25,81 @@ class ToolDomain:
 TOOL_DOMAINS: dict[str, ToolDomain] = {
     "web": ToolDomain(
         id="web",
-        description="Internet search, reading web pages, screenshots, YouTube transcripts/audio, IP lookup",
+        description="Internet search, reading web pages, screenshots",
         plugins=(
             "ddg_web_search",
-            "google_web_search",
-            "jina_web_search",
             "web_research",
             "website_content",
             "webshot",
-            "youtube_transcript",
-            "youtube_audio_extractor",
-            "iplocation",
         ),
         instruction=(
             "Does the user request need live web search, reading a URL/website, "
-            "taking a webpage screenshot, YouTube video transcript/audio, or IP lookup?"
+            "or taking a webpage screenshot?"
         ),
     ),
     "code_dev": ToolDomain(
         id="code_dev",
-        description="Running code or terminal commands, GitHub repo analysis, diagrams, Wolfram math/science",
+        description="Running code or terminal commands, diagrams, Wolfram math/science",
         plugins=(
             "terminal",
             "codeinterpreter",
-            "github_analysis",
             "show_me_diagrams",
             "wolfram_alpha",
         ),
         instruction=(
             "Does the user request need executing code/shell commands, data calculation, "
-            "GitHub repository analysis, generating diagrams, or Wolfram Alpha computation?"
+            "generating diagrams, or Wolfram Alpha computation?"
         ),
     ),
     "docs_text": ToolDomain(
         id="docs_text",
-        description="Documents/PDF Q&A, Russian legal database (pravo.gov.ru), translation, summarization, prompt optimization, language practice",
+        description="Documents/PDF Q&A, Russian legal database (pravo.gov.ru)",
         plugins=(
             "text_document_qa",
-            "ask_your_pdf",
             "pravo_gov_ru_api",
-            "ddg_translate",
-            "text_summarizer",
-            "prompt_perfect",
-            "language_learning",
-            "conversation_analytics",
         ),
         instruction=(
-            "Does the user request need PDF/document Q&A, Russian laws (pravo.gov.ru), "
-            "translation, text summarization, prompt optimization, language practice, or conversation analytics?"
+            "Does the user request need PDF/document Q&A or Russian laws (pravo.gov.ru)?"
         ),
     ),
     "media": ToolDomain(
         id="media",
-        description="Image generation/editing, image search, image-to-video, text-to-speech, emoji reactions",
+        description="Image generation/editing, image search, text-to-speech",
         plugins=(
             "stable_diffusion",
             "ddg_image_search",
-            "haiper_image_to_video",
             "auto_tts",
-            "reaction",
         ),
         instruction=(
-            "Does the user request need generating/editing/searching images, converting an image to video, "
-            "text-to-speech audio, or sending an emoji reaction?"
+            "Does the user request need generating/editing/searching images "
+            "or text-to-speech audio?"
         ),
     ),
     "memory_tasks": ToolDomain(
         id="memory_tasks",
-        description="Reminders, tasks, scheduled cron jobs, long-term memory recall",
+        description="Reminders, scheduled cron jobs, long-term memory recall",
         plugins=(
             "reminders",
-            "task_management",
             "agent_cron",
             "hindsight_memory",
         ),
         instruction=(
-            "Does the user request need setting/listing reminders, managing tasks, "
+            "Does the user request need setting/listing reminders, "
             "creating recurring scheduled jobs, or explicitly recalling stored long-term memories?"
         ),
     ),
     "lifestyle": ToolDomain(
         id="lifestyle",
-        description="Weather, crypto rates, VkusVill groceries, movies, Spotify music, recipes",
+        description="Weather, VkusVill groceries, movies, recipes",
         plugins=(
             "weather",
-            "crypto",
             "vkusvill",
             "movie_info",
-            "spotify",
             "chief",
         ),
         instruction=(
-            "Does the user request need weather forecasts, cryptocurrency prices, "
-            "VkusVill grocery products/shops, movie info, Spotify music, or cooking recipes?"
+            "Does the user request need weather forecasts, "
+            "VkusVill grocery products/shops, movie info, or cooking recipes?"
         ),
     ),
     "agent_skills": ToolDomain(

@@ -10,6 +10,7 @@ import asyncio
 import inspect
 import io
 import logging
+import mimetypes
 import os
 import time
 from typing import Any, Callable, cast
@@ -146,13 +147,26 @@ class MediaService:
         """Low-level image-generate call returning the raw provider response object."""
         return await self._get_provider().generate_image(**kwargs)
 
-    async def edit_image_bytes(self, prompt: str, image_bytes: bytes) -> tuple[str, str]:
+    async def edit_image_bytes(
+        self,
+        prompt: str,
+        image_bytes: bytes,
+        *,
+        mime_type: str = "image/png",
+    ) -> tuple[str, str]:
         """Edits raw image bytes via the LLMGateway image edit endpoint."""
         config = self._get_config()
+        kwargs: dict[str, Any] = {"model": cast(str, config.get("image_model"))}
+        if mime_type and mime_type != "image/png":
+            ext = mimetypes.guess_extension(mime_type) or ".png"
+            if ext == ".jpe":
+                ext = ".jpg"
+            kwargs["content_type"] = mime_type
+            kwargs["filename"] = f"source{ext}"
         response = await self._get_gateway_client().image_edit_file(
             prompt,
             image_bytes,
-            model=cast(str, config.get("image_model")),
+            **kwargs,
         )
         return extract_image_result(response)
 

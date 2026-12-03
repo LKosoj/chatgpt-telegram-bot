@@ -407,7 +407,7 @@ async def test_ready_conversation_handler_entrypoint_rejects_unauthorized_user()
         fallbacks=[CommandHandler("cancel", AsyncMock())],
     )
     bot, _plugin_manager = _make_bot([
-        {"handler": conversation, "plugin_name": "haiper_image_to_video"},
+        {"handler": conversation, "plugin_name": "sample_plugin"},
     ])
     bot.config["allowed_user_ids"] = "111"
     application = FakeApplication()

@@ -294,3 +294,147 @@ def test_advance_job_zero_interval_pauses_job(tmp_path):
     plugin._advance_job(job)
     assert job["paused"] is True
     assert job["next_run_at"] is None
+
+
+def test_agent_cron_declares_background_task_and_no_custom_on_startup(tmp_path):
+    from bot.plugins.background import BackgroundTask
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    assert "on_startup" not in AgentCronPlugin.__dict__
+    tasks = plugin.get_background_tasks()
+    assert len(tasks) == 1
+    assert isinstance(tasks[0], BackgroundTask)
+    assert tasks[0].name == "check_due_jobs"
+    assert tasks[0].interval_seconds == 60.0
+
+
+@pytest.mark.asyncio
+async def test_agent_cron_close_async_cancels_running_tasks(tmp_path):
+    import asyncio
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    started = asyncio.Event()
+
+    async def slow():
+        started.set()
+        await asyncio.sleep(60)
+
+    task = asyncio.create_task(slow())
+    plugin._track_running_task("j1", task)
+    await started.wait()
+
+    await plugin.close_async()
+    assert task.cancelled()
+    assert plugin._running_tasks == {}
+
+
+@pytest.mark.asyncio
+async def test_handle_job_action_run_skips_duplicate_if_already_running(tmp_path, cron_db):
+    import asyncio
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(db=DbHandle(cron_db), storage_root=str(tmp_path))
+    parsed = plugin._parse_schedule("daily at 09:30")
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="daily at 09:30", prompt="p", parsed=parsed)
+
+    gate = asyncio.Event()
+
+    async def running():
+        await gate.wait()
+
+    existing_task = asyncio.create_task(running())
+    plugin._track_running_task(job["id"], existing_task)
+    message = SimpleNamespace(reply_text=AsyncMock())
+
+    await plugin._handle_job_action("run", job["id"], 100, 42, FakeBot(), message)
+    assert plugin._running_tasks[job["id"]] is existing_task
+    message.reply_text.assert_awaited_once()
+    assert "already running" in message.reply_text.call_args.args[0]
+
+    gate.set()
+    await existing_task
+
+
+def test_parse_schedule_rejects_invalid_tomorrow_hour_and_minute(tmp_path):
+    plugin = AgentCronPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    assert plugin._parse_schedule("tomorrow at 25:00") is None
+    assert plugin._parse_schedule("завтра в 10:75") is None
+    assert plugin._parse_schedule("tomorrow at 09:30") is not None
+
+
+@pytest.mark.asyncio
+async def test_run_job_delivery_error_does_not_mark_completed_job_failed(tmp_path, cron_db, monkeypatch):
+    plugin = AgentCronPlugin()
+    helper = FakeHelper()
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    parsed = plugin._parse_schedule("daily at 09:30")
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="daily at 09:30", prompt="p", parsed=parsed)
+
+    monkeypatch.setattr(
+        "bot.plugins.agent_cron.send_agent_response",
+        AsyncMock(side_effect=RuntimeError("telegram down")),
+    )
+    await plugin._run_job(FakeBot(), job["scope"], job["id"], manual=True)
+
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["status"] == "active"
+    assert stored["last_error"] == ""
+
+
+@pytest.mark.asyncio
+async def test_run_job_failure_notification_error_is_swallowed(tmp_path, cron_db, monkeypatch):
+    class FailingHelper(FakeHelper):
+        async def get_chat_response(self, **kwargs):
+            raise RuntimeError("agent crashed")
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FailingHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    parsed = plugin._parse_schedule("daily at 09:30")
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="daily at 09:30", prompt="p", parsed=parsed)
+
+    monkeypatch.setattr(
+        "bot.plugins.agent_cron.send_text_chunks",
+        AsyncMock(side_effect=RuntimeError("telegram down")),
+    )
+    await plugin._run_job(FakeBot(), job["scope"], job["id"], manual=True)
+
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["status"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_execute_validates_prompt_and_ids_and_captures_reply_and_thread(tmp_path, cron_db):
+    from bot.request_context import RequestContext
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(db=DbHandle(cron_db), storage_root=str(tmp_path))
+
+    empty_prompt = await plugin.execute("create_cron_job", helper=None, schedule="in 10 minutes", prompt="   ", chat_id=1, user_id=2)
+    assert "error" in empty_prompt
+
+    no_ids = await plugin.execute("create_cron_job", helper=None, schedule="in 10 minutes", prompt="do work")
+    assert "error" in no_ids
+
+    empty_ids = await plugin.execute(
+        "create_cron_job", helper=None, schedule="in 10 minutes", prompt="do work", chat_id="", user_id="  "
+    )
+    assert "error" in empty_ids
+
+    ctx = RequestContext(chat_id=100, user_id=42, message_id=555)
+    ok = await plugin.execute(
+        "create_cron_job",
+        helper=None,
+        schedule="in 10 minutes",
+        prompt="do work",
+        request_context=ctx,
+        message_thread_id=777,
+    )
+    assert "direct_result" in ok
+    rows = await plugin.db_handle.fetch_all("SELECT * FROM agent_cron_jobs")
+    assert len(rows) == 1
+    assert rows[0]["reply_to_message_id"] == 555
+    assert rows[0]["message_thread_id"] == 777
+

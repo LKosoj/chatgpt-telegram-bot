@@ -173,3 +173,18 @@ async def test_web_research_depth_respects_custom_timeout_config(monkeypatch):
 
     assert result["result"]["research_type"] == "research"
     assert seen_timeouts == [3.5]
+
+
+@pytest.mark.asyncio
+async def test_web_research_depth_raw_decode_handles_surrounding_text_and_braces():
+    helper = FakeHelper(
+        'Note {ignored}: {"research_type":"deep_research","reason":"multi-source"} trailing {braces}'
+    )
+    plugin = WebResearchPlugin()
+    plugin.config = {"bot_language": "en"}
+    result = await plugin.execute("research_articles", helper, query="broad comparison")
+
+    assert result["result"]["research_type"] == "deep_research"
+    assert result["result"]["decision_reason"] == "multi-source"
+    assert helper.gateway_client.calls[0][0] == "deep_research"
+    assert helper.gateway_client.calls[0][2]["language"] == "en"

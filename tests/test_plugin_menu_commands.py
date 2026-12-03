@@ -6,7 +6,6 @@ from telegram import MessageEntity
 
 from bot.plugins.agent_cron import AgentCronPlugin
 from bot.plugins.agent_tools import AgentToolsPlugin
-from bot.plugins.haiper_image_to_video import HaiperImageToVideoPlugin, WAITING_PROMPT
 from bot.plugins.reminders import RemindersPlugin
 
 
@@ -41,40 +40,6 @@ async def test_reminders_list_uses_command_user(callback):
 
     assert plugin.db_handle.fetch_all.await_args.args[1] == ("42",)
     update.message.reply_text.assert_awaited_once()
-
-
-@pytest.mark.parametrize("callback", [True, False])
-async def test_animate_uses_command_user_and_prompt(callback):
-    plugin = HaiperImageToVideoPlugin()
-    plugin.openai = SimpleNamespace()
-    plugin._get_user_images = AsyncMock(return_value=[{"file_id": "image"}])
-    plugin._process_animate_command = AsyncMock()
-    update = make_update("Плагин: haiper_image_to_video" if callback else "/animate move", callback=callback)
-
-    await plugin.handle_animate_command(update, None)
-
-    plugin._get_user_images.assert_awaited_once_with(42, 123, limit=1)
-    prompt = plugin.t("haiper_default_prompt") if callback else "move"
-    plugin._process_animate_command.assert_awaited_once_with(
-        update.message, "image", prompt, user_id=42,
-    )
-
-
-async def test_animate_prompt_uses_clicking_users_images_and_settings():
-    plugin = HaiperImageToVideoPlugin()
-    plugin._get_user_images = AsyncMock(return_value=[{"file_id": "image"}])
-    plugin.user_settings[42] = {"style": "abstract"}
-    plugin.user_settings[999] = {"style": "realistic"}
-    plugin._build_settings_summary_text = Mock(return_value="settings")
-    update = make_update("Плагин: haiper_image_to_video")
-
-    result = await plugin.handle_prompt_constructor(
-        "animate_prompt", SimpleNamespace(bot=SimpleNamespace()), update=update,
-    )
-
-    assert result == WAITING_PROMPT
-    plugin._get_user_images.assert_awaited_once_with(42, "123", limit=1)
-    plugin._build_settings_summary_text.assert_called_once_with(plugin.user_settings[42])
 
 
 @pytest.mark.parametrize("callback", [True, False])

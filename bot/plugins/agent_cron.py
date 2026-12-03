@@ -16,6 +16,7 @@ from telegram.ext import ContextTypes
 from ..agent_delivery import send_agent_response, send_text_chunks
 from ..request_context import RequestContext
 from ..utils import compute_scope_key, get_thread_id, message_text
+from .background import BackgroundTask
 from .hooks import AssistantResponsePayload
 from .plugin import Plugin
 
@@ -47,7 +48,6 @@ class AgentCronPlugin(Plugin):
     def __init__(self):
         self.jobs_file = os.path.join(os.path.dirname(__file__), "agent_cron_jobs.json")
         self.db_handle: Any = None
-        self._checker_task: asyncio.Task | None = None
         self._running_tasks: Dict[str, asyncio.Task] = {}
 
     def get_source_name(self) -> str:
@@ -62,15 +62,29 @@ class AgentCronPlugin(Plugin):
         if self.db_handle is not None:
             self.db_handle.run_sync_blocking(self._import_json_jobs_sync)
 
-    async def on_startup(self, application) -> None:
-        if self._checker_task is None or self._checker_task.done():
-            self._checker_task = application.create_task(self._checker_loop(application.bot))
+    def get_background_tasks(self) -> List[BackgroundTask]:
+        return [
+            BackgroundTask(
+                name="check_due_jobs",
+                interval_seconds=60.0,
+                coroutine_factory=self._check_due_jobs_tick,
+            )
+        ]
+
+    async def _check_due_jobs_tick(self, *, application) -> None:
+        await self._check_due_jobs(application.bot)
 
     def close(self) -> None:
-        if self._checker_task and not self._checker_task.done():
-            self._checker_task.cancel()
         for task in list(self._running_tasks.values()):
             task.cancel()
+        self._running_tasks.clear()
+
+    async def close_async(self) -> None:
+        tasks = [task for task in self._running_tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
         self._running_tasks.clear()
 
     def register_schema(self) -> List[str]:
@@ -134,12 +148,53 @@ class AgentCronPlugin(Plugin):
             return {"error": f"Unknown agent cron function: {function_name}"}
         schedule = str(kwargs.get("schedule") or "").strip()
         prompt = str(kwargs.get("prompt") or "").strip()
+        if not prompt:
+            return {"error": "Cron job prompt must not be empty."}
         parsed = self._parse_schedule(schedule)
         if not parsed:
             return {"error": self._usage()}
-        chat_id = int(cast(int, kwargs.get("chat_id") or kwargs.get("user_id")))
-        user_id = int(kwargs.get("user_id") or chat_id)
-        job = await self._create_job(chat_id=chat_id, user_id=user_id, schedule=schedule, prompt=prompt, parsed=parsed)
+
+        request_context = kwargs.get("request_context")
+
+        def _present(val: Any) -> Any:
+            if val is None or str(val).strip() == "":
+                return None
+            return val
+
+        raw_chat_id = _present(kwargs.get("chat_id"))
+        if raw_chat_id is None and request_context is not None:
+            raw_chat_id = _present(getattr(request_context, "chat_id", None))
+        raw_user_id = _present(kwargs.get("user_id"))
+        if raw_user_id is None and request_context is not None:
+            raw_user_id = _present(getattr(request_context, "user_id", None))
+        if raw_chat_id is None and raw_user_id is None:
+            return {"error": "Telegram chat_id or user_id is required to schedule a cron job."}
+
+        try:
+            chat_id = int(cast(int, raw_chat_id if raw_chat_id is not None else raw_user_id))
+            user_id = int(cast(int, raw_user_id if raw_user_id is not None else chat_id))
+        except (ValueError, TypeError):
+            return {"error": "Telegram chat_id and user_id must be valid integers."}
+
+        reply_to_message_id = kwargs.get("reply_to_message_id")
+        if reply_to_message_id is None and request_context is not None:
+            reply_to_message_id = getattr(request_context, "message_id", None)
+        if reply_to_message_id is None:
+            reply_to_message_id = kwargs.get("message_id")
+
+        message_thread_id = kwargs.get("message_thread_id")
+        if message_thread_id is None and request_context is not None:
+            message_thread_id = getattr(request_context, "message_thread_id", None)
+
+        job = await self._create_job(
+            chat_id=chat_id,
+            user_id=user_id,
+            schedule=schedule,
+            prompt=prompt,
+            parsed=parsed,
+            reply_to_message_id=reply_to_message_id,
+            message_thread_id=message_thread_id,
+        )
         return {"direct_result": {"kind": "text", "format": "markdown", "value": self._format_created(job)}}
 
     def get_commands(self) -> List[Dict]:
@@ -232,20 +287,22 @@ class AgentCronPlugin(Plugin):
             )
             await message.reply_text(f"Cron job `{job_id}` removed.", parse_mode="Markdown")
             return
+        existing = self._running_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            await message.reply_text(f"Cron job `{job_id}` is already running.", parse_mode="Markdown")
+            return
         task = asyncio.create_task(self._run_job(bot, scope, job_id, manual=True))
-        self._running_tasks[job_id] = task
-        task.add_done_callback(lambda _task: self._running_tasks.pop(job_id, None))
+        self._track_running_task(job_id, task)
         await message.reply_text(f"Cron job `{job_id}` queued for manual run.", parse_mode="Markdown")
 
-    async def _checker_loop(self, bot) -> None:
-        while True:
-            try:
-                await self._check_due_jobs(bot)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Agent cron checker failed")
-            await asyncio.sleep(60)
+    def _track_running_task(self, job_id: str, task: asyncio.Task) -> None:
+        self._running_tasks[job_id] = task
+
+        def _forget_cron_job(done_task: asyncio.Task, jid: str = job_id) -> None:
+            if self._running_tasks.get(jid) is done_task:
+                self._running_tasks.pop(jid, None)
+
+        task.add_done_callback(_forget_cron_job)
 
     async def _check_due_jobs(self, bot) -> None:
         if self.db_handle is None:
@@ -263,12 +320,7 @@ class AgentCronPlugin(Plugin):
             if job_id in self._running_tasks:
                 continue
             task = asyncio.create_task(self._run_job(bot, job["scope"], job_id))
-            self._running_tasks[job_id] = task
-
-            def _forget_cron_job(_task: object, jid: Any = job_id) -> None:
-                self._running_tasks.pop(jid, None)
-
-            task.add_done_callback(_forget_cron_job)
+            self._track_running_task(job_id, task)
 
     @staticmethod
     def _lease_params() -> tuple[str, str, str]:
@@ -372,15 +424,18 @@ class AgentCronPlugin(Plugin):
                 self._advance_job(job)
             await self._finish_job(job)
             await self._maybe_dispatch_autonomous_response_hook(helper, job, job_id, response, total_tokens)
-            await send_agent_response(
-                bot,
-                chat_id=int(job["chat_id"]),
-                response=response,
-                reply_to_message_id=job.get("reply_to_message_id"),
-                message_thread_id=job.get("message_thread_id"),
-                title=f"Cron job `{job_id}` completed.",
-                config=getattr(helper, "config", None),
-            )
+            try:
+                await send_agent_response(
+                    bot,
+                    chat_id=int(job["chat_id"]),
+                    response=response,
+                    reply_to_message_id=job.get("reply_to_message_id"),
+                    message_thread_id=job.get("message_thread_id"),
+                    title=f"Cron job `{job_id}` completed.",
+                    config=getattr(helper, "config", None),
+                )
+            except Exception:
+                logger.exception("Failed to deliver response for completed agent cron job %s", job_id)
         except Exception as exc:
             logger.exception("Agent cron job %s failed", job_id)
             live = await self.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job_id,))
@@ -392,14 +447,17 @@ class AgentCronPlugin(Plugin):
             if not manual:
                 self._advance_job(job)
             await self._finish_job(job)
-            await send_text_chunks(
-                bot,
-                chat_id=int(job["chat_id"]),
-                text=f"Cron job `{job_id}` failed: {exc}",
-                reply_to_message_id=job.get("reply_to_message_id"),
-                message_thread_id=job.get("message_thread_id"),
-                config=getattr(locals().get("helper"), "config", None),
-            )
+            try:
+                await send_text_chunks(
+                    bot,
+                    chat_id=int(job["chat_id"]),
+                    text=f"Cron job `{job_id}` failed: {exc}",
+                    reply_to_message_id=job.get("reply_to_message_id"),
+                    message_thread_id=job.get("message_thread_id"),
+                    config=getattr(locals().get("helper"), "config", None),
+                )
+            except Exception:
+                logger.exception("Failed to send failure notification for agent cron job %s", job_id)
 
     async def _finish_job(self, job: Dict[str, Any]) -> None:
         await self.db_handle.execute(
@@ -588,7 +646,12 @@ class AgentCronPlugin(Plugin):
     async def _format_jobs(self, chat_id: int, user_id: int) -> str:
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
         jobs = await self.db_handle.fetch_all(
-            "SELECT * FROM agent_cron_jobs WHERE scope = ? ORDER BY created_at DESC LIMIT 20", (scope,)
+            '''SELECT * FROM agent_cron_jobs
+               WHERE scope = ?
+               ORDER BY CASE WHEN paused = 0 AND next_run_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                        created_at DESC
+               LIMIT 20''',
+            (scope,),
         )
         if not jobs:
             return self._usage()
@@ -657,6 +720,8 @@ class AgentCronPlugin(Plugin):
         match = re.search(r"(?:tomorrow|завтра)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
         if match:
             hour, minute = int(match.group(1)), int(match.group(2) or 0)
+            if not (0 <= hour <= 23 and 0 <= minute <= 59):
+                return None
             next_run = (now + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
             return {"schedule_type": "once", "next_run_at": next_run.isoformat(timespec="seconds")}
 

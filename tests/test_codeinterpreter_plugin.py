@@ -1,52 +1,15 @@
-import importlib.util
-import sys
-import types
+import json
+import os
 from pathlib import Path
+import time
+import types
 
 from bs4 import BeautifulSoup
 import pytest
 
-
-_INSERTED_MODULES = []
-
-
-def _install_module_if_missing(name, module):
-    if importlib.util.find_spec(name) is None:
-        sys.modules[name] = module
-        _INSERTED_MODULES.append(name)
-
-
-_pandas = types.ModuleType("pandas")
-_pandas.read_csv = lambda *_args, **_kwargs: None
-_pandas.read_excel = lambda *_args, **_kwargs: None
-_pandas.read_json = lambda *_args, **_kwargs: None
-_pandas.read_parquet = lambda *_args, **_kwargs: None
-_pandas.read_pickle = lambda *_args, **_kwargs: None
-_install_module_if_missing("pandas", _pandas)
-
-_numpy = types.ModuleType("numpy")
-_install_module_if_missing("numpy", _numpy)
-
-_matplotlib = types.ModuleType("matplotlib")
-_matplotlib.__path__ = []
-_matplotlib.use = lambda *_args, **_kwargs: None
-_pyplot = types.ModuleType("matplotlib.pyplot")
-_pyplot.close = lambda *_args, **_kwargs: None
-_install_module_if_missing("matplotlib", _matplotlib)
-_install_module_if_missing("matplotlib.pyplot", _pyplot)
-
-_plotly = types.ModuleType("plotly")
-_plotly.__path__ = []
-_plotly_express = types.ModuleType("plotly.express")
-_install_module_if_missing("plotly", _plotly)
-_install_module_if_missing("plotly.express", _plotly_express)
-
-import bot.plugins.codeinterpreter as codeinterpreter  # noqa: E402
-from bot.plugins.codeinterpreter import CodeInterpreterPlugin  # noqa: E402
-from bot import net_safety  # noqa: E402
-
-for _module_name in _INSERTED_MODULES:
-    sys.modules.pop(_module_name, None)
+import bot.plugins.codeinterpreter as codeinterpreter
+from bot.plugins.codeinterpreter import CodeInterpreterPlugin
+from bot import net_safety
 
 
 def _plugin(tmp_path):
@@ -268,3 +231,326 @@ async def test_download_file_returns_none_on_response_too_large(tmp_path, monkey
     result = await plugin.download_file("http://example.test/huge.csv")
 
     assert result is None
+
+
+# ---------------------------------------------------------------------------
+# P4 hardening & isolation tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_execute_code_isolates_subprocess_env(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-secret-do-not-leak")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "tg-secret-do-not-leak")
+
+    result = await plugin._execute_code(
+        "import json, os\n"
+        "print(json.dumps(dict(os.environ)))\n"
+    )
+
+    assert result["ok"] is True
+    assert result["returncode"] == 0
+    env_dict = json.loads(result["__captured_print__"])
+    assert "OPENAI_API_KEY" not in env_dict
+    assert "TELEGRAM_BOT_TOKEN" not in env_dict
+    assert set(env_dict.keys()) - {"LC_CTYPE"} == {
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "MPLBACKEND",
+        "PYTHONUNBUFFERED",
+    }
+    assert env_dict["MPLBACKEND"] == "Agg"
+    assert env_dict["PYTHONUNBUFFERED"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_execute_code_timeout_kills_process_group(tmp_path):
+    plugin = _plugin(tmp_path)
+    plugin.timeout_seconds = 3
+    pid_file = tmp_path / "grandchild.pid"
+
+    code = (
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"with open({str(pid_file)!r}, 'w') as fh:\n"
+        "    fh.write(str(p.pid))\n"
+        "time.sleep(60)\n"
+    )
+    result = await plugin._execute_code(code)
+
+    assert result["ok"] is False
+    assert "Время выполнения кода истекло" in result["error"]
+    assert pid_file.exists()
+    grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+    # Wait briefly for kernel to reap killed grandchild
+    alive = True
+    for _ in range(20):
+        try:
+            os.kill(grandchild_pid, 0)
+        except ProcessLookupError:
+            alive = False
+            break
+        time.sleep(0.05)
+    assert not alive, f"Grandchild process {grandchild_pid} survived timeout kill"
+
+
+@pytest.mark.asyncio
+async def test_execute_code_bounds_stdout_flood(tmp_path):
+    plugin = _plugin(tmp_path)
+    plugin.subprocess_output_bytes = 1024
+
+    result = await plugin._execute_code("print('A' * 200_000)\n")
+
+    assert result["ok"] is True
+    assert result["returncode"] == 0
+    captured = result["__captured_print__"]
+    assert len(captured) < 2048
+    assert "усечён" in captured
+
+
+@pytest.mark.asyncio
+async def test_execute_code_module_not_found_does_not_install_pip(tmp_path):
+    plugin = _plugin(tmp_path)
+    assert not hasattr(plugin, "install_package")
+    assert not hasattr(plugin, "preinstall_required_packages")
+    assert not hasattr(plugin, "package_installed")
+
+    result = await plugin._execute_code("import nonexistent_pkg_xyz_98765\n")
+
+    assert result["ok"] is False
+    assert result["returncode"] == 1
+    assert "nonexistent_pkg_xyz_98765" in result["error"]
+    assert "Автоматическая установка пакетов отключена" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_direct_code_runtime_error_returns_error_without_debug(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+
+    async def fail_debug_code(*_args, **_kwargs):
+        raise AssertionError("debug_code must not be called for direct_code errors")
+
+    monkeypatch.setattr(plugin, "debug_code", fail_debug_code)
+
+    result = await plugin.run_code(None, "x = 1 / 0\nprint(x)", "divzero", attempts=3)
+
+    assert isinstance(result, dict)
+    assert "error" in result
+    assert "ZeroDivisionError" in result["error"]
+
+
+def test_is_error_result_uses_structured_fields_only(tmp_path):
+    plugin = _plugin(tmp_path)
+
+    assert plugin.is_error_result({
+        "ok": True,
+        "returncode": 0,
+        "__captured_print__": "error: 0\nошибка: не найдена\nname is not defined",
+        "output": "error in text",
+    }) is False
+    assert plugin.is_error_result({"ok": False, "returncode": 0}) is True
+    assert plugin.is_error_result({"ok": True, "returncode": 1}) is True
+    assert plugin.is_error_result({"error": "boom"}) is True
+    assert plugin.is_error_result({"error": ""}) is False
+
+
+@pytest.mark.asyncio
+async def test_run_code_returns_error_when_download_file_returns_none(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+
+    async def fake_download_file(_url, session_id=None):
+        return None
+
+    monkeypatch.setattr(plugin, "download_file", fake_download_file)
+
+    result = await plugin.run_code("http://example.test/missing.csv", "print(1)", "s1")
+
+    assert isinstance(result, dict)
+    assert "error" in result
+    assert "missing.csv" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_download_file_with_session_id_saves_suffixed_only(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+
+    async def fake_safe_get(url, *, max_bytes, timeout):
+        return net_safety.SafeResponse(status_code=200, headers={}, content=b"a,b\n1,2\n")
+
+    monkeypatch.setattr(codeinterpreter.net_safety, "safe_get", fake_safe_get)
+
+    saved = await plugin.download_file("http://example.test/report.csv", session_id="sess42")
+
+    assert saved is not None
+    saved_path = Path(saved)
+    assert saved_path.name == "report_sess42.csv"
+    assert saved_path.read_bytes() == b"a,b\n1,2\n"
+    assert not (plugin._data_dir() / "report.csv").exists()
+
+
+def test_advanced_visualization_escapes_html_xss(tmp_path):
+    plugin = _plugin(tmp_path)
+    payload = "<script>alert('xss')</script> & <b>tag</b>"
+
+    plugin.advanced_visualization(payload, "xss1")
+
+    html_path = plugin._interactive_html_path("xss1")
+    content = html_path.read_text(encoding="utf-8")
+    assert "<script>alert('xss')</script>" not in content
+    assert "&lt;script&gt;alert(&#x27;xss&#x27;)&lt;/script&gt; &amp; &lt;b&gt;tag&lt;/b&gt;" in content
+
+
+@pytest.mark.asyncio
+async def test_explain_code_uses_output_max_tokens_and_fallback(tmp_path):
+    plugin = _plugin(tmp_path)
+    recorded_kwargs = []
+
+    async def fake_chat_completion(**kwargs):
+        recorded_kwargs.append(kwargs)
+        msg = types.SimpleNamespace(content="explained")
+        choice = types.SimpleNamespace(message=msg)
+        return types.SimpleNamespace(choices=[choice])
+
+    # With get_output_max_tokens()
+    plugin.openai = types.SimpleNamespace(
+        config={"model": "test-model"},
+        chat_completion=fake_chat_completion,
+        get_output_max_tokens=lambda: 2048,
+    )
+    res1 = await plugin.explain_code("print(1)")
+    assert res1 == "explained"
+    assert recorded_kwargs[-1]["max_tokens"] == 2048
+
+    # Without get_output_max_tokens() -> fallback 4096
+    plugin.openai = types.SimpleNamespace(
+        config={"model": "test-model"},
+        chat_completion=fake_chat_completion,
+    )
+    res2 = await plugin.explain_code("print(2)")
+    assert res2 == "explained"
+    assert recorded_kwargs[-1]["max_tokens"] == 4096
+
+
+@pytest.mark.asyncio
+async def test_execute_truncates_result_but_keeps_full_html(tmp_path, monkeypatch):
+    plugin = _plugin(tmp_path)
+    plugin.max_result_chars = 100
+    full_text = "Z" * 500
+
+    async def fake_run_code(_data_path, _code_prompt, _session_id):
+        return full_text
+
+    monkeypatch.setattr(plugin, "run_code", fake_run_code)
+
+    res = await plugin.execute("deep_analysis", helper=None, code_prompt="print(1)")
+
+    assert len(res["result"]) < 250
+    assert res["result"].startswith("Z" * 100)
+    assert "усечён" in res["result"]
+    html_file = Path(res["direct_result"]["value"])
+    assert html_file.exists()
+    assert full_text in html_file.read_text(encoding="utf-8")
+
+
+def test_plugin_marks_returns_untrusted_content(tmp_path):
+    assert CodeInterpreterPlugin.returns_untrusted_content is True
+    assert _plugin(tmp_path).returns_untrusted_content is True
+
+
+@pytest.mark.asyncio
+async def test_get_background_tasks_and_ttl_cleanup(tmp_path):
+    plugin = _plugin(tmp_path)
+    plugin.artifact_ttl_seconds = 3600
+
+    tasks = plugin.get_background_tasks()
+    assert len(tasks) == 1
+    task = tasks[0]
+    assert task.name == "cleanup_artifacts"
+    assert task.interval_seconds == 3600.0
+    assert task.coroutine_factory == plugin._cleanup_stale_files
+
+    now = time.time()
+    old_mtime = now - 7200
+    fresh_mtime = now - 60
+
+    old_files = []
+    fresh_files = []
+    for directory, name in (
+        (plugin._data_dir(), "data.csv"),
+        (plugin._plots_dir(), "plot.png"),
+        (plugin._output_dir(), "interactive_plots_1.html"),
+    ):
+        old_p = directory / f"old_{name}"
+        old_p.write_text("old", encoding="utf-8")
+        os.utime(old_p, (old_mtime, old_mtime))
+        old_files.append(old_p)
+
+        fresh_p = directory / f"fresh_{name}"
+        fresh_p.write_text("fresh", encoding="utf-8")
+        os.utime(fresh_p, (fresh_mtime, fresh_mtime))
+        fresh_files.append(fresh_p)
+
+    removed = await task.coroutine_factory(application=None)
+
+    assert removed == 3
+    for p in old_files:
+        assert not p.exists()
+    for p in fresh_files:
+        assert p.exists()
+
+
+@pytest.mark.asyncio
+async def test_execute_code_moves_generated_png_plots_to_plots_dir(tmp_path):
+    plugin = _plugin(tmp_path)
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-png-content"
+
+    code = (
+        "from pathlib import Path\n"
+        f"Path('plots/chart_plot1.png').write_bytes({png_bytes!r})\n"
+        "print('plot-written')\n"
+    )
+    result = await plugin._execute_code(code, session_id="plot1")
+
+    assert result["ok"] is True
+    assert result["__captured_print__"] == "plot-written"
+    dest = plugin._plots_dir() / "chart_plot1.png"
+    assert dest.is_file()
+    assert dest.read_bytes() == png_bytes
+    assert str(dest) in result["plots"]
+
+
+@pytest.mark.asyncio
+async def test_execute_code_loads_csv_data_path_into_df_in_subprocess(tmp_path):
+    pytest.importorskip("pandas")
+    plugin = _plugin(tmp_path)
+    csv_file = tmp_path / "metrics.csv"
+    csv_file.write_text("x,y\n1,10\n2,20\n3,30\n", encoding="utf-8")
+
+    code = (
+        "import json\n"
+        "print(json.dumps({'data_path': data_path, 'cols': list(df.columns), 'sum_y': int(df['y'].sum())}))\n"
+    )
+    result = await plugin._execute_code(code, data_path=str(csv_file), session_id="csv1")
+
+    assert result["ok"] is True
+    payload = json.loads(result["__captured_print__"])
+    assert payload["data_path"] == str(csv_file)
+    assert payload["cols"] == ["x", "y"]
+    assert payload["sum_y"] == 60
+
+
+@pytest.mark.asyncio
+async def test_run_code_cleans_data_on_unsupported_extension(tmp_path):
+    plugin = _plugin(tmp_path)
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("hello", encoding="utf-8")
+
+    result = await plugin.run_code(str(txt_file), "print(1)", "badext")
+
+    assert isinstance(result, dict)
+    assert "error" in result
+    assert ".txt" in result["error"]
+    assert not list(plugin._data_dir().glob("*_badext*"))

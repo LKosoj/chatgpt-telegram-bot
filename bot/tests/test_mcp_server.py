@@ -1,5 +1,7 @@
+import asyncio
 import os
 import json
+from types import SimpleNamespace
 import pytest
 
 pytest.importorskip("mcp")
@@ -476,7 +478,7 @@ async def test_handle_mcp_servers_command(mcp_plugin, mock_env_vars):
     # Проверка текста
     text = result["text"]
     assert localized_text('mcp_list_title', 'ru') in text
-    assert "**test_server**" in text  # Проверяем форматирование жирным
+    assert "**test\\_server**" in text  # Проверяем форматирование жирным с экранированием _
     assert "`http://example.com`" in text  # Проверяем форматирование кода
     assert "Test server" in text
     
@@ -610,10 +612,6 @@ async def test_call_mcp_function_stdio_error_result(mcp_plugin, mock_env_vars):
     assert result == {"error": "boom"}
 
 
-if __name__ == "__main__":
-    pytest.main()
-
-
 def test_mcp_call_result_reports_non_text_content():
     from bot.plugins.mcp_server import _mcp_call_result_to_dict
 
@@ -635,3 +633,281 @@ def test_mcp_call_result_reports_non_text_content():
     out = _mcp_call_result_to_dict(mixed)
     assert out["result"] == "caption"
     assert out["omitted_content"] == ["image"]
+
+
+def test_initialize_respects_env_config_path_over_storage_root(tmp_path, monkeypatch, mock_env_vars):
+    env_config = tmp_path / "custom" / "servers.json"
+    env_config.parent.mkdir(parents=True, exist_ok=True)
+    env_config.write_text(json.dumps({"env_srv": {"base_url": "http://env", "tools": []}}), encoding="utf-8")
+    storage_dir = tmp_path / "storage"
+    storage_dir.mkdir()
+    monkeypatch.setenv("MCP_SERVERS_CONFIG_PATH", str(env_config))
+
+    plugin = MCPServerPlugin()
+    plugin.initialize(openai=MagicMock(config={"bot_language": "ru"}), storage_root=str(storage_dir))
+
+    assert plugin.config_path == env_config
+    assert "env_srv" in plugin.servers
+
+
+def test_get_spec_does_not_require_user_id(mcp_plugin):
+    specs = {s["name"]: s for s in mcp_plugin.get_spec()}
+    for name in ("register_mcp_server", "list_mcp_servers", "remove_mcp_server"):
+        assert "user_id" not in specs[name]["parameters"]["required"]
+
+
+@pytest.mark.asyncio
+async def test_execute_register_and_remove_with_request_context_and_internal_kwargs(mcp_plugin, mock_env_vars):
+    mcp_plugin._fetch_server_tools = AsyncMock(return_value=[
+        {"name": "ping", "description": "Ping", "parameters": {}}
+    ])
+    ctx = SimpleNamespace(user_id=123)
+
+    reg = await mcp_plugin.execute(
+        function_name="register_mcp_server",
+        helper=None,
+        server_name="ctx_srv",
+        base_url="http://example.com",
+        chat_id=10,
+        message_id=20,
+        request_context=ctx,
+    )
+    assert reg["success"] is True
+    assert "ctx_srv" in mcp_plugin.servers
+
+    rem = await mcp_plugin.execute(
+        function_name="remove_mcp_server",
+        helper=None,
+        server_name="ctx_srv",
+        chat_id=10,
+        message_id=20,
+        request_context=ctx,
+    )
+    assert rem["success"] is True
+    assert "ctx_srv" not in mcp_plugin.servers
+
+
+@pytest.mark.asyncio
+async def test_execute_filters_message_id_for_tool_call(mcp_plugin, mock_env_vars):
+    mcp_plugin.servers = {
+        "srv": {"base_url": "http://example.com", "tools": [{"name": "do_it"}]}
+    }
+    mcp_plugin.call_mcp_function = AsyncMock(return_value={"ok": True})
+
+    await mcp_plugin.execute(
+        function_name="srv_do_it",
+        helper=None,
+        arg1="v",
+        user_id=123,
+        chat_id=456,
+        message_id=789,
+        request_context=object(),
+    )
+    call_kwargs = mcp_plugin.call_mcp_function.call_args[1]
+    assert call_kwargs == {"arg1": "v"}
+
+
+@pytest.mark.asyncio
+async def test_register_stdio_empty_tools_closes_session_and_cleans_lock(mcp_plugin, mock_env_vars):
+    fake_session = AsyncMock()
+    mcp_plugin._connect_to_server_stdio = AsyncMock(return_value=fake_session)
+    mcp_plugin._fetch_stdio_tools = AsyncMock(return_value=[])
+    mcp_plugin._close_session = AsyncMock()
+    mcp_plugin._connect_locks["empty_srv"] = asyncio.Lock()
+
+    result = await mcp_plugin.register_server(
+        server_name="empty_srv",
+        user_id=123,
+        transport="stdio",
+        command="python",
+    )
+
+    assert "error" in result
+    assert "empty_srv" not in mcp_plugin.servers
+    assert "empty_srv" not in mcp_plugin._connect_locks
+    mcp_plugin._close_session.assert_awaited_once_with("empty_srv")
+
+
+@pytest.mark.asyncio
+async def test_http_urls_preserve_path_prefix(mcp_plugin, mock_env_vars, monkeypatch):
+    seen_urls = []
+
+    def handler(request):
+        seen_urls.append(str(request.url))
+        if request.url.path.endswith("/tools"):
+            return httpx.Response(200, json=[{"name": "t1", "description": "d", "parameters": {}}])
+        return httpx.Response(200, json={"ok": True})
+
+    original_safe_request = net_safety.safe_request
+    monkeypatch.setattr(net_safety.socket, "getaddrinfo", lambda *a, **kw: [
+        (net_safety.socket.AF_INET, net_safety.socket.SOCK_STREAM, 6, "", ("8.8.8.8", 0))
+    ])
+    monkeypatch.setattr(
+        net_safety,
+        "safe_request",
+        lambda *a, **kw: original_safe_request(*a, **kw, transport=httpx.MockTransport(handler)),
+    )
+
+    tools = await mcp_plugin._fetch_server_tools("https://example.com/api/v1/mcp/")
+    assert len(tools) == 1
+
+    mcp_plugin.servers = {
+        "prefixed": {
+            "base_url": "https://example.com/api/v1/mcp/",
+            "tools": tools,
+        }
+    }
+    res = await mcp_plugin.call_mcp_function("prefixed", "t1")
+    assert res == {"ok": True}
+    assert seen_urls == [
+        "https://example.com/api/v1/mcp/tools",
+        "https://example.com/api/v1/mcp/execute",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_execute_prefers_longest_server_prefix_and_checks_tool_membership(mcp_plugin, mock_env_vars):
+    mcp_plugin.servers = {
+        "a": {"base_url": "http://a", "tools": [{"name": "other"}]},
+        "a_b": {"base_url": "http://ab", "tools": [{"name": "run"}]},
+    }
+    mcp_plugin.call_mcp_function = AsyncMock(return_value={"ok": True})
+
+    res = await mcp_plugin.execute("a_b_run", helper=None, user_id=123)
+    assert res == {"ok": True}
+    mcp_plugin.call_mcp_function.assert_awaited_once_with("a_b", "run")
+
+    missing = await mcp_plugin.execute("a_b_nonexistent", helper=None, user_id=123)
+    assert "error" in missing
+
+
+@pytest.mark.parametrize("env_val", ["", "-", "invalid_id", "123,bad"])
+def test_allowed_users_fail_closed(mcp_plugin, env_val):
+    with patch.dict(os.environ, {"MCP_SERVERS_ALLOWED_USERS": env_val}):
+        mcp_plugin.allowed_users = mcp_plugin._get_allowed_users()
+        assert mcp_plugin.allowed_users == []
+        assert mcp_plugin.is_user_allowed(999) is False
+        assert mcp_plugin.is_user_allowed(123) is True
+
+
+def test_get_request_timeout_parses_float_and_falls_back(mcp_plugin):
+    with patch.dict(os.environ, {"MCP_REQUEST_TIMEOUT": "12.5"}):
+        assert mcp_plugin._get_request_timeout() == 12.5
+    for bad in ("abc", "0", "-5", "nan", "inf"):
+        with patch.dict(os.environ, {"MCP_REQUEST_TIMEOUT": bad}):
+            assert mcp_plugin._get_request_timeout() == 30.0
+
+
+@pytest.mark.asyncio
+async def test_call_mcp_function_stdio_enforces_max_response_bytes(mcp_plugin, mock_env_vars):
+    mcp_plugin.max_response_bytes = 32
+    mcp_plugin.servers = {"srv": {"transport": "stdio", "command": "python", "tools": []}}
+    call_result = types.CallToolResult(
+        content=[types.TextContent(type="text", text="x" * 200)],
+        is_error=False,
+    )
+    fake_session = AsyncMock()
+    fake_session.call_tool = AsyncMock(return_value=call_result)
+    mcp_plugin._get_or_create_session = AsyncMock(return_value=fake_session)
+
+    result = await mcp_plugin.call_mcp_function(server_name="srv", function_name="big")
+    assert "error" in result
+    assert "exceeded limit" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_get_spec_and_list_servers_handle_malformed_tools(mcp_plugin, mock_env_vars):
+    mcp_plugin.servers = {
+        "broken": {
+            "base_url": "http://example.com",
+            "tools": [
+                "not-a-dict",
+                {"description": "missing name"},
+                {"name": "ok_tool"},  # missing description & parameters
+            ],
+        }
+    }
+
+    specs = mcp_plugin.get_spec()
+    names = [s["name"] for s in specs]
+    assert "broken_ok_tool" in names
+
+    listed = await mcp_plugin.list_servers()
+    assert listed["servers"][0]["tools"] == ["ok_tool"]
+    assert listed["servers"][0]["tools_count"] == 1
+
+
+@pytest.mark.asyncio
+async def test_remove_server_cancels_refresh_task(mcp_plugin, mock_env_vars):
+    mcp_plugin.servers = {"srv": {"base_url": "http://example.com", "tools": []}}
+    cancelled = False
+
+    async def _slow_refresh():
+        nonlocal cancelled
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled = True
+            raise
+
+    task = asyncio.create_task(_slow_refresh())
+    mcp_plugin._refresh_tasks["srv"] = task
+    await asyncio.sleep(0)
+
+    res = await mcp_plugin.remove_server("srv", user_id=123)
+    assert res["success"] is True
+    assert cancelled is True
+    assert "srv" not in mcp_plugin._refresh_tasks
+
+
+def test_save_servers_config_atomic_leaves_no_tmp_files(mcp_plugin):
+    mcp_plugin.servers = {"s1": {"base_url": "http://example.com", "tools": []}}
+    mcp_plugin.save_servers_config()
+
+    saved = json.loads(mcp_plugin.config_path.read_text(encoding="utf-8"))
+    assert "s1" in saved
+    tmp_files = list(mcp_plugin.config_path.parent.glob("*.tmp"))
+    assert tmp_files == []
+
+
+@pytest.mark.asyncio
+async def test_handle_mcp_servers_command_escapes_markdown(mcp_plugin, mock_env_vars):
+    update = MagicMock()
+    update.effective_user.id = 123
+    mcp_plugin.list_servers = AsyncMock(return_value={
+        "servers": [
+            {
+                "name": "srv_name*with[md`",
+                "transport": "http",
+                "base_url": "http://example.com/`evil`",
+                "description": "desc_with*chars[and`",
+                "tools_count": 1,
+                "tools": ["t"],
+            }
+        ]
+    })
+
+    result = await mcp_plugin.handle_mcp_servers_command(update, None)
+    text = result["text"]
+    assert "**srv\\_name\\*with\\[md\\`**" in text
+    assert "`http://example.com/'evil'`" in text
+    assert "desc\\_with\\*chars\\[and\\`" in text
+
+
+@pytest.mark.asyncio
+async def test_execute_denies_missing_user_id_when_allowed_users_restricted(mcp_plugin, mock_env_vars):
+    mcp_plugin.servers = {
+        "srv": {"base_url": "http://example.com", "tools": [{"name": "ping"}]}
+    }
+    mcp_plugin.call_mcp_function = AsyncMock(return_value={"ok": True})
+
+    list_res = await mcp_plugin.execute("list_mcp_servers", helper=None)
+    assert "error" in list_res
+
+    tool_res = await mcp_plugin.execute("srv_ping", helper=None)
+    assert "error" in tool_res
+    mcp_plugin.call_mcp_function.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    pytest.main()

@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Dict, List
 
 from .plugin import Plugin
@@ -7,11 +8,16 @@ logger = logging.getLogger(__name__)
 
 
 def _language_from_region(region: str) -> str:
-    region = (region or "").lower()
-    if region.endswith("-ru") or "-ru" in region:
-        return "ru"
-    if region.endswith("-en") or "-en" in region:
+    tokens = [tok for tok in re.split(r"[-_]", (region or "").strip().lower()) if tok]
+    if tokens:
+        if tokens[0] == "en":
+            return "en"
+        if tokens[0] == "ru":
+            return "ru"
+    if "en" in tokens:
         return "en"
+    if "ru" in tokens:
+        return "ru"
     return "ru"
 
 
@@ -61,7 +67,7 @@ class DDGWebSearchPlugin(Plugin):
 
     async def execute(self, function_name, helper, **kwargs) -> Dict:
         try:
-            query = kwargs.get('query', '').strip()
+            query = (kwargs.get('query') or '').strip()
             if not query:
                 return {"error": self.t("ddg_web_search_empty_query")}
 
@@ -75,7 +81,7 @@ class DDGWebSearchPlugin(Plugin):
 
             results = data.get("data", [])
             if not results:
-                return {"Result": self.t("ddg_web_search_no_results")}
+                return {"result": "No web search results found."}
 
             formatted_results = [
                 {

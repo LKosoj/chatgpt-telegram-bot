@@ -1,42 +1,46 @@
-import asyncio
-from contextlib import contextmanager
-from functools import wraps
-import httpx
-import os
-from typing import Any, Dict, Optional, List
-import numpy as np
-import pandas as pd
-import sys
-import logging
-import signal
-import matplotlib
-import matplotlib.pyplot as plt
 import ast
-import plotly.express as px
-from io import StringIO
-matplotlib.use("Agg")
-import uuid
-import re
-import importlib
-import shutil
+import asyncio
+import base64
+from functools import wraps
+import html
+import json
+import logging
+import os
 from pathlib import Path
+import re
+import shutil
+import signal
+import sys
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
+import uuid
+
+import httpx
+
+from .background import BackgroundTask
 from .plugin import Plugin
 from .. import net_safety
-from ..session_files import resolve_effective_session_id, resolve_session_file_path
 from ..runtime_paths import (
     ensure_runtime_dir,
     runtime_data_dir,
     runtime_output_dir,
     runtime_plots_dir,
 )
-from urllib.parse import urlparse
+from ..session_files import resolve_effective_session_id, resolve_session_file_path
 
-# Настройка логирования
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+logger = logging.getLogger(__name__)
 
+DEFAULT_TIMEOUT_SECONDS = 120
+DEFAULT_MAX_DOWNLOAD_BYTES = 50_000_000
+DEFAULT_SUBPROCESS_OUTPUT_BYTES = 64 * 1024
+DEFAULT_MAX_RESULT_CHARS = 16_000
+DEFAULT_ARTIFACT_TTL_SECONDS = 86400
+DEFAULT_PYTHON_ALIAS_DIR = "/tmp/chatgpt_telegram_bot_codeinterpreter_bin"
+SUBPROCESS_CLEANUP_TIMEOUT_SECONDS = 3.0
+SUPPORTED_DATA_EXTENSIONS = frozenset({".csv", ".xlsx", ".json", ".parquet", ".pkl"})
 
-class TimeoutException(Exception):
-    pass
 
 class SecurityError(Exception):
     """Исключение для потенциально опасного кода"""
@@ -46,22 +50,259 @@ class SecurityError(Exception):
 def _configured_chat_model(openai_helper):
     return (getattr(openai_helper, "config", {}) or {}).get("model")
 
-@contextmanager
-def timeout(seconds: int):
-    """Контекстный менеджер для установки тайм-аута выполнения кода"""
-    def timeout_handler(signum, frame):
-        raise TimeoutException(f"Время выполнения кода истекло! Лимит: {seconds} сек.")
 
-    # Устанавливаем обработчик сигнала
-    original_handler = signal.signal(signal.SIGALRM, timeout_handler)
-    signal.alarm(seconds)
-    
+def _kill_process_group(pid: Optional[int]) -> None:
+    """Убивает всю группу процессов подпроцесса (start_new_session=True)."""
+    if not pid:
+        return
     try:
-        yield
-    finally:
-        # Восстанавливаем исходный обработчик и отключаем таймер
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, original_handler)
+        os.killpg(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+async def _read_bounded(
+    stream: Optional[asyncio.StreamReader],
+    limit: int,
+) -> Tuple[bytes, bool]:
+    """Читает поток до `limit` байт, а остальное сливает без накопления в памяти."""
+    if stream is None:
+        return b"", False
+    chunks: List[bytes] = []
+    collected = 0
+    truncated = False
+    chunk_size = 8192
+    while True:
+        data = await stream.read(chunk_size)
+        if not data:
+            break
+        if collected < limit:
+            remaining = limit - collected
+            if len(data) <= remaining:
+                chunks.append(data)
+                collected += len(data)
+            else:
+                chunks.append(data[:remaining])
+                collected = limit
+                truncated = True
+        else:
+            truncated = True
+    return b"".join(chunks), truncated
+
+
+async def _drain_pipe(
+    stream: Optional[asyncio.StreamReader],
+    timeout: float = SUBPROCESS_CLEANUP_TIMEOUT_SECONDS,
+) -> None:
+    """Сливает остаток pipe после завершения/убийства подпроцесса с ограничением по времени."""
+    if stream is None:
+        return
+
+    async def _consume() -> None:
+        while True:
+            chunk = await stream.read(8192)
+            if not chunk:
+                break
+
+    try:
+        await asyncio.wait_for(_consume(), timeout=timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError, OSError):
+        pass
+
+
+_RUNNER_SCRIPT = r'''
+import importlib.util
+import json
+import logging
+import os
+import sys
+import traceback
+
+
+def _write_manifest(path, payload):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False)
+
+
+def _load_dataframe(pd_mod, data_path):
+    ext = os.path.splitext(data_path)[1].lower()
+    loaders = {
+        ".csv": pd_mod.read_csv,
+        ".xlsx": pd_mod.read_excel,
+        ".json": pd_mod.read_json,
+        ".parquet": pd_mod.read_parquet,
+        ".pkl": pd_mod.read_pickle,
+    }
+    loader = loaders.get(ext)
+    if loader is None:
+        raise ValueError(f"Неподдерживаемый формат файла данных: {ext}")
+    return loader(data_path)
+
+
+def main():
+    config_path = sys.argv[1]
+    with open(config_path, "r", encoding="utf-8") as fh:
+        cfg = json.load(fh)
+
+    code_path = cfg["code_path"]
+    manifest_path = cfg["manifest_path"]
+    plots_dir = cfg["plots_dir"]
+    data_path = cfg.get("data_path")
+    session_id = cfg.get("session_id") or "run"
+
+    os.makedirs(plots_dir, exist_ok=True)
+
+    np = None
+    pd = None
+    matplotlib = None
+    plt = None
+    px = None
+
+    try:
+        import numpy as np  # type: ignore
+    except ImportError:
+        pass
+
+    try:
+        import pandas as pd  # type: ignore
+    except ImportError:
+        pass
+
+    try:
+        import matplotlib  # type: ignore
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt  # type: ignore
+    except ImportError:
+        pass
+
+    try:
+        import plotly.express as px  # type: ignore
+    except ImportError:
+        pass
+
+    exec_globals = {
+        "__name__": "__main__",
+        "__file__": code_path,
+        "logging": logging,
+        "os": os,
+        "sys": sys,
+        "__captured_values__": {},
+    }
+    if np is not None:
+        exec_globals["np"] = np
+    if pd is not None:
+        exec_globals["pd"] = pd
+    if matplotlib is not None:
+        exec_globals["matplotlib"] = matplotlib
+    if plt is not None:
+        exec_globals["plt"] = plt
+    if px is not None:
+        exec_globals["px"] = px
+
+    try:
+        if data_path:
+            exec_globals["data_path"] = data_path
+            if pd is not None:
+                exec_globals["df"] = _load_dataframe(pd, data_path)
+
+        with open(code_path, "r", encoding="utf-8") as fh:
+            code = fh.read()
+
+        compiled = compile(code, "<codeinterpreter>", "exec")
+        exec(compiled, exec_globals, exec_globals)
+    except ModuleNotFoundError as exc:
+        sys.stdout.flush()
+        mod_name = getattr(exc, "name", None) or str(exc)
+        _write_manifest(
+            manifest_path,
+            {
+                "ok": False,
+                "error": (
+                    f"Модуль '{mod_name}' не установлен. "
+                    "Автоматическая установка пакетов отключена."
+                ),
+                "traceback": traceback.format_exc(),
+            },
+        )
+        sys.exit(1)
+    except SystemExit as exc:
+        sys.stdout.flush()
+        exit_code = exc.code if exc.code is not None else 0
+        _write_manifest(
+            manifest_path,
+            {
+                "ok": False,
+                "error": f"Выполняемый код вызвал sys.exit({exit_code})",
+            },
+        )
+        sys.exit(1)
+    except Exception as exc:
+        sys.stdout.flush()
+        _write_manifest(
+            manifest_path,
+            {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {exc}",
+                "traceback": traceback.format_exc(),
+            },
+        )
+        sys.exit(1)
+
+    sys.stdout.flush()
+
+    saved_plots = []
+    if plt is not None:
+        try:
+            for idx, fig_num in enumerate(list(plt.get_fignums()), 1):
+                fig = plt.figure(fig_num)
+                fname = f"auto_fig_{idx}_{session_id}.png"
+                fig.savefig(os.path.join(plots_dir, fname), bbox_inches="tight")
+                saved_plots.append(fname)
+        finally:
+            plt.close("all")
+
+    if importlib.util.find_spec("kaleido") is not None:
+        try:
+            import plotly.graph_objects as go  # type: ignore
+
+            seen_ids = set()
+            plotly_idx = 0
+            for val in exec_globals.values():
+                if isinstance(val, go.Figure) and id(val) not in seen_ids:
+                    seen_ids.add(id(val))
+                    plotly_idx += 1
+                    fname = f"auto_plotly_{plotly_idx}_{session_id}.png"
+                    val.write_image(os.path.join(plots_dir, fname))
+                    saved_plots.append(fname)
+        except Exception:
+            pass
+
+    result_value = None
+    if "result" in exec_globals and exec_globals["result"] is not None:
+        try:
+            result_value = repr(exec_globals["result"])[:4000]
+        except Exception:
+            result_value = None
+
+    _write_manifest(
+        manifest_path,
+        {
+            "ok": True,
+            "plots": saved_plots,
+            "result_value": result_value,
+        },
+    )
+
+
+if __name__ == "__main__":
+    main()
+'''
+
 
 def async_handle_exceptions(func):
     """Асинхронный декоратор для обработки исключений с детальным логированием"""
@@ -70,9 +311,10 @@ def async_handle_exceptions(func):
         try:
             return await func(*args, **kwargs)
         except Exception as e:
-            logging.exception(f"Ошибка в {func.__name__}: {str(e)}")
+            logger.exception("Ошибка в %s: %s", func.__name__, str(e))
             return {'error': str(e)}
     return wrapper
+
 
 def handle_exceptions(func):
     """Декоратор для обработки исключений с детальным логированием"""
@@ -81,33 +323,76 @@ def handle_exceptions(func):
         try:
             return func(*args, **kwargs)
         except Exception as e:
-            logging.exception(f"Ошибка в {func.__name__}: {str(e)}")
+            logger.exception("Ошибка в %s: %s", func.__name__, str(e))
             return None
     return wrapper
 
+
 class CodeInterpreterPlugin(Plugin):
+    returns_untrusted_content = True
+    timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+    max_download_bytes = DEFAULT_MAX_DOWNLOAD_BYTES
+    subprocess_output_bytes = DEFAULT_SUBPROCESS_OUTPUT_BYTES
+    max_result_chars = DEFAULT_MAX_RESULT_CHARS
+    artifact_ttl_seconds = DEFAULT_ARTIFACT_TTL_SECONDS
+    python_alias_dir = DEFAULT_PYTHON_ALIAS_DIR
+
     def __init__(self):
         """
         Инициализация интерпретатора кода
         """
         super().__init__()
-        self.data: Optional[pd.DataFrame] = None
-        self.timeout_seconds = 120
-        self.max_download_bytes = int(os.getenv("CODEINTERPRETER_MAX_DOWNLOAD_BYTES", 50_000_000))
-        self.python_alias_dir = "/tmp/chatgpt_telegram_bot_codeinterpreter_bin"
+        self.data: Any = None
+        self.timeout_seconds = DEFAULT_TIMEOUT_SECONDS
+        self.max_download_bytes = int(
+            os.getenv("CODEINTERPRETER_MAX_DOWNLOAD_BYTES", DEFAULT_MAX_DOWNLOAD_BYTES)
+        )
+        self.subprocess_output_bytes = int(
+            os.getenv("CODEINTERPRETER_SUBPROCESS_OUTPUT_BYTES", DEFAULT_SUBPROCESS_OUTPUT_BYTES)
+        )
+        self.max_result_chars = int(
+            os.getenv("CODEINTERPRETER_MAX_RESULT_CHARS", DEFAULT_MAX_RESULT_CHARS)
+        )
+        self.artifact_ttl_seconds = int(
+            os.getenv("CODEINTERPRETER_ARTIFACT_TTL_SECONDS", DEFAULT_ARTIFACT_TTL_SECONDS)
+        )
+        self.python_alias_dir = DEFAULT_PYTHON_ALIAS_DIR
         self.data_dir = runtime_data_dir()
         self.output_dir = runtime_output_dir()
         self.plots_dir = runtime_plots_dir()
-        self.supported_formats = {
-            '.csv': pd.read_csv,
-            '.xlsx': pd.read_excel,
-            '.json': pd.read_json,
-            '.parquet': pd.read_parquet,
-            '.pkl': pd.read_pickle
-        }
 
     def get_source_name(self) -> str:
         return "Code Interpreter"
+
+    def get_background_tasks(self) -> List[BackgroundTask]:
+        return [
+            BackgroundTask(
+                name="cleanup_artifacts",
+                interval_seconds=3600.0,
+                coroutine_factory=self._cleanup_stale_files,
+            )
+        ]
+
+    async def _cleanup_stale_files(self, application=None) -> int:
+        """Удаляет устаревшие артефакты старше artifact_ttl_seconds."""
+        ttl = getattr(self, "artifact_ttl_seconds", DEFAULT_ARTIFACT_TTL_SECONDS)
+        cutoff = time.time() - ttl
+        removed = 0
+        for directory in (self._data_dir(), self._plots_dir(), self._output_dir()):
+            if not directory.is_dir():
+                continue
+            for entry in directory.iterdir():
+                if not entry.is_file():
+                    continue
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        entry.unlink()
+                        removed += 1
+                except OSError as e:
+                    logger.warning("Не удалось удалить устаревший файл %s: %s", entry, e)
+        if removed:
+            logger.info("Очищено устаревших артефактов CodeInterpreter: %d", removed)
+        return removed
 
     def _data_dir(self) -> Path:
         return ensure_runtime_dir(Path(getattr(self, "data_dir", runtime_data_dir())))
@@ -120,6 +405,18 @@ class CodeInterpreterPlugin(Plugin):
 
     def _interactive_html_path(self, session_id: str) -> Path:
         return self._output_dir() / f"interactive_plots_{session_id}.html"
+
+    def _output_max_tokens(self) -> int:
+        openai_obj = getattr(self, "openai", None)
+        getter = getattr(openai_obj, "get_output_max_tokens", None)
+        if callable(getter):
+            try:
+                value = getter()
+                if isinstance(value, int) and value > 0:
+                    return value
+            except Exception:
+                pass
+        return 4096
 
     def get_spec(self) -> List[Dict]:
         return [{
@@ -150,23 +447,9 @@ class CodeInterpreterPlugin(Plugin):
             }
         }]
 
-    #def get_commands(self) -> List[Dict]:
-    #    return [{
-    #        "command": "code",
-    #        "description": "Выполнить Python код или сгенерировать код по описанию"
-    #    }]
-
     async def execute(self, function_name: str, helper, **kwargs) -> Dict:
         """
         Выполняет функцию плагина
-        
-        Args:
-            function_name (str): Имя функции для выполнения
-            helper: Вспомогательный объект для взаимодействия с ботом
-            **kwargs: Дополнительные аргументы
-
-        Returns:
-            Dict: Результат выполнения в формате, совместимом с системой плагинов
         """
         if function_name == "deep_analysis":
             run_id = str(uuid.uuid4())[:8]
@@ -198,15 +481,20 @@ class CodeInterpreterPlugin(Plugin):
                     return {"error": str(e)}
 
             result = await self.run_code(data_path, code_prompt, run_id)
-            #logging.info(f"🔄 Результат выполнения кода: {result}")
-            
+
             if isinstance(result, str):
-                # Проверяем, есть ли сгенерированный HTML файл
                 html_file = str(self._interactive_html_path(run_id))
+                max_chars = getattr(self, "max_result_chars", DEFAULT_MAX_RESULT_CHARS)
+                truncated_result = result
+                if max_chars and len(result) > max_chars:
+                    truncated_result = (
+                        result[:max_chars]
+                        + "\n... [результат усечён, полный отчёт в HTML-файле]"
+                    )
 
                 if os.path.exists(html_file):
                     return {
-                        "result": result,
+                        "result": truncated_result,
                         "direct_result": {
                             "kind": "file",
                             "format": "path",
@@ -216,7 +504,7 @@ class CodeInterpreterPlugin(Plugin):
                 else:
                     self.advanced_visualization(result, run_id)
                     return {
-                        "result": result,
+                        "result": truncated_result,
                         "direct_result": {
                             "kind": "file",
                             "format": "path",
@@ -240,20 +528,10 @@ class CodeInterpreterPlugin(Plugin):
                 "error": f"Неизвестная функция: {function_name}"
             }
 
-    async def execute_code_task(self, data_path, code_prompt):
-        """Обертка для метода execute для совместимости с плагинами"""
-        return await self.run_code(data_path, code_prompt)
-
     @async_handle_exceptions
     async def generate_code(self, prompt: str, session_id: Optional[str] = None) -> Optional[str]:
         """
         Генерирует Python-код на основе текста.
-        
-        Args:
-            prompt (str): Текстовый запрос для генерации кода
-            session_id (str): Идентификатор сессии
-        Returns:
-            Optional[str]: Сгенерированный код или None в случае ошибки
         """
         enhanced_prompt = f"""
         Создай Python-код для решения следующей задачи. Код должен быть:
@@ -269,7 +547,6 @@ class CodeInterpreterPlugin(Plugin):
         Задача:
         {prompt}
         """
-        #print(f"enhanced_prompt: {enhanced_prompt}")
         try:
             response = await self.openai.chat_completion(
                 model=_configured_chat_model(self.openai),
@@ -278,80 +555,45 @@ class CodeInterpreterPlugin(Plugin):
                     {"role": "user", "content": enhanced_prompt}
                 ],
                 temperature=0.1,
-                max_tokens=self.openai.get_output_max_tokens(),
+                max_tokens=self._output_max_tokens(),
             )
             return response.choices[0].message.content
         except Exception as e:
-            logging.error(f"Ошибка OpenAI API: {e}")
+            logger.error("Ошибка OpenAI API: %s", e)
             return None
-
-    @async_handle_exceptions
-    async def install_package(self, package_name: str) -> bool:
-        """
-        Устанавливает библиотеку, если она не установлена.
-        
-        Args:
-            package_name (str): Имя пакета для установки
-            
-        Returns:
-            bool: True если установка успешна, False в случае ошибки
-        """
-        try:
-            __import__(package_name)
-            return True
-        except ImportError:
-            logging.info(f"Устанавливаем пакет: {package_name}")
-            proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-m", "pip", "install", package_name,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE
-            )
-            await proc.wait()
-            return proc.returncode == 0
-        except Exception as e:
-            logging.error(f"Ошибка при установке пакета {package_name}: {e}")
-            return False
 
     @handle_exceptions
     def analyze_code_syntax(self, code):
         """
         Анализирует синтаксис кода.
-        
-        Args:
-            code: Код для анализа (может быть строкой или другим типом)
-            
-        Returns:
-            bool: True если синтаксис верный, False в противном случае
         """
         try:
-            # Ensure code is a string
             if not isinstance(code, str):
                 if code is None:
-                    logging.error("Получен пустой код (None)")
+                    logger.error("Получен пустой код (None)")
                     return {"error": self.t("codeinterpreter_empty_code_none")}
                 code = str(code)
-            
-            # Remove any leading/trailing whitespace
+
             code = code.strip()
-            
+
             if not code:
-                logging.error("Получен пустой код")
+                logger.error("Получен пустой код")
                 return {"error": self.t("codeinterpreter_empty_code")}
-                
+
             ast.parse(code)
             return {"status": True}
-            
+
         except SyntaxError as e:
-            logging.error(f"Синтаксическая ошибка: {e}")
+            logger.error("Синтаксическая ошибка: %s", e)
             return {"error": self.t("codeinterpreter_syntax_error", error=str(e))}
         except ValueError as e:
-            logging.error(f"Ошибка значения при анализе кода: {e}")
+            logger.error("Ошибка значения при анализе кода: %s", e)
             return {"error": self.t("codeinterpreter_value_error", error=str(e))}
         except TypeError as e:
-            logging.error(f"Ошибка типа при анализе кода: {e}")
+            logger.error("Ошибка типа при анализе кода: %s", e)
             return {"error": self.t("codeinterpreter_type_error", error=str(e))}
         except Exception as e:
-            logging.error(f"Неожиданная ошибка при анализе кода: {e}")
+            logger.error("Неожиданная ошибка при анализе кода: %s", e)
             return {"error": self.t("codeinterpreter_unexpected_error", error=str(e))}
 
     def _looks_like_python_code(self, text: str) -> bool:
@@ -375,14 +617,28 @@ class CodeInterpreterPlugin(Plugin):
         return isinstance(analyze_result, dict) and analyze_result.get("status") is True
 
     def _ensure_python_alias_dir(self) -> str:
-        os.makedirs(self.python_alias_dir, exist_ok=True)
-        alias_path = os.path.join(self.python_alias_dir, "python")
+        alias_dir = getattr(self, "python_alias_dir", DEFAULT_PYTHON_ALIAS_DIR)
+        os.makedirs(alias_dir, exist_ok=True)
+        alias_path = os.path.join(alias_dir, "python")
         if os.path.lexists(alias_path):
             if not os.path.islink(alias_path) or os.readlink(alias_path) != sys.executable:
                 os.remove(alias_path)
         if not os.path.exists(alias_path):
             os.symlink(sys.executable, alias_path)
-        return self.python_alias_dir
+        return alias_dir
+
+    def _build_subprocess_env(self, run_dir: Path) -> Dict[str, str]:
+        """Строит изолированное окружение подпроцесса строго по allow-list."""
+        tmp_dir = run_dir / "tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        python_alias_dir = self._ensure_python_alias_dir()
+        return {
+            "PATH": f"{python_alias_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
+            "HOME": str(run_dir),
+            "TMPDIR": str(tmp_dir),
+            "MPLBACKEND": "Agg",
+            "PYTHONUNBUFFERED": "1",
+        }
 
     @async_handle_exceptions
     async def debug_code(self, code, error_message, add_prompt, session_id):
@@ -396,175 +652,241 @@ class CodeInterpreterPlugin(Plugin):
                     "`\\g<1>`, `\\g<2>` или lambda replacement: "
                     "`re.sub(pattern, lambda m: ..., text)`. Не используй формы вроде `\\g<<1>`."
                 )
-            fixed_code = await self.generate_code(f"Исправь в коде ошибки, в ответе должен быть только код на python, даже без ``` и ничего лишнего! Это важно!:\nОшибка: {error_message}{regex_hint}\nКод: {code}\n", session_id)
+            fixed_code = await self.generate_code(
+                f"Исправь в коде ошибки, в ответе должен быть только код на python, даже без ``` и ничего лишнего! Это важно!:\n"
+                f"Ошибка: {error_message}{regex_hint}\nКод: {code}\n",
+                session_id,
+            )
             return fixed_code
         except Exception as e:
-            logging.error(f"Ошибка при отладке: {e}")
+            logger.error("Ошибка при отладке: %s", e)
             return None
 
     @async_handle_exceptions
-    async def _execute_code(self, code: str) -> Optional[Dict[str, Any]]:
+    async def _execute_code(
+        self,
+        code: str,
+        *,
+        data_path: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
         """
-        Выполняет код с установленным тайм-аутом.
-        
-        Args:
-            code (str): Код для выполнения
-            
-        Returns:
-            Optional[Dict[str, Any]]: Локальные переменные после выполнения или None в случае ошибки
+        Выполняет код в изолированном подпроцессе с таймаутом и ограничением вывода.
         """
         if not code:
-            logging.error("Передан пустой код")
+            logger.error("Передан пустой код")
             return None
 
-        output_buffer = StringIO()
-        original_stdout = sys.stdout
-        original_path = os.environ.get("PATH", "")
-        sys.stdout = output_buffer
+        if "rm -r" in code or "os.system" in code:
+            raise SecurityError("Обнаружен потенциально опасный код")
+
+        timeout_seconds = getattr(self, "timeout_seconds", DEFAULT_TIMEOUT_SECONDS)
+        output_limit = getattr(
+            self, "subprocess_output_bytes", DEFAULT_SUBPROCESS_OUTPUT_BYTES
+        )
+
+        tmp_dir_obj = tempfile.TemporaryDirectory(prefix="ci_run_")
+        proc = None
+        stdout_task: Optional[asyncio.Task] = None
+        stderr_task: Optional[asyncio.Task] = None
         try:
-            with timeout(self.timeout_seconds):
-                python_alias_dir = self._ensure_python_alias_dir()
-                os.environ["PATH"] = python_alias_dir + os.pathsep + original_path
-                
-                exec_globals = {
-                    "__name__": "__main__",
-                    "plt": plt,
-                    "np": np, 
-                    "pd": pd,
-                    "px": px,
-                    "matplotlib": matplotlib,
-                    "logging": logging,
-                    "os": os,
-                    "sys": sys,
-                    "__captured_values__": {}
-                }
-                exec_locals = {}
-                                
-                if "rm -r" in code or "os.system" in code:
-                    raise SecurityError("Обнаружен потенциально опасный код")
-                    
-                #logging.info(f"{code}")
-                exec(code, exec_globals, exec_globals)
-                # Восстанавливаем stdout и получаем перехваченный вывод
-                sys.stdout = original_stdout
-                captured_output = output_buffer.getvalue().strip()
-                
-                # Добавляем перехваченный вывод в результат
-                exec_globals['__captured_print__'] = captured_output
-                return exec_globals
-        except TimeoutException as e:
-            logging.error(str(e))
-            return {'error': str(e), 'output': 'Превышен лимит времени выполнения'}
-        except ModuleNotFoundError as e:
-            missing_package = str(e).split("'")[1]
-            logging.info(f"Устанавливаем отсутствующую библиотеку: {missing_package}")
-            if await self.install_package(missing_package):
-                return await self._execute_code(code)
-        except SystemExit as e:
-            exit_code = e.code if e.code is not None else 0
-            logging.error("Выполняемый код вызвал sys.exit(%s)", exit_code)
-            return {
-                'error': f'Выполняемый код вызвал sys.exit({exit_code})',
-                'output': output_buffer.getvalue().strip(),
+            run_dir = Path(tmp_dir_obj.name)
+            run_plots_dir = run_dir / "plots"
+            run_plots_dir.mkdir(parents=True, exist_ok=True)
+
+            code_path = run_dir / "user_code.py"
+            runner_path = run_dir / "_runner.py"
+            config_path = run_dir / "config.json"
+            manifest_path = run_dir / "manifest.json"
+
+            code_path.write_text(code, encoding="utf-8")
+            runner_path.write_text(_RUNNER_SCRIPT, encoding="utf-8")
+            config_payload = {
+                "code_path": str(code_path),
+                "manifest_path": str(manifest_path),
+                "plots_dir": str(run_plots_dir),
+                "data_path": data_path,
+                "session_id": session_id or "run",
             }
-        except Exception as e:
-            logging.exception(f"Неожиданная ошибка при выполнении кода: {e}")
-            return {'error': str(e), 'output': f'Неожиданная ошибка: {str(e)}'}
+            config_path.write_text(
+                json.dumps(config_payload, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            clean_env = self._build_subprocess_env(run_dir)
+
+            proc = await asyncio.create_subprocess_exec(
+                sys.executable,
+                "-I",
+                "-u",
+                str(runner_path),
+                str(config_path),
+                cwd=str(run_dir),
+                env=clean_env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                start_new_session=True,
+            )
+
+            stdout_task = asyncio.create_task(_read_bounded(proc.stdout, output_limit))
+            stderr_task = asyncio.create_task(_read_bounded(proc.stderr, output_limit))
+            timed_out = False
+
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=timeout_seconds)
+            except asyncio.TimeoutError:
+                timed_out = True
+                _kill_process_group(proc.pid)
+                try:
+                    await asyncio.wait_for(
+                        proc.wait(), timeout=SUBPROCESS_CLEANUP_TIMEOUT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    pass
+
+            async def _collect_stream(
+                task: asyncio.Task,
+                stream: Optional[asyncio.StreamReader],
+            ) -> Tuple[bytes, bool]:
+                try:
+                    return await asyncio.wait_for(
+                        task, timeout=SUBPROCESS_CLEANUP_TIMEOUT_SECONDS
+                    )
+                except asyncio.TimeoutError:
+                    _kill_process_group(proc.pid)
+                    task.cancel()
+                    try:
+                        await task
+                    except (asyncio.CancelledError, Exception):
+                        pass
+                    await _drain_pipe(stream, timeout=SUBPROCESS_CLEANUP_TIMEOUT_SECONDS)
+                    return b"", True
+
+            stdout_bytes, stdout_truncated = await _collect_stream(
+                stdout_task, proc.stdout
+            )
+            stderr_bytes, stderr_truncated = await _collect_stream(
+                stderr_task, proc.stderr
+            )
+
+            stdout_text = stdout_bytes.decode("utf-8", errors="replace").strip()
+            if stdout_truncated:
+                stdout_text = (
+                    f"{stdout_text}\n...[вывод усечён]"
+                    if stdout_text
+                    else "...[вывод усечён]"
+                )
+            stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
+            if stderr_truncated:
+                stderr_text = (
+                    f"{stderr_text}\n...[вывод усечён]"
+                    if stderr_text
+                    else "...[вывод усечён]"
+                )
+
+            if timed_out:
+                err_msg = f"Время выполнения кода истекло! Лимит: {timeout_seconds} сек."
+                logger.error(err_msg)
+                return {
+                    "ok": False,
+                    "returncode": proc.returncode,
+                    "error": err_msg,
+                    "output": "Превышен лимит времени выполнения",
+                    "__captured_print__": stdout_text,
+                    "stderr": stderr_text,
+                }
+
+            manifest: Dict[str, Any] = {}
+            if manifest_path.is_file():
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                except Exception as e:
+                    logger.warning("Не удалось прочитать manifest.json: %s", e)
+
+            moved_plots: List[str] = []
+            if run_plots_dir.is_dir():
+                target_plots_dir = self._plots_dir()
+                for entry in sorted(run_plots_dir.iterdir()):
+                    if entry.is_file() and entry.suffix.lower() == ".png":
+                        dest = target_plots_dir / entry.name
+                        shutil.move(str(entry), str(dest))
+                        moved_plots.append(str(dest))
+
+            if proc.returncode == 0 and manifest.get("ok") is True:
+                result_dict: Dict[str, Any] = {
+                    "ok": True,
+                    "returncode": 0,
+                    "__captured_print__": stdout_text,
+                    "stderr": stderr_text,
+                    "plots": moved_plots,
+                }
+                if manifest.get("result_value") is not None:
+                    result_dict["result_value"] = manifest["result_value"]
+                return result_dict
+
+            err_msg = (
+                manifest.get("error")
+                or stderr_text
+                or f"Подпроцесс завершился с кодом {proc.returncode}"
+            )
+            return {
+                "ok": False,
+                "returncode": proc.returncode,
+                "error": err_msg,
+                "output": stdout_text or err_msg,
+                "__captured_print__": stdout_text,
+                "stderr": stderr_text,
+            }
+        except asyncio.CancelledError:
+            if proc is not None and proc.returncode is None:
+                _kill_process_group(proc.pid)
+            for task in (stdout_task, stderr_task):
+                if task is not None and not task.done():
+                    task.cancel()
+            raise
         finally:
-            # Восстанавливаем stdout и получаем перехваченный вывод
-            sys.stdout = original_stdout
-            os.environ["PATH"] = original_path
-            captured_output = output_buffer.getvalue().strip()
-            
-            # Добавляем перехваченный вывод в результат
-            exec_locals['__captured_print__'] = captured_output
+            tmp_dir_obj.cleanup()
 
-        return exec_locals
-
-    async def preinstall_required_packages(self, code: str):
-        required = re.findall(r'^\s*import (\w+)|^\s*from (\w+)', code, re.M)
-        packages = {pkg for pair in required for pkg in pair if pkg}
-        
-        for pkg in packages:
-            if not self.package_installed(pkg):
-                await self.install_package(pkg)
-
-    def package_installed(self, name: str):
-        return importlib.util.find_spec(name) is not None
-        
     @async_handle_exceptions
-    async def execute_code(self, code):
-        """Выполняет код, проверяет, были ли созданы графики, и сохраняет их."""
-        
+    async def execute_code(
+        self,
+        code,
+        *,
+        data_path: Optional[str] = None,
+        session_id: Optional[str] = None,
+    ):
+        """Выполняет код в изолированном подпроцессе."""
         code = self.extract_code_from_response(code)
-        await self.preinstall_required_packages(code)
         analyze_result = self.analyze_code_syntax(code)
         if isinstance(analyze_result, dict) and analyze_result.get('status') is True:
-            # Очищаем текущие графики
-            plt.close("all")
-            
-            result = await self._execute_code(code)
+            result = await self._execute_code(
+                code, data_path=data_path, session_id=session_id
+            )
             if result is not None:
                 return result
             else:
                 return {'error': 'Неизвестная ошибка'}
         else:
             return analyze_result
-    
-    @handle_exceptions
-    def load_data(self, file_path):
-        """Загружает данные из файла (поддержка CSV, Excel и JSON)."""
-        try:
-            if file_path.endswith(".csv"):
-                self.data = pd.read_csv(file_path)
-            elif file_path.endswith(".xlsx"):
-                self.data = pd.read_excel(file_path)
-            elif file_path.endswith(".json"):
-                self.data = pd.read_json(file_path)
-            else:
-                logging.error("Неподдерживаемый формат файла.")
-                return None
-            logging.info("Данные успешно загружены.")
-            return self.data
-        except Exception as e:
-            logging.error(f"Ошибка загрузки данных: {e}")
-            return None
-
-    @handle_exceptions
-    def validate_data(self):
-        """Проверяет корректность загруженных данных."""
-        if self.data is None:
-            logging.error("Данные не загружены.")
-            return False
-        if self.data.isnull().sum().sum() > 0:
-            logging.warning("В данных обнаружены пропущенные значения.")
-        logging.info("Данные проверены.")
-        return True
 
     @handle_exceptions
     def advanced_visualization(self, result, session_id):
         """
         Создаёт HTML страницу из сохраненных графиков.
-        
-        Args:
-            output_path (str): Путь для сохранения HTML файла с графиками
         """
         output_path = self._interactive_html_path(session_id)
         try:
-            # Проверяем наличие директории с графиками
             plots_dir = self._plots_dir()
 
             plot_files = []
-            # Получаем список всех PNG файлов
             if not os.path.exists(plots_dir):
-                logging.error("Директория с графиками не найдена")
+                logger.error("Директория с графиками не найдена")
             else:
                 plot_files = [f for f in os.listdir(plots_dir) if f'_{session_id}' in f]
-            
-            if not plot_files:
-                logging.error("Графики не найдены")
 
-            # Создаем HTML страницу
+            if not plot_files:
+                logger.info("Графики для сессии %s не найдены", session_id)
+
             html_content = [
                 '<!DOCTYPE html>',
                 '<html>',
@@ -642,15 +964,12 @@ class CodeInterpreterPlugin(Plugin):
                 '<body>'
             ]
 
-            # Добавляем каждый график в HTML
             for i, plot_file in enumerate(sorted(plot_files), 1):
                 plot_path = os.path.join(plots_dir, plot_file)
-                
-                # Конвертируем изображение в base64
+
                 with open(plot_path, 'rb') as img_file:
-                    import base64
                     img_data = base64.b64encode(img_file.read()).decode('utf-8')
-                
+
                 html_content.extend([
                     '    <div class="plot-container">',
                     f'        <h2>График {i}</h2>',
@@ -658,8 +977,7 @@ class CodeInterpreterPlugin(Plugin):
                     '    </div>'
                 ])
 
-            result_str = result
-            #print(f"result_str: {result_str}")
+            result_str = html.escape(str(result))
             html_content.extend([
                 '    <div class="result-container">',
                 '        <h2>Результаты выполнения кода</h2>',
@@ -669,29 +987,30 @@ class CodeInterpreterPlugin(Plugin):
 
             html_content.append('</body></html>')
 
-            # Сохраняем HTML файл
             with open(output_path, 'w', encoding='utf-8') as f:
                 f.write('\n'.join(html_content))
 
-            logging.info(f"HTML страница с графиками сохранена в {output_path}")
-            
+            logger.info("HTML страница с графиками сохранена в %s", output_path)
+
         except Exception as e:
-            logging.error(f"Ошибка при создании HTML страницы: {e}")
+            logger.error("Ошибка при создании HTML страницы: %s", e)
 
     def generate_report(self, code, explanation, results, output_path="report.txt"):
         """Создаёт текстовый отчёт с кодом, объяснением и результатами."""
         try:
-            result_str = "=== Сгенерированный код ===\n" + code + "\n\n" + "=== Объяснение ===\n" + str(explanation) + "\n\n"
-            # Добавляем перехваченный вывод print
+            result_str = (
+                "=== Сгенерированный код ===\n"
+                + code
+                + "\n\n"
+                + "=== Объяснение ===\n"
+                + str(explanation)
+                + "\n\n"
+            )
             if '__captured_print__' in results:
                 result_str += "\n=== Вывод print ===\n" + results['__captured_print__']
-
-            #with open(output_path, "w", encoding='utf-8') as f:
-            #    f.write(result_str)
-            #logging.info(f"Отчёт сохранён в {output_path}")
             return result_str
         except Exception as e:
-            logging.error(f"Ошибка при создании отчёта: {e}")
+            logger.error("Ошибка при создании отчёта: %s", e)
             return None
 
     async def explain_code(self, code):
@@ -700,37 +1019,32 @@ class CodeInterpreterPlugin(Plugin):
             response = await self.openai.chat_completion(
                 model=_configured_chat_model(self.openai),
                 messages=[{"role": "user", "content": f"Объясни, что делает этот код:\n{code}"}],
-                max_tokens=55000,
+                max_tokens=self._output_max_tokens(),
             )
             explanation_text = response.choices[0].message.content
-            logging.info("Объяснение сгенерировано.")
+            logger.info("Объяснение сгенерировано.")
             return explanation_text
         except Exception as e:
-            logging.error(f"Ошибка при генерации объяснения: {e}")
+            logger.error("Ошибка при генерации объяснения: %s", e)
             return None
 
-    # Проверяем, является ли результат словарем с ошибкой
-    def is_error_result(self, result):
-        # Проверяем, является ли результат словарем
+    def is_error_result(self, result) -> bool:
+        """Проверяет, является ли результат словарем с ошибкой по структурированным полям."""
         if not isinstance(result, dict):
             return False
-        
-        # Проверяем наличие ключей, указывающих на ошибку
-        error_indicators = [
-            'error' in result,
-            'output' in result and 'error' in str(result['output']).lower(),
-            '__captured_print__' in result and 'error' in str(result['__captured_print__']).lower(),
-            '__captured_print__' in result and 'ошибка' in str(result['__captured_print__']).lower(),
-            '__captured_print__' in result and 'name is not defined' in str(result['__captured_print__']).lower(),
-        ]
-        
-        return any(error_indicators)
+        if result.get("ok") is False:
+            return True
+        if result.get("returncode") not in (None, 0):
+            return True
+        if result.get("error"):
+            return True
+        return False
 
     def extract_code_from_response(self, text: str):
         pattern = r"```(?:python)?(.*?)```"
         matches = re.findall(pattern, text, re.DOTALL)
         return matches[0].strip() if matches else text
-    
+
     def clean_data(self, session_id):
         """Удаляет файлы с суффиксом _{session_id} в runtime data/plots каталогах."""
         for directory in (self._data_dir(), self._plots_dir()):
@@ -741,138 +1055,141 @@ class CodeInterpreterPlugin(Plugin):
                     os.remove(os.path.join(directory, file))
 
     async def run_code(self, data_path, code_prompt, session_id, attempts=3):
-        """Основной метод для загрузки данных, выполнения и анализа кода."""
+        """Основной метод для подготовки данных, выполнения и анализа кода."""
         add_prompt = ""
-        if data_path:
-            # Если это url, то скачиваем файл
-            if data_path.startswith('http'):
-                data_path = await self.download_file(data_path)
-            # Получаем расширение файла
-            file_name, file_ext = os.path.splitext(data_path)
-            
-            # Создаем новое имя файла с session_id
-            new_data_path = f"{file_name}_{session_id}{file_ext}"
-            
-            # Копируем файл с новым именем
-            data_dir = self._data_dir()
-            new_data_path = str(data_dir / os.path.basename(new_data_path))
-            shutil.copy2(data_path, new_data_path)
-            data_path = new_data_path
-            
-            self.load_data(data_path)
-            if not self.validate_data():
-                return None
-            add_prompt = f"\nДанные для анализа находятся в файле {data_path}"
-
-        if not code_prompt:
-            logging.error("Не задан код для выполнения")
-            return None
-
         try:
+            if data_path:
+                if data_path.startswith('http'):
+                    downloaded_path = await self.download_file(data_path, session_id=session_id)
+                    if downloaded_path is None:
+                        return {"error": f"Не удалось скачать файл по URL: {data_path}"}
+                    data_path = downloaded_path
+                else:
+                    if not os.path.isfile(data_path):
+                        return {"error": f"Файл данных не найден: {data_path}"}
+                    file_name, file_ext = os.path.splitext(data_path)
+                    new_data_path = f"{file_name}_{session_id}{file_ext}"
+                    data_dir = self._data_dir()
+                    new_data_path = str(data_dir / os.path.basename(new_data_path))
+                    shutil.copy2(data_path, new_data_path)
+                    data_path = new_data_path
+
+                ext = os.path.splitext(data_path)[1].lower()
+                if ext not in SUPPORTED_DATA_EXTENSIONS:
+                    logger.error("Неподдерживаемый формат файла: %s", ext)
+                    return {"error": f"Неподдерживаемый формат файла данных: {ext}"}
+
+                add_prompt = f"\nДанные для анализа находятся в файле {data_path}"
+
+            if not code_prompt:
+                logger.error("Не задан код для выполнения")
+                return None
+
             direct_code = self._looks_like_python_code(code_prompt)
             if direct_code:
                 generated_code = self.extract_code_from_response(code_prompt)
             else:
-                # Генерируем код
                 generated_code = await self.generate_code(code_prompt + add_prompt, session_id)
                 if not generated_code:
-                    logging.error("Ошибка генерации кода")
+                    logger.error("Ошибка генерации кода")
                     return None
-        
+
             for attempt in range(attempts):
+                result = await self.execute_code(
+                    generated_code,
+                    data_path=data_path,
+                    session_id=session_id,
+                )
 
-                # Выполняем код
-                result = await self.execute_code(generated_code)
+                if result is not None and not self.is_error_result(result):
+                    logger.info("Код успешно выполнен.")
 
-                # Проверяем, не является ли результат словарем с ошибкой
-                if result is not None and (direct_code or not self.is_error_result(result)):
-                    # Код выполнен успешно
-                    logging.info("Код успешно выполнен.")
-                    
                     if direct_code:
                         explanation = "Код был передан явно и выполнен без автогенерации."
                     else:
                         explanation = await self.explain_code(generated_code)
-                    
+
                     report = self.generate_report(generated_code, explanation, result)
                     self.advanced_visualization(report, session_id)
                     self.clean_data(session_id)
                     return report
 
-                # Если обнаружена ошибка
                 if self.is_error_result(result):
-                    
-                    # Извлекаем сообщение об ошибке
-                    if '__captured_print__' in result:
-                        error_message = result['__captured_print__']
-                    elif 'error' in result:
-                        error_message = result['error']
-                    else:
-                        error_message = "Неизвестная ошибка"
+                    error_message = (
+                        result.get("error")
+                        or result.get("output")
+                        or result.get("__captured_print__")
+                        or "Неизвестная ошибка"
+                    )
+
+                    if direct_code:
+                        self.clean_data(session_id)
+                        return {"error": str(error_message)}
 
                     if attempt == attempts - 1:
-                        #logging.warning(f"Попытка {attempt + 1}: Обнаружена ошибка выполнения кода {error_message}. Итоговый код:\n {generated_code}")
-                        logging.error("Все попытки выполнения кода завершились неудачей.")
+                        logger.error("Все попытки выполнения кода завершились неудачей.")
                         self.clean_data(session_id)
                         return f"Обнаружена ошибка выполнения кода {error_message}. Итоговый код:\n {generated_code}"
 
-                    logging.warning(f"Попытка {attempt + 1}: Обнаружена ошибка выполнения кода {error_message}. Пытаемся отладить.")
-                    generated_code = await self.debug_code(generated_code, error_message, add_prompt, session_id)
-                    
+                    logger.warning(
+                        "Попытка %d: Обнаружена ошибка выполнения кода %s. Пытаемся отладить.",
+                        attempt + 1,
+                        error_message,
+                    )
+                    generated_code = await self.debug_code(
+                        generated_code, error_message, add_prompt, session_id
+                    )
+
                     if not generated_code:
-                        logging.error("Не удалось отладить код.")
+                        logger.error("Не удалось отладить код.")
                         return None
                 else:
-                    logging.error(f"Неожиданный результат выполнения кода: {result}")
+                    logger.error("Неожиданный результат выполнения кода: %s", result)
                     return None
         except Exception as e:
-            logging.error(f"Неожиданная ошибка при выполнении кода: {e}")
+            logger.error("Неожиданная ошибка при выполнении кода: %s", e)
             return None
         finally:
             self.clean_data(session_id)
 
-    async def download_file(self, url: str) -> Optional[str]:
+    async def download_file(
+        self, url: str, session_id: Optional[str] = None
+    ) -> Optional[str]:
         """
         Асинхронно скачивает файл по URL и сохраняет его локально.
-        
-        Args:
-            url (str): URL файла для скачивания
-            
-        Returns:
-            Optional[str]: Путь к сохраненному файлу или None в случае ошибки
+        При переданном session_id сразу добавляет суффикс _{session_id}.
         """
         try:
-            # Создаем директорию для временных файлов, если её нет
             data_dir = self._data_dir()
-            
-            # Получаем имя файла из URL
+
             parsed_url = urlparse(url)
             filename = os.path.basename(parsed_url.path)
-            
+
             if not filename:
-                # Если имя файла не удалось получить из URL, генерируем случайное
                 extension = '.tmp'
                 if '.' in url:
                     extension = '.' + url.split('.')[-1]
                 filename = f"downloaded_{str(uuid.uuid4())[:8]}{extension}"
-            
-            # Полный путь для сохранения файла
-            save_path = str(data_dir / filename)
-            
-            # Асинхронно скачиваем файл
-            response = await net_safety.safe_get(url, max_bytes=self.max_download_bytes, timeout=30.0)
-            response.raise_for_status()  # Проверяем статус ответа
 
-            # Сохраняем файл
+            if session_id:
+                stem, ext = os.path.splitext(filename)
+                filename = f"{stem}_{session_id}{ext}"
+
+            save_path = str(data_dir / filename)
+
+            max_bytes = getattr(self, "max_download_bytes", DEFAULT_MAX_DOWNLOAD_BYTES)
+            response = await net_safety.safe_get(url, max_bytes=max_bytes, timeout=30.0)
+            response.raise_for_status()
+
             with open(save_path, 'wb') as f:
                 f.write(response.content)
 
-            logging.info(f"Файл успешно скачан и сохранен: {save_path}")
+            logger.info("Файл успешно скачан и сохранен: %s", save_path)
             return save_path
 
         except (httpx.HTTPError, net_safety.SafeHTTPStatusError) as e:
-            logging.error(f"Ошибка HTTP при скачивании файла: {e}")
+            logger.error("Ошибка HTTP при скачивании файла: %s", e)
             return None
         except Exception as e:
-            logging.error(f"Неожиданная ошибка при скачивании файла: {e}")
+            logger.error("Неожиданная ошибка при скачивании файла: %s", e)
             return None

@@ -292,3 +292,41 @@ async def test_legacy_schema_migration_is_idempotent_and_preserves_reminders(plu
     await restarted.check_reminders(helper)
     assert await rows(plugin) == []
     helper.send_message.assert_awaited_once()
+
+
+async def test_repeating_reminder_reschedules_after_max_send_attempts(plugin, clock):
+    await create(plugin, clock, repeat_frequency="daily", repeat_count=3)
+    error_bot = SimpleNamespace(send_message=AsyncMock(side_effect=RuntimeError("network down")))
+
+    for _ in range(RemindersPlugin._MAX_SEND_ATTEMPTS):
+        await plugin.check_reminders(error_bot)
+
+    row, = await rows(plugin)
+    assert row["status"] == "pending"
+    assert row["send_attempts"] == 0
+    assert row["locked_at"] is None
+    assert row["locked_by"] is None
+    assert row["time"] == "2030-02-01T10:00:00"
+    assert row["repeat_remaining"] == 2
+
+    # When repeat_remaining reaches 1 and fails _MAX_SEND_ATTEMPTS times, reminder is deleted
+    await plugin.db_handle.execute("UPDATE reminders SET repeat_remaining = 1 WHERE id = ?", (row["id"],))
+    clock.now = datetime(2030, 2, 1, 10, 1)
+    for _ in range(RemindersPlugin._MAX_SEND_ATTEMPTS):
+        await plugin.check_reminders(error_bot)
+    assert await rows(plugin) == []
+
+
+async def test_monthly_next_repeat_time_handles_none_repeat_day(plugin, clock):
+    clock.now = datetime(2030, 1, 15, 10, 1)
+    reminder = {
+        "time": "2030-01-15T10:00:00",
+        "fire_at_utc": None,
+        "repeat_frequency": "monthly",
+        "repeat_day": None,
+        "repeat_remaining": None,
+        "repeat_until": None,
+    }
+    next_time = plugin._next_repeat_time(reminder)
+    assert next_time == datetime(2030, 2, 15, 10, 0)
+

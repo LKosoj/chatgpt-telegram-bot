@@ -33,7 +33,6 @@ CORE_FILES = (
     REPO_ROOT / "bot" / "skill_script_routing.py",
 )
 PLUGIN_IDS = (
-    "conversation_analytics",
     "reminders",
     "hindsight_memory",
     "agent_tools",

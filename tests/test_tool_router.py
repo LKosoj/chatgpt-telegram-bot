@@ -57,7 +57,7 @@ async def test_gateway_client_decisions_posts_expected_payload():
 @pytest.mark.asyncio
 async def test_route_turn_tools_skips_when_narrow_mode_or_disabled():
     gateway = SimpleNamespace(base_url="https://gateway.example/v1", decisions=AsyncMock())
-    narrow = ["ddg_web_search", "website_content", "prompt_perfect"]
+    narrow = ["ddg_web_search", "website_content", "text_document_qa"]
 
     res_narrow = await route_turn_tools(
         gateway_client=gateway,

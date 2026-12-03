@@ -1,6 +1,9 @@
+import logging
 from typing import Dict, List
 
 from .plugin import Plugin
+
+logger = logging.getLogger(__name__)
 
 
 class WebsiteContentPlugin(Plugin):
@@ -31,9 +34,9 @@ class WebsiteContentPlugin(Plugin):
 
     async def execute(self, function_name, helper, **kwargs) -> Dict:
         try:
-            url = kwargs.get('url')
+            url = (kwargs.get('url') or '').strip()
             if not url:
-                return {'result': 'URL not provided'}
+                return {'error': 'URL not provided'}
 
             data = await helper.gateway_client.web_read(url)
             return {
@@ -41,4 +44,5 @@ class WebsiteContentPlugin(Plugin):
                 'summary': data.get('content', ''),
             }
         except Exception as e:
+            logger.exception("Failed to read website content")
             return {'error': 'An unexpected error occurred: ' + str(e)}

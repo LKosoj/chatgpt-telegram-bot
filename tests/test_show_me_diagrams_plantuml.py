@@ -1,10 +1,6 @@
-"""Tests for ShowMeDiagramsPlugin._generate_plantuml's timeout/to_thread fix (T07).
+"""Tests for ShowMeDiagramsPlugin._generate_plantuml's timeout/to_thread/sandbox fixes."""
 
-``subprocess.run`` (launching ``java -jar plantuml.jar``) had no ``timeout`` and
-was called directly inside ``async def _generate_plantuml``, blocking the event
-loop on every diagram type.
-"""
-
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -29,14 +25,14 @@ def _reset_to_thread_calls():
 
 
 @pytest.mark.asyncio
-async def test_generate_plantuml_passes_timeout_and_uses_to_thread(monkeypatch):
+async def test_generate_plantuml_passes_timeout_sandbox_and_uses_to_thread(monkeypatch):
     calls = []
 
     def fake_run(args, **kwargs):
         calls.append({"args": args, "kwargs": kwargs})
         # The real subprocess call writes the PNG next to the .puml file;
         # the code checks os.path.exists(output_file) afterwards.
-        puml_file = args[4]
+        puml_file = next(a for a in args if str(a).endswith(".puml"))
         png_path = puml_file.rsplit('.', 1)[0] + '.png'
         with open(png_path, 'wb') as f:
             f.write(b"fake-png")
@@ -47,11 +43,18 @@ async def test_generate_plantuml_passes_timeout_and_uses_to_thread(monkeypatch):
 
     plugin = ShowMeDiagramsPlugin()
     puml_content, output_file = await plugin._generate_plantuml(
-        "@startuml\n@enduml", helper=None, user_id=1
+        "```plantuml\n@startuml\n@enduml\n```", helper=None, user_id=1
     )
 
-    assert puml_content == "@startuml\n@enduml"
-    assert output_file.endswith(".png")
-    assert len(calls) == 1
-    assert calls[0]["kwargs"]["timeout"] == 60
-    assert len(to_thread_calls) == 1
+    try:
+        assert puml_content == "@startuml\n@enduml"
+        assert output_file.endswith(".png")
+        assert len(calls) == 1
+        cmd = calls[0]["args"]
+        assert "-DPLANTUML_SECURITY_PROFILE=SANDBOX" in cmd
+        assert cmd.index("-DPLANTUML_SECURITY_PROFILE=SANDBOX") < cmd.index("-jar")
+        assert calls[0]["kwargs"]["timeout"] == 60
+        assert len(to_thread_calls) == 1
+    finally:
+        if os.path.exists(output_file):
+            os.remove(output_file)

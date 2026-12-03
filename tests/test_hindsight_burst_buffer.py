@@ -174,24 +174,24 @@ async def test_close_async_drains_all_keys():
     plugin.client.close.assert_awaited_once()
 
 
-# --- on_session_before_delete drains that user's buffers --------------------
+# --- on_session_before_delete discards live buffer without duplicate burst ---
 
 @pytest.mark.asyncio
-async def test_on_session_before_delete_drains_user_buffers():
+async def test_on_session_before_delete_discards_live_buffer_without_duplicate_burst():
     plugin = _make_plugin(hindsight_burst_max_turns=100)
     await _full_turn(plugin, user_id=42, chat_id=7)
 
     payload = SessionBeforeDeletePayload(
         user_id=42, session_id="s-1",
         messages=({"role": "user", "content": "remember"},),
+        chat_id=7,
     )
     await plugin.on_session_before_delete(payload)
 
     assert (42, 7, False) not in plugin._turn_buffers
-    # One call to enqueue the session-close job, one to enqueue the burst flush.
-    assert plugin._db_run_sync.await_count == 2
-    kinds = [c.kwargs.get("kind") for c in plugin._db_run_sync.call_args_list]
-    assert "burst" in kinds
+    # Only the session_close job is enqueued — no duplicate burst job.
+    assert plugin._db_run_sync.await_count == 1
+    assert plugin._db_run_sync.call_args.kwargs.get("kind") is None
 
 
 # --- Regression: on_session_reset must not touch the buffer ----------------

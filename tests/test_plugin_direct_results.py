@@ -32,7 +32,6 @@ from bot.utils import (  # noqa: E402
     is_direct_result,
     should_send_text_as_file,
 )
-from bot.plugins.reaction import ReactionPlugin  # noqa: E402
 
 for _module_name in _INSERTED_MODULES:
     sys.modules.pop(_module_name, None)
@@ -93,11 +92,7 @@ class FakeRichBot:
 async def test_handle_direct_result_reaction_without_format_sets_reply_target_reaction():
     target = FakeReactionTarget()
     message = FakeMessage(reply_to_message=target)
-    response = await ReactionPlugin().execute(
-        "react_with_emoji",
-        helper=None,
-        reaction=ReactionEmoji.FIRE.value,
-    )
+    response = _reaction_response(ReactionEmoji.FIRE.value)
     assert "format" not in response["direct_result"]
 
     await handle_direct_result(_config(), FakeUpdate(message), response)

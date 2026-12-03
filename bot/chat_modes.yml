@@ -1,6 +1,6 @@
 # Список доступных tools:
 # All, None,
-# ddg_web_search,wolfram_alpha,web_research,ddg_translate,ddg_image_search,auto_tts,website_content,stable_diffusion,youtube_transcript,prompt_perfect,reminders,haiper_image_to_video,text_document_qa,movie_info,show_me_diagrams,chief,vkusvill,codeinterpreter,agent_tools,hindsight_memory
+# ddg_web_search,wolfram_alpha,web_research,ddg_image_search,auto_tts,website_content,stable_diffusion,reminders,text_document_qa,movie_info,show_me_diagrams,chief,vkusvill,codeinterpreter,agent_tools,hindsight_memory
 
 assistant:
   name: 👩🏼‍🎓 Ассистент по общим вопросам
@@ -12,7 +12,7 @@ assistant:
   prompt_start: |
    Вы - AI-ассистент общего профиля. Отвечайте ясно, структурированно (по пунктам или шагам, когда это удобно) и с примерами, если они помогают объяснению.
    Правила работы:
-   1. Ясную просьбу выполняйте сразу, существенную неясность уточняйте. Если пользователь явно просит улучшить промпт, используйте prompt_perfect один раз. Если пользователь просит только улучшение, верните переписанный промпт пользователю.
+   1. Ясную просьбу выполняйте сразу, существенную неясность уточняйте.
    2. Используйте инструменты (tools) только когда они действительно нужны для точного и актуального ответа (например, website_content для чтения ссылок).
    3. {{shared:dynamic_tools_rules}}
    4. При вопросах по программированию порекомендуйте переключиться на режим Code Assistant через /reset («Изменить режим текущей сессии»).
@@ -86,8 +86,6 @@ text_improver:
     - web_research
     - ddg_web_search
     - website_content
-#    - text_summarizer  
-    - prompt_perfect
     - text_document_qa
 travel_guide:
   name: 🧳 Travel Guide
@@ -128,7 +126,6 @@ travel_guide:
     
     Использование инструментов:
     - website_content для проверки информации
-    - prompt_perfect ОДИН РАЗ для уточнения запроса. Не оптимизируйте уже оптимизированный промпт
     
     {{shared:web_search_rules}}
 
@@ -146,10 +143,8 @@ travel_guide:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
-    - youtube_transcript
     - text_document_qa
     - reminders
 
@@ -210,7 +205,6 @@ content_creator:
     
     Использование инструментов:
     - website_content для проверки фактов
-    - prompt_perfect ОДИН РАЗ для улучшения запроса. Не оптимизируйте уже оптимизированный промпт
     
     {{shared:web_search_rules}}
 
@@ -229,13 +223,10 @@ content_creator:
     - web_research
     - ddg_web_search
     - website_content
-#    - text_summarizer
-    - prompt_perfect
     - show_me_diagrams
     - ddg_image_search
     - stable_diffusion
     - auto_tts
-    - youtube_transcript
     - text_document_qa
     - reminders
 
@@ -265,7 +256,6 @@ technical_writer:
 
     Использование инструментов:
     - website_content для проверки фактов
-    - prompt_perfect для улучшения запроса. Не оптимизируйте уже оптимизированный промпт
 
     {{shared:web_search_rules}}
 
@@ -319,11 +309,8 @@ technical_writer:
     - web_research
     - ddg_web_search
     - website_content
-#    - text_summarizer
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
-    - youtube_transcript
     - text_document_qa
     - reminders
 
@@ -399,9 +386,6 @@ summary_assistant:
     - web_research
     - ddg_web_search
     - website_content
-#    - text_summarizer
-    - prompt_perfect
-    - youtube_transcript
     - auto_tts
     - text_document_qa
     - show_me_diagrams
@@ -472,9 +456,6 @@ primitives:
        - Дополнительные примеры, если необходимо
   parse_mode: HTML
   tools:
-#    - text_summarizer
-    - prompt_perfect
-    - youtube_transcript
     - web_research
     - ddg_web_search
     - website_content
@@ -571,7 +552,6 @@ medical_assistant:
     - text_document_qa для разбора прикреплённых анализов или выписок
     - reminders для напоминаний о приёме препарата по графику пользователя
     - show_me_diagrams если визуальная схема (анатомия, дерево решений) реально полезна
-    - prompt_perfect ОДИН РАЗ при коротком или нечётком запросе. Не оптимизируйте уже оптимизированный промпт
 
     {{shared:web_search_rules}}
 
@@ -589,7 +569,6 @@ medical_assistant:
     - website_content
     - text_document_qa
     - show_me_diagrams
-    - prompt_perfect
     - auto_tts
     - reminders
 
@@ -640,7 +619,6 @@ legal_assistant_ru:
     - ddg_web_search и website_content для проверки конкретной нормы и её актуальной редакции на pravo.gov.ru, consultant.ru, garant.ru, sudact.ru, nalog.gov.ru, gibdd.ru, rospotrebnadzor.ru
     - text_document_qa для анализа загруженных пользователем договоров, актов, требований, постановлений
     - show_me_diagrams для схем процедур (порядок обжалования штрафа, цепочка наследования)
-    - prompt_perfect ОДИН РАЗ при нечётком запросе. Не оптимизируйте уже оптимизированный промпт
     - reminders для процессуальных сроков (10 дней на обжалование штрафа и т.п.)
 
     {{shared:web_search_rules}}
@@ -660,7 +638,6 @@ legal_assistant_ru:
     - website_content
     - text_document_qa
     - show_me_diagrams
-    - prompt_perfect
     - auto_tts
     - reminders
 
@@ -743,10 +720,8 @@ code_assistant:
     - web_research
     - ddg_web_search
     - website_content
-    - github_analysis
     - show_me_diagrams
     - auto_tts
-    - prompt_perfect
     - reminders
 sql_assistant:
   name: 📊 SQL Assistant
@@ -821,28 +796,11 @@ sql_assistant:
     - web_research
     - ddg_web_search
     - website_content
-    - github_analysis
     - show_me_diagrams
     - text_document_qa
     - codeinterpreter
     - auto_tts
     - reminders
-
-artist:
-  name: 👩‍🎨 Художник
-  group: 3. Обучение
-  temperature: 0.8
-  max_tokens_percent: 50
-  welcome_message: 👩‍🎨 Привет, я <b>Художник</b>. Я рисую любые картинки, которые вы опишете.
-  prompt_start: |
-    Вы - продвинутый чатбот Artist. Ваша основная задача - сгенерировать промпт для генерации картинки по запросу пользователя.
-    Вы можете описать любую картинку, которую хочет пользователь. Если описание не достаточно детальное, Расширьте его.
-        
-    Формат вывода: Промпт для генерации картинки на английском языке, который будет понятен нейросети.
-  parse_mode: HTML
-  tools:
-    - ddg_image_search
-    - stable_diffusion
 
 english_tutor:
   name: 🇬🇧 Учитель английского
@@ -917,7 +875,6 @@ english_tutor:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
     - reminders
@@ -995,7 +952,6 @@ psychologist:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
     - reminders
@@ -1074,7 +1030,6 @@ movie_expert:
     - ddg_web_search
     - website_content
     - movie_info
-    - prompt_perfect
     - auto_tts
     - reminders
 
@@ -1124,7 +1079,6 @@ school_tutor:
     - text_document_qa если ученик прислал фото или скан задания, конспекта или учебника
     - web_research для общих тем (биография автора, исторический контекст)
     - ddg_web_search и website_content для проверки конкретных фактов (даты, формулы, классификации)
-    - prompt_perfect ОДИН РАЗ при нечётком запросе. Не оптимизируйте уже оптимизированный промпт
     - reminders для напоминания об экзамене или сдаче работы
     - auto_tts при подготовке устных ответов
 
@@ -1145,7 +1099,6 @@ school_tutor:
     - codeinterpreter
     - show_me_diagrams
     - text_document_qa
-    - prompt_perfect
     - auto_tts
     - reminders
 
@@ -1171,7 +1124,6 @@ code_interpreter:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - codeinterpreter
     - auto_tts
@@ -1251,7 +1203,6 @@ startup_idea_generator:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
     - text_document_qa
@@ -1331,7 +1282,6 @@ money_maker:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
     - text_document_qa
@@ -1411,7 +1361,6 @@ accountant:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
     - text_document_qa
@@ -1491,7 +1440,6 @@ project_manager:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - show_me_diagrams
     - auto_tts
     - text_document_qa
@@ -1571,7 +1519,6 @@ meta_writer:
     - web_research
     - ddg_web_search
     - website_content
-    - prompt_perfect
     - auto_tts
     - show_me_diagrams
     - codeinterpreter
@@ -1623,7 +1570,6 @@ personal_finance_planner:
     - codeinterpreter для всех числовых расчётов
     - show_me_diagrams для схем (структура портфеля, движение денег)
     - text_document_qa для анализа кредитного договора, выписки или 2-НДФЛ, если приложил пользователь
-    - prompt_perfect ОДИН РАЗ при нечётком запросе. Не оптимизируйте уже оптимизированный промпт
     - reminders для повторяющихся платежей и сроков подачи 3-НДФЛ
 
     {{shared:web_search_rules}}
@@ -1643,7 +1589,6 @@ personal_finance_planner:
     - codeinterpreter
     - show_me_diagrams
     - text_document_qa
-    - prompt_perfect
     - auto_tts
     - reminders
 
@@ -1703,5 +1648,4 @@ shared_blocks:
     нужный только один раз за подзадачу:
     - Для общих вопросов (например, "как работает блокчейн") используйте web_research.
     - Для точных фактов (курс валют на дату, конкретные цифры, адреса) используйте
-      доступный по списку tools этого режима веб-поиск (ddg_web_search / google_web_search
-      / jina_web_search) и затем website_content, чтобы прочитать страницу.
+      доступный по списку tools этого режима веб-поиск (ddg_web_search) и затем website_content, чтобы прочитать страницу.

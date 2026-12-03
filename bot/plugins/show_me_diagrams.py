@@ -19,6 +19,7 @@
 
 import os
 import asyncio
+import contextlib
 import tempfile
 from typing import Dict, List
 import uuid
@@ -27,6 +28,21 @@ import logging
 from pathlib import Path
 
 from .plugin import Plugin
+
+logger = logging.getLogger(__name__)
+
+
+def _strip_markdown_fences(code: str) -> str:
+    text = (code or "").strip()
+    if "```" not in text:
+        return text
+    lines = text.splitlines()
+    if lines and lines[0].strip().startswith("```"):
+        lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        return "\n".join(lines).strip()
+    return text.replace("```plantuml", "").replace("```", "").strip()
 
 class ShowMeDiagramsPlugin(Plugin):
     """
@@ -144,40 +160,21 @@ class ShowMeDiagramsPlugin(Plugin):
         }]
 
     async def execute(self, function_name, helper, **kwargs) -> Dict:
-        diagram_type = kwargs.get('type')
-        description = kwargs.get('description')
-        title = kwargs.get('title', 'Diagram')
+        diagram_type = (kwargs.get('type') or '').strip().lower()
+        description = (kwargs.get('description') or '').strip()
+        title = (kwargs.get('title') or 'Diagram').strip() or 'Diagram'
         user_id = kwargs.get('user_id')
-        if not diagram_type:
-            type_prompt = (
-                "Выберите тип диаграммы из следующих:\n"
-                f"{', '.join(self.diagram_types.keys())}\n"
-                "Какой тип диаграммы вы хотите создать?"
-            )
-            diagram_type_response, _ = await helper.ask(type_prompt, user_id)
-            diagram_type = diagram_type_response.strip().lower()
 
-            if diagram_type not in self.diagram_types:
-                return {"result": f"Неподдерживаемый тип диаграммы: {diagram_type}"}
-
-        if not description:
-            description_prompt = f"Пожалуйста, предоставьте подробное описание для диаграммы типа '{diagram_type}'. "
-
-            type_hints = {
-                'gantt_chart': "Например: Разработка проекта, Дизайн (2 недели), Backend (3 недели), Frontend (4 недели)",
-                'mind_map': "Например: Изучение машинного обучения, Математика, Статистика, Программирование, Нейронные сети",
-                'flowchart': "Например: Процесс регистрации пользователя -> Ввод email -> Проверка почты -> Создание пароля -> Подтверждение",
-                'project_timeline': "Например: Старт проекта, Первый прототип, Бета-тестирование, Релиз, Послерелизная поддержка",
-                'infographic': "Например: Статистика продаж, Количество клиентов, Рост выручки, Доля рынка",
-                'org_chart': "Например: CEO -> Директор по технологиям -> Руководитель разработки -> Разработчики",
-                'process_diagram': "Например: Получение заказа >> Обработка >> Производство >> Доставка >> Получение feedback"
+        if not diagram_type or diagram_type not in self.diagram_types:
+            return {
+                "error": (
+                    f"Unsupported diagram type: {diagram_type or '(empty)'}. "
+                    f"Allowed types: {', '.join(self.diagram_types.keys())}"
+                )
             }
 
-            hint = type_hints.get(diagram_type, "Пожалуйста, опишите содержание диаграммы максимально подробно.")
-            description_prompt += hint
-
-            description_response, _ = await helper.ask(description_prompt, user_id)
-            description = description_response.strip()
+        if not description:
+            return {"error": "Description is required"}
 
         try:
             generator_method = self.diagram_types[diagram_type]
@@ -193,91 +190,110 @@ class ShowMeDiagramsPlugin(Plugin):
                 }
             }
         except Exception as e:
-            return {"result": f"Error generating diagram: {str(e)}"}
+            logger.exception("Error generating diagram")
+            return {"error": f"Error generating diagram: {str(e)}"}
     
     async def _generate_plantuml(self, puml_content: str, helper, user_id: int) -> tuple[str, str]:
         """Генерирует изображение из PlantUML кода"""
+        puml_content = _strip_markdown_fences(puml_content)
         temp_dir = tempfile.gettempdir()
         file_name = f'diagram_{uuid.uuid4()}'
         puml_file = os.path.join(temp_dir, f'{file_name}.puml')
         output_file = os.path.join(temp_dir, f'{file_name}.png')
-        
-        # Записываем PlantUML код во временный файл
-        with open(puml_file, 'w', encoding='utf-8') as f:
-            f.write(puml_content)
-        
-        # Запускаем PlantUML для генерации изображения
-        result = await asyncio.to_thread(
-            subprocess.run,
-            ['java', '-jar', self.plantuml_jar, '-tpng', puml_file, '-o', temp_dir],
-            capture_output=True, text=True, timeout=60, check=False,
-        )
-        
-        # Пытаемся исправить ошибки до 3 раз
-        attempts = 0
-        max_attempts = 3
-        
-        while result.returncode != 0 and attempts < max_attempts:
-            attempts += 1
-            logging.error(f"Ошибка при генерации PlantUML изображения для {file_name} (попытка {attempts}/{max_attempts}): "
-                        f"{result.stderr}")
-            print(f"Ошибка при генерации PlantUML (попытка {attempts}/{max_attempts}): {result.stderr}")
-            
-            # Читаем текущее содержимое файла
-            with open(puml_file, 'r', encoding='utf-8') as f:
-                current_puml_code = f.read()
-                
-            repair_prompt = (
-                f"При генерации диаграммы возникла ошибка:\n{result.stderr}\n\n"
-                f"Вот текущий код PlantUML:\n\n{current_puml_code}\n\n"
-                "Исправь ошибку, так же проверь код на отсутствие других ошибок и "
-                "верни правильный код для PlantUML. Верни только исправленный код, "
-                "без комментариев и объяснений."
-            )
-            response, _ = await helper.ask(
-                repair_prompt,
-                user_id=user_id,
-                assistant_prompt=(
-                    "Ты самый лучший специалист по генерации и исправлению ошибок "
-                    "в коде для PlantUML."
-                ),
-            )
-            
-            # Удаляем маркеры кода, если они есть
-            generated_text = response.replace("```plantuml", "").replace("```", "").strip()
-            
-            # Записываем исправленный код обратно в файл
+        success = False
+
+        try:
+            # Записываем PlantUML код во временный файл
             with open(puml_file, 'w', encoding='utf-8') as f:
-                f.write(generated_text)
-            
-            # Заново запускаем PlantUML для генерации изображения
+                f.write(puml_content)
+
+            # Запускаем PlantUML для генерации изображения
             result = await asyncio.to_thread(
                 subprocess.run,
-                ['java', '-jar', self.plantuml_jar, '-tpng', puml_file, '-o', temp_dir],
+                ['java', '-DPLANTUML_SECURITY_PROFILE=SANDBOX', '-jar', self.plantuml_jar, '-tpng', puml_file, '-o', temp_dir],
                 capture_output=True, text=True, timeout=60, check=False,
             )
-            
-            if result.returncode == 0:
-                logging.info(f"Ошибка исправлена с {attempts} попытки для {file_name}")
-                print(f"Ошибка в PlantUML исправлена с {attempts} попытки")
-                break
-        
-        if result.returncode != 0 and attempts >= max_attempts:
-            logging.error(f"Не удалось исправить ошибки в PlantUML после {max_attempts} попыток для {file_name}")
-            print(f"Не удалось исправить ошибки в PlantUML после {max_attempts} попыток")
-            raise Exception(f"Не удалось сгенерировать диаграмму после {max_attempts} попыток")
-        
-        # Проверяем, что файл был создан
-        if not os.path.exists(output_file):
-            raise Exception(f"Файл диаграммы не был создан: {output_file}")
-        
-        # Удаляем временный файл с кодом
-        try:
-            os.remove(puml_file)
-        except Exception as e:
-            logging.warning(f"Не удалось удалить временный файл {puml_file}: {str(e)}")
-        
-        return puml_content, output_file
+
+            # Пытаемся исправить ошибки до 3 раз
+            attempts = 0
+            max_attempts = 3
+
+            while result.returncode != 0 and attempts < max_attempts:
+                attempts += 1
+                logger.error(
+                    "Ошибка при генерации PlantUML изображения для %s (попытка %s/%s): %s",
+                    file_name,
+                    attempts,
+                    max_attempts,
+                    result.stderr,
+                )
+
+                # Читаем текущее содержимое файла
+                with open(puml_file, 'r', encoding='utf-8') as f:
+                    current_puml_code = f.read()
+
+                repair_prompt = (
+                    f"При генерации диаграммы возникла ошибка:\n{result.stderr}\n\n"
+                    f"Вот текущий код PlantUML:\n\n{current_puml_code}\n\n"
+                    "Исправь ошибку, так же проверь код на отсутствие других ошибок и "
+                    "верни правильный код для PlantUML. Верни только исправленный код, "
+                    "без комментариев и объяснений."
+                )
+                response, _ = await helper.ask(
+                    repair_prompt,
+                    user_id=user_id,
+                    assistant_prompt=(
+                        "Ты самый лучший специалист по генерации и исправлению ошибок "
+                        "в коде для PlantUML."
+                    ),
+                )
+
+                # Удаляем маркеры кода, если они есть
+                generated_text = _strip_markdown_fences(response)
+                puml_content = generated_text
+
+                # Записываем исправленный код обратно в файл
+                with open(puml_file, 'w', encoding='utf-8') as f:
+                    f.write(generated_text)
+
+                # Заново запускаем PlantUML для генерации изображения
+                result = await asyncio.to_thread(
+                    subprocess.run,
+                    ['java', '-DPLANTUML_SECURITY_PROFILE=SANDBOX', '-jar', self.plantuml_jar, '-tpng', puml_file, '-o', temp_dir],
+                    capture_output=True, text=True, timeout=60, check=False,
+                )
+
+                if result.returncode == 0:
+                    logger.info("Ошибка исправлена с %s попытки для %s", attempts, file_name)
+                    break
+
+            if result.returncode != 0:
+                stderr_text = (result.stderr or "").strip()
+                logger.error(
+                    "Не удалось исправить ошибки в PlantUML после %s попыток для %s: %s",
+                    max_attempts,
+                    file_name,
+                    stderr_text,
+                )
+                detail = f": {stderr_text}" if stderr_text else ""
+                raise Exception(
+                    f"Не удалось сгенерировать диаграмму после {max_attempts} попыток{detail}"
+                )
+
+            # Проверяем, что файл был создан
+            if not os.path.exists(output_file):
+                raise Exception(f"Файл диаграммы не был создан: {output_file}")
+
+            success = True
+            return puml_content, output_file
+        finally:
+            with contextlib.suppress(OSError):
+                if os.path.exists(puml_file):
+                    os.remove(puml_file)
+            if not success:
+                with contextlib.suppress(OSError):
+                    if os.path.exists(output_file):
+                        os.remove(output_file)
 
     async def _generate_diagram_code(self, diagram_type: str, title: str, description: str, helper, user_id: int) -> str:
         """Генерирует PlantUML код с помощью ask"""

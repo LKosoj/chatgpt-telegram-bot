@@ -21,10 +21,24 @@ def _read_bytes(path: str) -> bytes:
         return fh.read()
 
 
+def _detect_image_mime_type(data: bytes) -> str:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png"
+
+
 class StableDiffusionPlugin(Plugin):
     """
     Unified image plugin backed by LLMGateway image models and session_files (F#).
     """
+
+    returns_untrusted_content = True
 
     def get_source_name(self) -> str:
         return "LLMGateway Image"
@@ -157,17 +171,18 @@ class StableDiffusionPlugin(Plugin):
                     "image/png",
                     f"Error: {short_id} is not an image (kind={row.get('kind')}).",
                 )
-            mime_type = row.get("mime_type") or "image/png"
+            mime_type = row.get("mime_type") or ""
             local_path = row.get("local_path")
             if local_path and os.path.isfile(local_path):
                 image_bytes = await asyncio.to_thread(_read_bytes, local_path)
-                return image_bytes, short_id, mime_type, None
+                return image_bytes, short_id, mime_type or _detect_image_mime_type(image_bytes), None
 
             tg_file_id = row.get("telegram_file_id")
             if not tg_file_id:
-                return None, short_id, mime_type, f"Error: Image {file_id} is not available for download."
+                return None, short_id, mime_type or "image/png", f"Error: Image {file_id} is not available for download."
 
             image_bytes = await helper.download_file_as_bytes(tg_file_id)
+            detected_mime = mime_type or _detect_image_mime_type(image_bytes)
             try:
                 file_name = row.get("file_name") or f"{short_id.lower()}.png"
                 dest_path = session_file_path(
@@ -188,10 +203,10 @@ class StableDiffusionPlugin(Plugin):
             except Exception as cache_exc:
                 logger.warning("Failed to cache re-downloaded image %s: %s", short_id, cache_exc)
 
-            return image_bytes, short_id, mime_type, None
+            return image_bytes, short_id, detected_mime, None
 
         image_bytes = await helper.download_file_as_bytes(file_id)
-        return image_bytes, None, "image/png", None
+        return image_bytes, None, _detect_image_mime_type(image_bytes), None
 
     async def _register_and_cache_result(
         self,
@@ -261,6 +276,9 @@ class StableDiffusionPlugin(Plugin):
         return short_id, cached_path
 
     async def execute(self, function_name: str, helper, **kwargs) -> Dict[str, Any]:
+        if function_name not in {"stable_diffusion", "edit_image", "inspect_image"}:
+            return {"error": f"Unknown function: {function_name}"}
+
         try:
             request_context = kwargs.get("request_context")
             chat_id = kwargs.get("chat_id")
@@ -280,15 +298,15 @@ class StableDiffusionPlugin(Plugin):
                 file_id = (kwargs.get("file_id") or "").strip()
                 question = (kwargs.get("question") or "").strip()
                 if not file_id:
-                    return {"result": "Error: file_id is required."}
+                    return {"error": "Error: file_id is required."}
                 if not question:
-                    return {"result": "Error: question is required."}
+                    return {"error": "Error: question is required."}
 
                 image_bytes, resolved_short_id, mime_type, err = await self._resolve_image_bytes(
                     helper, file_id, session_id
                 )
                 if err or image_bytes is None:
-                    return {"result": err or f"Error: Image {file_id} not found in this session."}
+                    return {"error": err or f"Error: Image {file_id} not found in this session."}
 
                 description = await helper.inspect_image_bytes(
                     image_bytes, question, mime_type=mime_type
@@ -297,22 +315,24 @@ class StableDiffusionPlugin(Plugin):
 
             prompt = (kwargs.get("prompt") or "").strip()
             if not prompt:
-                return {"result": "Error: Prompt is required."}
+                return {"error": "Error: Prompt is required."}
 
             if function_name == "edit_image":
                 file_id = (kwargs.get("file_id") or "").strip()
                 image_url = (kwargs.get("image_url") or "").strip()
                 if not file_id and not image_url:
-                    return {"result": "Error: Either file_id or image_url is required."}
+                    return {"error": "Error: Either file_id or image_url is required."}
 
                 parent_short_id: Optional[str] = None
                 if file_id:
-                    source_bytes, parent_short_id, _mime, err = await self._resolve_image_bytes(
+                    source_bytes, parent_short_id, mime_type, err = await self._resolve_image_bytes(
                         helper, file_id, session_id
                     )
                     if err or source_bytes is None:
-                        return {"result": err or f"Error: Image {file_id} not found in this session."}
-                    image_value, image_format = await helper.edit_image_bytes(prompt, source_bytes)
+                        return {"error": err or f"Error: Image {file_id} not found in this session."}
+                    image_value, image_format = await helper.edit_image_bytes(
+                        prompt, source_bytes, mime_type=mime_type
+                    )
                 else:
                     image_value, image_format = await self._edit_image(helper, prompt, image_url)
 
@@ -383,4 +403,4 @@ class StableDiffusionPlugin(Plugin):
 
         except Exception as e:
             logger.error("LLMGateway image error: %s", e, exc_info=True)
-            return {"result": f"Error: {str(e)}"}
+            return {"error": f"Error: {str(e)}"}

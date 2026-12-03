@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import re
+import uuid
 from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
@@ -124,8 +126,8 @@ class RemindersPlugin(Plugin):
             {
                 "command": "set_reminder",
                 "description": self.t("reminders_command_set_description"),
-                "handler": self.execute,
-                "handler_kwargs": {"function_name": "set_reminder"},
+                "handler": self.handle_set_reminder_command,
+                "handler_kwargs": {},
                 "args": self.t("reminders_args_set"),
                 "plugin_name": "reminders",
             },
@@ -141,8 +143,8 @@ class RemindersPlugin(Plugin):
                 "command": "delete_reminder",
                 "description": self.t("reminders_command_delete_description"),
                 "args": self.t("reminders_args_delete"),
-                "handler": self.execute,
-                "handler_kwargs": {"function_name": "delete_reminder"},
+                "handler": self.handle_delete_reminder_command,
+                "handler_kwargs": {},
                 "plugin_name": "reminders"
             },
             {
@@ -153,6 +155,75 @@ class RemindersPlugin(Plugin):
                 "handler_kwargs": {}
             }
         ]
+
+    @staticmethod
+    def _extract_command_args(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
+        args = getattr(context, "args", None) if context is not None else None
+        if args:
+            return " ".join(str(part) for part in args).strip()
+        message = update.effective_message
+        text = (getattr(message, "text", None) or "").strip()
+        if text.startswith("/"):
+            _, _, rest = text.partition(" ")
+            return rest.strip()
+        return text
+
+    async def handle_set_reminder_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        raw_args = self._extract_command_args(update, context)
+        match = re.match(r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(.+)$", raw_args, re.DOTALL)
+        if not match:
+            await message.reply_text("Usage: `/set_reminder YYYY-MM-DD HH:MM <message>`", parse_mode="Markdown")
+            return
+
+        time_str = re.sub(r"\s+", " ", match.group(1).strip())
+        reminder_text = match.group(2).strip()
+        chat_id = update.effective_chat.id if update.effective_chat is not None else message.chat_id
+        user_id = update.effective_user.id if update.effective_user is not None else chat_id
+
+        result = await self.execute(
+            "set_reminder",
+            helper=getattr(self, "openai", None),
+            user_id=str(user_id),
+            chat_id=str(chat_id),
+            time=time_str,
+            message=reminder_text,
+            integration="telegram",
+            current_time=datetime.now().strftime("%Y-%m-%d %H:%M"),
+            message_id=getattr(message, "message_id", None),
+        )
+        if "error" in result:
+            await message.reply_text(result["error"])
+            return
+        value = result.get("direct_result", {}).get("value") or str(result)
+        await message.reply_text(value)
+
+    async def handle_delete_reminder_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if message is None:
+            return
+        reminder_id = self._extract_command_args(update, context)
+        if not reminder_id:
+            await message.reply_text("Usage: `/delete_reminder <reminder_id>`", parse_mode="Markdown")
+            return
+
+        chat_id = update.effective_chat.id if update.effective_chat is not None else message.chat_id
+        user_id = update.effective_user.id if update.effective_user is not None else chat_id
+
+        result = await self.execute(
+            "delete_reminder",
+            helper=getattr(self, "openai", None),
+            user_id=str(user_id),
+            chat_id=str(chat_id),
+            reminder_id=reminder_id,
+        )
+        if "error" in result:
+            await message.reply_text(result["error"])
+            return
+        value = result.get("direct_result", {}).get("value") or str(result)
+        await message.reply_text(value)
 
     def _build_reminders_keyboard(self, reminders: list) -> InlineKeyboardMarkup:
         """Строит клавиатуру списка напоминаний: ряд просмотр/удаление на каждое + кнопка закрытия"""
@@ -370,13 +441,14 @@ class RemindersPlugin(Plugin):
         if reminder.get("repeat_remaining") is not None and reminder["repeat_remaining"] <= 1:
             return None
         next_time = datetime.fromisoformat(reminder["time"])
+        anchor_day = reminder.get("repeat_day") or next_time.day
         now = self._reminder_local_now(reminder)
         while True:
             frequency = reminder["repeat_frequency"]
             if frequency == "monthly":
                 year, month_index = divmod(next_time.year * 12 + next_time.month, 12)
                 month = month_index + 1
-                day = min(reminder["repeat_day"], monthrange(year, month)[1])
+                day = min(anchor_day, monthrange(year, month)[1])
                 next_time = next_time.replace(year=year, month=month, day=day)
             else:
                 next_time += timedelta(days=1 if frequency == "daily" else 7)
@@ -476,11 +548,36 @@ class RemindersPlugin(Plugin):
             except Exception as exc:
                 attempts = int(reminder.get("send_attempts") or 0) + 1
                 if attempts >= self._MAX_SEND_ATTEMPTS:
-                    logging.error(
-                        "Reminders: giving up on reminder %s for user %s after %d attempts: %s",
-                        reminder_id, reminder.get("owner_id"), attempts, exc,
+                    remaining = reminder.get("repeat_remaining")
+                    new_remaining = remaining - 1 if remaining is not None else None
+                    next_time = (
+                        self._next_repeat_time(reminder)
+                        if reminder.get("repeat_frequency")
+                        and (new_remaining is None or new_remaining > 0)
+                        else None
                     )
-                    await self.db_handle.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
+                    if next_time is not None:
+                        fire_at_utc = None
+                        if reminder.get("fire_at_utc"):
+                            delta = next_time - datetime.fromisoformat(reminder["time"])
+                            fire_at_utc = (datetime.fromisoformat(reminder["fire_at_utc"]) + delta).isoformat()
+                        logging.error(
+                            "Reminders: giving up on occurrence of repeating reminder %s after %d attempts; rescheduling to %s: %s",
+                            reminder_id, attempts, next_time.isoformat(), exc,
+                        )
+                        await self.db_handle.execute(
+                            '''UPDATE reminders
+                               SET time = ?, fire_at_utc = ?, repeat_remaining = ?,
+                                   status = 'pending', send_attempts = 0, locked_at = NULL, locked_by = NULL
+                               WHERE id = ?''',
+                            (next_time.isoformat(), fire_at_utc, new_remaining, reminder_id),
+                        )
+                    else:
+                        logging.error(
+                            "Reminders: giving up on reminder %s for user %s after %d attempts: %s",
+                            reminder_id, reminder.get("owner_id"), attempts, exc,
+                        )
+                        await self.db_handle.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
                 else:
                     logging.warning(
                         "Reminders: send failed for reminder %s (attempt %d/%d): %s",
@@ -530,15 +627,24 @@ class RemindersPlugin(Plugin):
         """
         # owner_id — кто создал (from_user.id), используется как ключ верхнего уровня.
         # В группах chat_id != user_id; берём user_id если он есть, иначе chat_id.
-        owner_id = str(kwargs.get('user_id') or kwargs.get('chat_id'))
+        raw_user_id = kwargs.get('user_id')
+        raw_chat_id = kwargs.get('chat_id')
+        if raw_user_id is not None and str(raw_user_id).strip() != "":
+            owner_id = str(raw_user_id).strip()
+        elif raw_chat_id is not None and str(raw_chat_id).strip() != "":
+            owner_id = str(raw_chat_id).strip()
+        else:
+            return {"error": "Telegram user_id or chat_id is required for reminders"}
         if function_name == "set_reminder":
-            reminder_id = f'{datetime.now().strftime("%Y%m%d%H%M%S")}_{owner_id}'
-            # Convert datetime to ISO format string
-            reminder_time = datetime.strptime(kwargs["time"], "%Y-%m-%d %H:%M")
+            reminder_id = f'{datetime.now().strftime("%Y%m%d%H%M%S")}_{owner_id}_{uuid.uuid4().hex[:6]}'
             frequency = kwargs.get("repeat_frequency", "none")
             remaining = kwargs.get("repeat_count")
             until = kwargs.get("repeat_until")
             try:
+                # Convert datetime to ISO format string
+                reminder_time = datetime.strptime(kwargs["time"], "%Y-%m-%d %H:%M")
+                reminder_message = kwargs["message"]
+                integration = kwargs["integration"]
                 if frequency not in ("none", "daily", "weekly", "monthly"):
                     raise ValueError("Invalid repeat frequency")
                 if remaining is not None and (type(remaining) is not int or remaining < 1):
@@ -549,7 +655,7 @@ class RemindersPlugin(Plugin):
                     raise ValueError("Repeat limits require a frequency")
                 if frequency != "none":
                     datetime.strptime(kwargs.get("current_time", ""), "%Y-%m-%d %H:%M")
-            except (ValueError, TypeError):
+            except (ValueError, TypeError, KeyError):
                 return {"error": self.t("reminders_repeat_invalid")}
             frequency = None if frequency == "none" else frequency
             if until is not None:
@@ -578,7 +684,7 @@ class RemindersPlugin(Plugin):
                 ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)''',
                 (
                     reminder_id, owner_id, target_chat_id, reminder_time.isoformat(), fire_at_utc,
-                    kwargs["message"], kwargs["integration"], reply_to_message_id, created_at,
+                    reminder_message, integration, reply_to_message_id, created_at,
                     frequency, remaining, until, reminder_time.day if frequency else None,
                 ),
             )
@@ -672,12 +778,15 @@ class RemindersPlugin(Plugin):
                     formatted_time = reminder_time.strftime('%d.%m.%Y %H:%M')
 
                     # Показываем детали напоминания во всплывающем окне
+                    alert_text = self.t(
+                        "reminders_popup_details",
+                        time=formatted_time,
+                        message=row['message']
+                    ) + self._repeat_summary(row)
+                    if len(alert_text) > 200:
+                        alert_text = alert_text[:197] + "..."
                     await query.answer(
-                        text=self.t(
-                            "reminders_popup_details",
-                            time=formatted_time,
-                            message=row['message']
-                        ) + self._repeat_summary(row),
+                        text=alert_text,
                         show_alert=True,
                         cache_time=0
                     )
@@ -721,7 +830,10 @@ class RemindersPlugin(Plugin):
 
         except Exception as e:
             logging.error(f"Ошибка при обработке callback запроса: {e}")
-            await query.edit_message_text(
-                text=self.t("reminders_delete_error", error=str(e)),
-                parse_mode='markdown'
-            )
+            try:
+                await query.edit_message_text(
+                    text=self.t("reminders_delete_error", error=str(e)),
+                    parse_mode='markdown'
+                )
+            except Exception as edit_err:
+                logging.debug(f"Не удалось отредактировать сообщение после ошибки callback: {edit_err}")

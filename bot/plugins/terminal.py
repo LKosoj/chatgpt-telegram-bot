@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 import re
 import shlex
 import signal
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -15,6 +17,8 @@ from .plugin import Plugin
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 260
+MAX_TIMEOUT_SECONDS = 600
+POST_KILL_DRAIN_TIMEOUT_SECONDS = 3.0
 DEFAULT_CWD = "/tmp"
 BOUNDED_OUTPUT_HINT = (
     "Output was truncated. Re-run with a bounded command that selects only the needed data "
@@ -82,10 +86,35 @@ async def _drain_pipe(stream: asyncio.StreamReader) -> None:
         pass
 
 
-async def _read_bounded(stream: asyncio.StreamReader, limit: int) -> tuple[bytes, bool]:
+async def _drain_and_wait_after_kill(process: asyncio.subprocess.Process) -> None:
+    """Drain pipes and wait for a killed process with bounded timeouts."""
+    drain_coros = []
+    if process.stdout is not None:
+        drain_coros.append(_drain_pipe(process.stdout))
+    if process.stderr is not None:
+        drain_coros.append(_drain_pipe(process.stderr))
+    if drain_coros:
+        try:
+            await asyncio.wait_for(
+                asyncio.gather(*drain_coros, return_exceptions=True),
+                timeout=POST_KILL_DRAIN_TIMEOUT_SECONDS,
+            )
+        except (asyncio.TimeoutError, Exception):
+            pass
+    try:
+        await asyncio.wait_for(process.wait(), timeout=POST_KILL_DRAIN_TIMEOUT_SECONDS)
+    except (asyncio.TimeoutError, Exception):
+        pass
+
+
+async def _read_bounded(
+    stream: asyncio.StreamReader,
+    limit: int,
+    out_chunks: list[bytes] | None = None,
+) -> tuple[bytes, bool]:
     """Read up to limit+1 bytes from stream; return (data[:limit], over_limit)."""
-    chunks: list[bytes] = []
-    total = 0
+    chunks = out_chunks if out_chunks is not None else []
+    total = sum(len(c) for c in chunks)
     while total <= limit:
         chunk = await stream.read(4096)
         if not chunk:
@@ -103,6 +132,22 @@ class TerminalPlugin(Plugin):
 
     plugin_id = "terminal"
     function_prefix = "terminal"
+
+    def __init__(self) -> None:
+        self._active_processes: set[asyncio.subprocess.Process] = set()
+
+    async def close_async(self) -> None:
+        """Terminate any active subprocesses on shutdown."""
+        processes = list(self._active_processes)
+        for proc in processes:
+            if proc.returncode is None:
+                _kill_process_group(proc.pid)
+        for proc in processes:
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=POST_KILL_DRAIN_TIMEOUT_SECONDS)
+            except (asyncio.TimeoutError, Exception):
+                pass
+            self._active_processes.discard(proc)
 
     def get_source_name(self) -> str:
         return "Terminal"
@@ -164,10 +209,17 @@ class TerminalPlugin(Plugin):
 
         shell = bool(kwargs.get("shell", True))
         cwd = kwargs.get("cwd") or DEFAULT_CWD
-        try:
-            timeout = float(kwargs.get("timeout") or DEFAULT_TIMEOUT_SECONDS)
-        except (TypeError, ValueError):
+        raw_timeout = kwargs.get("timeout")
+        if raw_timeout is None:
+            timeout = float(DEFAULT_TIMEOUT_SECONDS)
+        elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
             return {"error": "timeout must be a number"}
+        else:
+            timeout = float(raw_timeout)
+            if not math.isfinite(timeout) or timeout <= 0:
+                return {"error": "timeout must be a positive finite number"}
+            if timeout > MAX_TIMEOUT_SECONDS:
+                return {"error": f"timeout must not exceed {MAX_TIMEOUT_SECONDS} seconds"}
 
         cwd_path = Path(cwd).expanduser()
         if not cwd_path.is_dir():
@@ -214,77 +266,106 @@ class TerminalPlugin(Plugin):
             display,
         )
 
-        assert process.stdout is not None
-        assert process.stderr is not None
-        limit = OUTPUT_BYTE_LIMIT
-        stdout_task = asyncio.ensure_future(_read_bounded(process.stdout, limit))
-        stderr_task = asyncio.ensure_future(_read_bounded(process.stderr, limit))
+        stdout_task: asyncio.Task | None = None
+        stderr_task: asyncio.Task | None = None
+        try:
+            self._active_processes.add(process)
+        except TypeError:
+            pass
+        try:
+            assert process.stdout is not None
+            assert process.stderr is not None
+            limit = OUTPUT_BYTE_LIMIT
+            stdout_chunks: list[bytes] = []
+            stderr_chunks: list[bytes] = []
+            stdout_task = asyncio.create_task(_read_bounded(process.stdout, limit, stdout_chunks))
+            stderr_task = asyncio.create_task(_read_bounded(process.stderr, limit, stderr_chunks))
 
-        deadline = asyncio.get_event_loop().time() + timeout
-        pending = {stdout_task, stderr_task}
-        timed_out = False
-        while pending:
-            remaining = deadline - asyncio.get_event_loop().time()
-            if remaining <= 0:
-                timed_out = True
-                break
-            done, pending = await asyncio.wait(pending, timeout=remaining)
-            if not done:
-                timed_out = True
-                break
-            # If any reader hit the limit, kill the process and cancel the rest
-            for t in done:
-                if not t.cancelled() and not t.exception() and t.result()[1]:
-                    _kill_process_group(process.pid)
-                    for p in pending:
-                        p.cancel()
-                    pending = set()
+            deadline = time.monotonic() + timeout
+            pending = {stdout_task, stderr_task}
+            timed_out = False
+            while pending:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
                     break
+                done, pending = await asyncio.wait(pending, timeout=remaining)
+                if not done:
+                    timed_out = True
+                    break
+                # If any reader hit the limit, kill the process and give the other
+                # reader a brief window to finish before cancelling it.
+                for t in done:
+                    if not t.cancelled() and not t.exception() and t.result()[1]:
+                        _kill_process_group(process.pid)
+                        if pending:
+                            _, still_pending = await asyncio.wait(
+                                pending,
+                                timeout=min(0.2, POST_KILL_DRAIN_TIMEOUT_SECONDS),
+                            )
+                            for p in still_pending:
+                                p.cancel()
+                        pending = set()
+                        break
 
-        if timed_out:
-            stdout_task.cancel()
-            stderr_task.cancel()
+            if timed_out:
+                stdout_task.cancel()
+                stderr_task.cancel()
+                _kill_process_group(process.pid)
+                # Settle the cancelled readers so their StreamReader waiters are released
+                # before draining; otherwise _drain_pipe's read() would hit a pending waiter.
+                await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+                await _drain_and_wait_after_kill(process)
+                return {
+                    "success": False,
+                    "error": f"Command timed out after {timeout}s",
+                    "cwd": str(cwd_path),
+                    "shell": shell,
+                }
+
+            # Settle any cancelled/pending tasks before accessing results
+            all_tasks = [t for t in (stdout_task, stderr_task) if not t.done()]
+            if all_tasks:
+                await asyncio.gather(*all_tasks, return_exceptions=True)
+
+            def _task_result(task: asyncio.Task, fallback_chunks: list[bytes]) -> tuple[bytes, bool]:
+                if task.cancelled() or task.exception():
+                    data = b"".join(fallback_chunks)
+                    if len(data) > limit:
+                        return data[:limit], True
+                    return data, False
+                return task.result()
+
+            stdout_bytes, stdout_over = _task_result(stdout_task, stdout_chunks)
+            stderr_bytes, stderr_over = _task_result(stderr_task, stderr_chunks)
+
+            if stdout_over or stderr_over:
+                _kill_process_group(process.pid)
+                await _drain_and_wait_after_kill(process)
+            else:
+                wait_remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=wait_remaining)
+                except asyncio.TimeoutError:
+                    _kill_process_group(process.pid)
+                    await _drain_and_wait_after_kill(process)
+                    return {
+                        "success": False,
+                        "error": f"Command timed out after {timeout}s",
+                        "cwd": str(cwd_path),
+                        "shell": shell,
+                    }
+        except asyncio.CancelledError:
+            for task in (stdout_task, stderr_task):
+                if task is not None and not task.done():
+                    task.cancel()
             _kill_process_group(process.pid)
-            # Settle the cancelled readers so their StreamReader waiters are released
-            # before draining; otherwise _drain_pipe's read() would hit a pending waiter.
-            await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
-            await asyncio.gather(
-                _drain_pipe(process.stdout),
-                _drain_pipe(process.stderr),
-                return_exceptions=True,
-            )
+            raise
+        finally:
             try:
-                await process.wait()
-            except Exception:
+                self._active_processes.discard(process)
+            except TypeError:
                 pass
-            return {
-                "success": False,
-                "error": f"Command timed out after {timeout}s",
-                "cwd": str(cwd_path),
-                "shell": shell,
-            }
-
-        # Settle any cancelled/pending tasks before accessing results
-        all_tasks = [t for t in (stdout_task, stderr_task) if not t.done()]
-        if all_tasks:
-            await asyncio.gather(*all_tasks, return_exceptions=True)
-
-        def _task_result(task: asyncio.Task) -> tuple[bytes, bool]:
-            if task.cancelled() or task.exception():
-                return b"", False
-            return task.result()
-
-        stdout_bytes, stdout_over = _task_result(stdout_task)
-        stderr_bytes, stderr_over = _task_result(stderr_task)
-
-        if stdout_over or stderr_over:
-            _kill_process_group(process.pid)
-            await asyncio.gather(
-                _drain_pipe(process.stdout),
-                _drain_pipe(process.stderr),
-                return_exceptions=True,
-            )
-        await process.wait()
 
         stdout_truncated = stdout_over
         stderr_truncated = stderr_over

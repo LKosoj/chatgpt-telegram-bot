@@ -160,11 +160,10 @@ def test_text_improver_tool_list_and_assistant_prompt_optimization():
     registry = ChatModesRegistry(str(yaml_path))
 
     assert registry.get_mode_by_key("text_improver")["tools"] == [
-        "web_research", "ddg_web_search", "website_content", "prompt_perfect", "text_document_qa"
+        "web_research", "ddg_web_search", "website_content", "text_document_qa"
     ]
     prompt = registry.get_mode_by_key("assistant")["prompt_start"]
-    assert "Если пользователь явно просит улучшить промпт" in prompt
-    assert "верните переписанный промпт пользователю" in prompt
+    assert "Ясную просьбу выполняйте сразу, существенную неясность уточняйте." in prompt
     assert "При кратких или нечетких запросах используйте" not in prompt
 
 

@@ -1,8 +1,27 @@
+import asyncio
+import contextlib
 import logging
+import os
 import tempfile
 from typing import Dict, List
 
 from .plugin import Plugin
+
+logger = logging.getLogger(__name__)
+
+
+def _write_temp_audio(data: bytes, suffix: str) -> str:
+    temp_file_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
+            temp_file_path = temp_file.name
+            temp_file.write(data)
+        return temp_file_path
+    except Exception:
+        if temp_file_path:
+            with contextlib.suppress(OSError):
+                os.remove(temp_file_path)
+        raise
 
 
 class AutoTextToSpeech(Plugin):
@@ -27,18 +46,25 @@ class AutoTextToSpeech(Plugin):
         }]
 
     async def execute(self, function_name, helper, **kwargs) -> Dict:
+        text = (kwargs.get('text') or '').strip()
+        if not text:
+            return {"error": "Text is required"}
+
         try:
-            bytes, text_length = await helper.generate_speech(
-                text=kwargs['text'],
+            audio_buffer, _text_length = await helper.generate_speech(
+                text=text,
                 user_id=kwargs.get('user_id'),
             )
-            suffix = "." + helper.config.get('tts_response_format', 'wav')
-            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_file:
-                temp_file.write(bytes.getvalue())
-                temp_file_path = temp_file.name
+            fmt = (helper.config.get('tts_response_format') or 'wav').lstrip('.') or 'wav'
+            suffix = "." + fmt
+            temp_file_path = await asyncio.to_thread(
+                _write_temp_audio,
+                audio_buffer.getvalue(),
+                suffix,
+            )
         except Exception as e:
-            logging.exception(e)
-            return {"Result": "Exception: " + str(e)}
+            logger.exception("TTS generation failed")
+            return {"error": f"Exception: {e}"}
         return {
             'direct_result': {
                 'kind': 'file',

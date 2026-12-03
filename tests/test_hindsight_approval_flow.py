@@ -230,7 +230,7 @@ async def test_clear_memory_deletes_local_memory_artifacts(plugin):
         assert row["count"] == 0
 
 
-async def test_clear_memory_deletes_local_artifacts_when_remote_clear_fails(plugin):
+async def test_clear_memory_preserves_local_artifacts_when_remote_clear_fails(plugin):
     await _insert_candidate(plugin)
     plugin.client = FailingClearHindsight()
 
@@ -241,7 +241,7 @@ async def test_clear_memory_deletes_local_artifacts_when_remote_clear_fails(plug
         "SELECT COUNT(*) AS count FROM hindsight_memory_documents WHERE user_id = 42"
     )
     assert plugin.client.cleared == ["telegram-42"]
-    assert row["count"] == 0
+    assert row["count"] == 1
 
 
 async def test_clear_waits_for_inflight_approval_and_removes_local_doc(plugin):

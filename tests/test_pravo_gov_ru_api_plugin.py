@@ -104,7 +104,7 @@ async def test_search_resolves_references_and_formats_results(monkeypatch):
             "document_type": None,
             "signatory_authority": None,
             "publish_date": "01.05.2026",
-            "link": "http://publication.pravo.gov.ru/document/0001202605010001",
+            "link": "https://publication.pravo.gov.ru/document/0001202605010001",
         }
     ]
 
@@ -145,7 +145,7 @@ async def test_get_document_by_eo_number(monkeypatch):
 
     assert calls == [
         (
-            "http://publication.pravo.gov.ru/api/Document",
+            "https://publication.pravo.gov.ru/api/Document",
             {"eoNumber": "0001202605020002"},
         )
     ]
@@ -153,5 +153,127 @@ async def test_get_document_by_eo_number(monkeypatch):
     assert result["result"]["text"] == "Официальный текст"
     assert (
         result["result"]["link"]
-        == "http://publication.pravo.gov.ru/document/0001202605020002"
+        == "https://publication.pravo.gov.ru/document/0001202605020002"
     )
+
+
+@pytest.mark.asyncio
+async def test_unknown_raw_block_is_not_cached(monkeypatch):
+    calls = []
+    payloads = {
+        "/PublicBlocks": [{"code": "government", "name": "Правительство"}],
+        "/DocumentTypes": [{"id": "doc-type-id", "name": "Федеральный закон"}],
+        "/Documents": {"items": []},
+    }
+    monkeypatch.setattr(
+        pravo_module.httpx,
+        "AsyncClient",
+        _fake_async_client(calls, payloads),
+    )
+
+    await PravoGovRuAPIPlugin().execute(
+        "search_documents",
+        helper=None,
+        query="тест",
+        block="unknown-raw-block",
+        document_type="Федеральный закон",
+    )
+
+    assert all("unknown-raw-block" not in key for key in PravoGovRuAPIPlugin._reference_cache)
+
+
+@pytest.mark.asyncio
+async def test_reference_cache_ttl_and_size_limit(monkeypatch):
+    calls = []
+    payloads = {
+        "/DocumentTypes": [{"id": "doc-type-id", "name": "Федеральный закон"}],
+        "/Documents": {"items": []},
+    }
+    monkeypatch.setattr(
+        pravo_module.httpx,
+        "AsyncClient",
+        _fake_async_client(calls, payloads),
+    )
+    monkeypatch.setattr(PravoGovRuAPIPlugin, "REFERENCE_CACHE_TTL_SECONDS", 10.0)
+    monkeypatch.setattr(PravoGovRuAPIPlugin, "REFERENCE_CACHE_MAX_ENTRIES", 2)
+
+    now = 100.0
+    monkeypatch.setattr(pravo_module.time, "monotonic", lambda: now)
+
+    plugin = PravoGovRuAPIPlugin()
+    await plugin.execute("search_documents", helper=None, document_type="Федеральный закон")
+    # Second call within TTL hits cache
+    await plugin.execute("search_documents", helper=None, document_type="Федеральный закон")
+    doc_type_calls = [u for u, _ in calls if u.endswith("/DocumentTypes")]
+    assert len(doc_type_calls) == 1
+
+    # Advance past TTL -> refetches
+    now = 120.0
+    await plugin.execute("search_documents", helper=None, document_type="Федеральный закон")
+    doc_type_calls = [u for u, _ in calls if u.endswith("/DocumentTypes")]
+    assert len(doc_type_calls) == 2
+
+    # Enforce max entries
+    plugin._store_reference_cache("k1", [], 121.0)
+    plugin._store_reference_cache("k2", [], 122.0)
+    plugin._store_reference_cache("k3", [], 123.0)
+    assert len(PravoGovRuAPIPlugin._reference_cache) == 2
+
+
+@pytest.mark.asyncio
+async def test_response_size_limit_rejects_large_payload(monkeypatch):
+    class _LargeResponse:
+        headers = {"content-length": str(PravoGovRuAPIPlugin.MAX_RESPONSE_BYTES + 1)}
+        content = b"{}"
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {}
+
+    class _LargeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def get(self, url, params=None):
+            return _LargeResponse()
+
+    monkeypatch.setattr(pravo_module.httpx, "AsyncClient", _LargeClient)
+
+    result = await PravoGovRuAPIPlugin().execute(
+        "search_documents", helper=None, eo_number="0001202605020002"
+    )
+    assert "error" in result
+    assert "exceeds" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_format_document_truncates_long_text(monkeypatch):
+    long_text = "Я" * (PravoGovRuAPIPlugin.MAX_DOCUMENT_TEXT_CHARS + 500)
+    calls = []
+    payloads = {
+        "/Document": {
+            "complexName": "Длинный закон",
+            "eoNumber": "0001202605020003",
+            "text": long_text,
+        }
+    }
+    monkeypatch.setattr(
+        pravo_module.httpx,
+        "AsyncClient",
+        _fake_async_client(calls, payloads),
+    )
+
+    result = await PravoGovRuAPIPlugin().execute(
+        "search_documents", helper=None, eo_number="0001202605020003"
+    )
+
+    assert len(result["result"]["text"]) == PravoGovRuAPIPlugin.MAX_DOCUMENT_TEXT_CHARS
+    assert result["result"]["truncated"] is True

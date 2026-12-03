@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -15,6 +16,7 @@ import httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import filters
 
+from .background import BackgroundTask
 from .plugin import Plugin
 
 logger = logging.getLogger(__name__)
@@ -35,14 +37,15 @@ class TextDocumentQAPlugin(Plugin):
     def __init__(self, http_transport: httpx.AsyncBaseTransport | None = None):
         self.metadata_dir = os.path.join(os.path.dirname(__file__), "document_metadata")
         self.workspace_map_path = os.path.join(os.path.dirname(__file__), "anythingllm_workspaces.json")
-        os.makedirs(self.metadata_dir, exist_ok=True)
 
-        self.cleanup_task: asyncio.Task | None = None
         self.processing_tasks: Dict[str, asyncio.Task] = {}
         self.config = {"enable_quoting": False}
         self.max_document_age = 30 * 24 * 60 * 60
         self.warning_before_delete = 24 * 60 * 60
         self._http_transport = http_transport
+        self._http_client: httpx.AsyncClient | None = None
+        self._http_client_key: tuple[str, float, Any] | None = None
+        self._io_lock = asyncio.Lock()
         self.db = None
 
     def initialize(self, openai=None, bot=None, storage_root: str | None = None) -> None:
@@ -52,27 +55,38 @@ class TextDocumentQAPlugin(Plugin):
             os.makedirs(storage_root, exist_ok=True)
             self.metadata_dir = os.path.join(storage_root, "document_metadata")
             self.workspace_map_path = os.path.join(storage_root, "anythingllm_workspaces.json")
-            os.makedirs(self.metadata_dir, exist_ok=True)
+        os.makedirs(self.metadata_dir, exist_ok=True)
 
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        if loop and not self.cleanup_task:
-            self.cleanup_task = loop.create_task(self._cleanup_loop())
+    def get_background_tasks(self) -> List[BackgroundTask]:
+        return [
+            BackgroundTask(
+                name="cleanup",
+                interval_seconds=24 * 60 * 60,
+                coroutine_factory=self._cleanup_tick,
+            )
+        ]
+
+    async def _cleanup_tick(self, *, application=None) -> None:
+        bot = getattr(application, "bot", None) if application is not None else None
+        await self._cleanup_old_documents(bot=bot)
 
     async def close_async(self) -> None:
-        """Отменяет фоновую cleanup-задачу при shutdown плагина."""
-        task = self.cleanup_task
-        if task is None or task.done():
-            return
-        task.cancel()
-        try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            pass
-        finally:
-            self.cleanup_task = None
+        """Отменяет фоновые задачи обработки документов и закрывает HTTP-клиент при shutdown."""
+        tasks = [task for task in self.processing_tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self.processing_tasks.clear()
+
+        client = self._http_client
+        self._http_client = None
+        self._http_client_key = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                logger.exception("Failed to close AnythingLLM HTTP client")
 
     def get_source_name(self) -> str:
         return "TextDocumentQA"
@@ -280,11 +294,15 @@ class TextDocumentQAPlugin(Plugin):
 
                 docs_list = [self.t("text_doc_list_title")]
                 for doc in documents:
-                    docs_list.append(self.t("text_doc_list_item_name", file_name=doc["file_name"]))
+                    docs_list.append(
+                        self.t("text_doc_list_item_name", file_name=self._escape_markdown(doc["file_name"]))
+                    )
                     docs_list.append(self.t("text_doc_list_item_id", doc_id=doc["doc_id"]))
                     docs_list.append(self.t("text_doc_list_item_created", created_at=doc["created_at"]))
                     if doc.get("summary"):
-                        docs_list.append(self.t("text_doc_list_item_summary", summary=doc["summary"]))
+                        docs_list.append(
+                            self.t("text_doc_list_item_summary", summary=self._escape_markdown(doc["summary"]))
+                        )
                     docs_list.append(self.t("text_doc_list_item_commands"))
                     docs_list.append(self.t("text_doc_list_item_command_ask", doc_id=doc["doc_id"]))
                     docs_list.append(self.t("text_doc_list_item_command_delete", doc_id=doc["doc_id"]))
@@ -304,7 +322,7 @@ class TextDocumentQAPlugin(Plugin):
                 if not file_name:
                     return {"error": self.t("text_doc_generic_error", error="file_name is required")}
 
-                temp_id = hashlib.md5(str(time.time()).encode()).hexdigest()
+                temp_id = uuid.uuid4().hex
                 processing_task = asyncio.create_task(
                     self._process_document(
                         file_content=file_content,
@@ -317,7 +335,11 @@ class TextDocumentQAPlugin(Plugin):
                 self.processing_tasks[temp_id] = processing_task
 
                 return self._direct_text(
-                    self.t("text_doc_processing_started", file_name=file_name, temp_id=temp_id)
+                    self.t(
+                        "text_doc_processing_started",
+                        file_name=self._escape_markdown(file_name),
+                        temp_id=temp_id,
+                    )
                 )
 
             if function_name == "ask_question":
@@ -359,7 +381,7 @@ class TextDocumentQAPlugin(Plugin):
 
             if function_name == "set_rag_mode":
                 enabled = self._coerce_rag_enabled(kwargs.get("enabled"))
-                self.set_rag_enabled(chat_id, enabled)
+                await self.set_rag_enabled_async(chat_id, enabled)
                 return self._direct_text(
                     self.t("text_doc_rag_enabled" if enabled else "text_doc_rag_disabled")
                 )
@@ -409,9 +431,9 @@ class TextDocumentQAPlugin(Plugin):
             await query.message.delete()
             return
         if action == "enable":
-            self.set_rag_enabled(chat_id, True)
+            await self.set_rag_enabled_async(chat_id, True)
         elif action == "disable":
-            self.set_rag_enabled(chat_id, False)
+            await self.set_rag_enabled_async(chat_id, False)
         elif action == "list":
             result = await self.execute("list_documents", helper=None, chat_id=chat_id)
             value = result.get("direct_result", {}).get("value", str(result))
@@ -430,7 +452,7 @@ class TextDocumentQAPlugin(Plugin):
 
     async def handle_rag_prompt(self, prompt: str, update, context, helper=None, bot=None, **kwargs):
         chat_id = str(update.effective_chat.id)
-        if not await asyncio.to_thread(self.is_rag_enabled, chat_id):
+        if not await self.is_rag_enabled_async(chat_id):
             return False
         return await self.execute(
             "ask_workspace",
@@ -444,11 +466,12 @@ class TextDocumentQAPlugin(Plugin):
         if self._configuration_error():
             return None
         chat_id = str(update.effective_chat.id)
-        if not await asyncio.to_thread(self.is_rag_enabled, chat_id):
+        if not await self.is_rag_enabled_async(chat_id):
             return None
 
         document = update.message.document
-        logger.info("Получен документ: %s, mime_type: %s", document.file_name, document.mime_type)
+        file_name = document.file_name or ""
+        logger.info("Получен документ: %s, mime_type: %s", file_name, document.mime_type)
 
         supported_mimes = [
             "text/plain",
@@ -460,7 +483,7 @@ class TextDocumentQAPlugin(Plugin):
             "text/markdown",
         ]
         supported_extensions = [".txt", ".doc", ".docx", ".pdf", ".rtf", ".odt", ".md"]
-        file_extension = os.path.splitext(document.file_name)[1].lower()
+        file_extension = os.path.splitext(file_name)[1].lower() if file_name else ""
 
         if document.mime_type not in supported_mimes and file_extension not in supported_extensions:
             await update.message.reply_text(
@@ -478,11 +501,12 @@ class TextDocumentQAPlugin(Plugin):
         file_content = await file.download_as_bytearray()
         logger.info("Файл успешно скачан, размер: %s байт", len(file_content))
 
+        resolved_name = file_name or f"document_{document.file_id}{mimetypes.guess_extension(document.mime_type or '') or '.txt'}"
         return await self.execute(
             "upload_document",
             getattr(self, "openai", None),
             file_content=file_content,
-            file_name=document.file_name,
+            file_name=resolved_name,
             chat_id=str(update.effective_chat.id),
             update=update,
         )
@@ -514,18 +538,27 @@ class TextDocumentQAPlugin(Plugin):
             response = self._direct_text(
                 self.t(
                     "text_doc_processed_message",
-                    file_name=file_name,
-                    summary=metadata["summary"],
+                    file_name=self._escape_markdown(file_name),
+                    summary=self._escape_markdown(metadata["summary"]),
                     doc_id=doc_id,
                 )
             )
             await self._send_direct_result(update, response)
         except Exception as e:
             logger.exception("Error processing document with AnythingLLM")
-            await self._send_direct_result(
-                update,
-                self._direct_text(self.t("text_doc_processing_error", file_name=file_name, error=str(e))),
-            )
+            try:
+                await self._send_direct_result(
+                    update,
+                    self._direct_text(
+                        self.t(
+                            "text_doc_processing_error",
+                            file_name=self._escape_markdown(file_name),
+                            error=self._escape_markdown(str(e)),
+                        )
+                    ),
+                )
+            except Exception:
+                logger.exception("Failed to send document processing error notification")
         finally:
             self.processing_tasks.pop(temp_id, None)
 
@@ -546,16 +579,40 @@ class TextDocumentQAPlugin(Plugin):
         return os.getenv("ANYTHINGLLM_API_KEY", "")
 
     def _timeout(self) -> float:
-        return float(os.getenv("ANYTHINGLLM_TIMEOUT", "120"))
+        raw = os.getenv("ANYTHINGLLM_TIMEOUT", "120")
+        try:
+            value = float(raw)
+            if value > 0:
+                return value
+        except (ValueError, TypeError):
+            pass
+        logger.warning("Invalid ANYTHINGLLM_TIMEOUT=%r, falling back to 120.0", raw)
+        return 120.0
 
     def _chat_mode(self) -> str:
         return os.getenv("ANYTHINGLLM_CHAT_MODE", "query")
 
     def _top_n(self) -> int:
-        return int(os.getenv("ANYTHINGLLM_TOP_N", "6"))
+        raw = os.getenv("ANYTHINGLLM_TOP_N", "6")
+        try:
+            value = int(raw)
+            if value > 0:
+                return value
+        except (ValueError, TypeError):
+            pass
+        logger.warning("Invalid ANYTHINGLLM_TOP_N=%r, falling back to 6", raw)
+        return 6
 
     def _similarity_threshold(self) -> float:
-        return float(os.getenv("ANYTHINGLLM_SIMILARITY_THRESHOLD", "0.25"))
+        raw = os.getenv("ANYTHINGLLM_SIMILARITY_THRESHOLD", "0.25")
+        try:
+            value = float(raw)
+            if 0.0 <= value <= 1.0:
+                return value
+        except (ValueError, TypeError):
+            pass
+        logger.warning("Invalid ANYTHINGLLM_SIMILARITY_THRESHOLD=%r, falling back to 0.25", raw)
+        return 0.25
 
     def _vector_search_mode(self) -> str:
         return os.getenv("ANYTHINGLLM_VECTOR_SEARCH_MODE", "rerank")
@@ -575,6 +632,24 @@ class TextDocumentQAPlugin(Plugin):
     def _document_id(self, chat_id: str, location: str) -> str:
         return hashlib.md5(f"{chat_id}:{location}".encode()).hexdigest()
 
+    async def _get_http_client(self) -> httpx.AsyncClient:
+        key = (self._base_url(), self._timeout(), self._http_transport)
+        if self._http_client is not None and not self._http_client.is_closed and self._http_client_key == key:
+            return self._http_client
+        old_client = self._http_client
+        self._http_client = httpx.AsyncClient(
+            base_url=key[0],
+            timeout=key[1],
+            transport=key[2],
+        )
+        self._http_client_key = key
+        if old_client is not None and not old_client.is_closed:
+            try:
+                await old_client.aclose()
+            except Exception:
+                logger.exception("Failed to close previous AnythingLLM HTTP client")
+        return self._http_client
+
     async def _request(self, method: str, path: str, **kwargs) -> Dict:
         error = self._configuration_error()
         if error:
@@ -582,12 +657,8 @@ class TextDocumentQAPlugin(Plugin):
 
         headers = dict(kwargs.pop("headers", {}) or {})
         headers["Authorization"] = f"Bearer {self._api_key()}"
-        async with httpx.AsyncClient(
-            base_url=self._base_url(),
-            timeout=self._timeout(),
-            transport=self._http_transport,
-        ) as client:
-            response = await client.request(method, path, headers=headers, **kwargs)
+        client = await self._get_http_client()
+        response = await client.request(method, path, headers=headers, **kwargs)
 
         if response.status_code >= 400:
             raise AnythingLLMError(
@@ -605,7 +676,8 @@ class TextDocumentQAPlugin(Plugin):
         return payload
 
     async def _ensure_workspace(self, chat_id: str) -> str:
-        workspace_map = self._load_workspace_map()
+        async with self._io_lock:
+            workspace_map = await asyncio.to_thread(self._load_workspace_map)
         cached_slug = workspace_map.get(str(chat_id))
         if cached_slug and await self._workspace_exists(cached_slug):
             return cached_slug
@@ -614,8 +686,10 @@ class TextDocumentQAPlugin(Plugin):
         for workspace in await self._list_workspaces():
             if workspace.get("name") == name:
                 slug = workspace["slug"]
-                workspace_map[str(chat_id)] = slug
-                self._save_workspace_map(workspace_map)
+                async with self._io_lock:
+                    fresh_map = await asyncio.to_thread(self._load_workspace_map)
+                    fresh_map[str(chat_id)] = slug
+                    await asyncio.to_thread(self._save_workspace_map, fresh_map)
                 return slug
 
         payload = {
@@ -630,8 +704,10 @@ class TextDocumentQAPlugin(Plugin):
         slug = workspace.get("slug")
         if not slug:
             raise AnythingLLMError("AnythingLLM workspace creation response did not include slug")
-        workspace_map[str(chat_id)] = slug
-        self._save_workspace_map(workspace_map)
+        async with self._io_lock:
+            fresh_map = await asyncio.to_thread(self._load_workspace_map)
+            fresh_map[str(chat_id)] = slug
+            await asyncio.to_thread(self._save_workspace_map, fresh_map)
         return slug
 
     async def _workspace_exists(self, slug: str) -> bool:
@@ -680,97 +756,126 @@ class TextDocumentQAPlugin(Plugin):
             )
             await self._request("DELETE", "/v1/system/remove-documents", json={"names": [location]})
         metadata_path = self._metadata_path(doc_id)
-        if metadata_path.exists():
-            metadata_path.unlink()
+        async with self._io_lock:
+            def _unlink_if_exists() -> None:
+                if metadata_path.exists():
+                    metadata_path.unlink()
+            await asyncio.to_thread(_unlink_if_exists)
 
     async def _get_user_documents(self, chat_id: str) -> List[Dict]:
         chat_id = str(chat_id)
-        documents = []
-        for metadata_path in self._metadata_files():
-            try:
-                metadata = self._load_json_file(metadata_path)
-            except Exception as exc:
-                logger.error("Failed to read document metadata %s: %s", metadata_path, exc)
-                continue
 
-            if metadata.get("backend") != "anythingllm":
-                continue
-            if str(metadata.get("owner_chat_id")) != chat_id:
-                continue
+        def _collect() -> List[Dict]:
+            documents = []
+            for metadata_path in self._metadata_files():
+                try:
+                    metadata = self._load_json_file(metadata_path)
+                except Exception as exc:
+                    logger.error("Failed to read document metadata %s: %s", metadata_path, exc)
+                    continue
 
-            created_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(metadata["created_at"]))
-            documents.append({
-                "doc_id": metadata["doc_id"],
-                "file_name": metadata["file_name"],
-                "created_at": created_at,
-                "summary": metadata.get("summary", ""),
-            })
+                if metadata.get("backend") != "anythingllm":
+                    continue
+                if str(metadata.get("owner_chat_id")) != chat_id:
+                    continue
 
-        documents.sort(key=lambda x: x["created_at"], reverse=True)
-        return documents
+                created_at = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(metadata["created_at"]))
+                documents.append({
+                    "doc_id": metadata["doc_id"],
+                    "file_name": metadata["file_name"],
+                    "created_at": created_at,
+                    "summary": metadata.get("summary", ""),
+                })
+
+            documents.sort(key=lambda x: x["created_at"], reverse=True)
+            return documents
+
+        async with self._io_lock:
+            return await asyncio.to_thread(_collect)
 
     async def _touch_documents(self, chat_id: str) -> None:
         chat_id = str(chat_id)
-        for metadata_path in self._metadata_files():
-            try:
-                metadata = self._load_json_file(metadata_path)
-            except Exception as exc:
-                logger.error("Failed to read document metadata %s: %s", metadata_path, exc)
-                continue
-            if metadata.get("backend") != "anythingllm" or str(metadata.get("owner_chat_id")) != chat_id:
-                continue
-            metadata["last_accessed"] = time.time()
-            metadata["warning_sent"] = False
-            with metadata_path.open("w", encoding="utf-8") as f:
-                json.dump(metadata, f, ensure_ascii=False)
+
+        def _touch_all() -> None:
+            now = time.time()
+            for metadata_path in self._metadata_files():
+                try:
+                    metadata = self._load_json_file(metadata_path)
+                except Exception as exc:
+                    logger.error("Failed to read document metadata %s: %s", metadata_path, exc)
+                    continue
+                if metadata.get("backend") != "anythingllm" or str(metadata.get("owner_chat_id")) != chat_id:
+                    continue
+                metadata["last_accessed"] = now
+                metadata["warning_sent"] = False
+                self._write_json_atomic(metadata_path, metadata)
+
+        async with self._io_lock:
+            await asyncio.to_thread(_touch_all)
 
     async def _get_document_metadata(self, doc_id: str, chat_id: str) -> Dict | None:
         chat_id = str(chat_id)
         metadata_path = self._metadata_path(doc_id)
-        if not metadata_path.exists():
-            return None
-        metadata = self._load_json_file(metadata_path)
-        if metadata.get("backend") != "anythingllm":
-            return None
-        if str(metadata.get("owner_chat_id")) != chat_id:
-            return None
-        return metadata
+
+        def _read() -> Dict | None:
+            if not metadata_path.exists():
+                return None
+            metadata = self._load_json_file(metadata_path)
+            if metadata.get("backend") != "anythingllm":
+                return None
+            if str(metadata.get("owner_chat_id")) != chat_id:
+                return None
+            return metadata
+
+        async with self._io_lock:
+            return await asyncio.to_thread(_read)
 
     async def _save_document_metadata(self, doc_id: str, metadata: Dict) -> None:
         metadata_path = self._metadata_path(doc_id)
-        with metadata_path.open("w", encoding="utf-8") as f:
-            json.dump(metadata, f, ensure_ascii=False)
+        async with self._io_lock:
+            await asyncio.to_thread(self._write_json_atomic, metadata_path, metadata)
 
     async def _update_last_access(self, doc_id: str):
         try:
             metadata_path = self._metadata_path(doc_id)
-            if not metadata_path.exists():
-                return
-            metadata = self._load_json_file(metadata_path)
-            metadata["last_accessed"] = time.time()
-            metadata["warning_sent"] = False
-            with metadata_path.open("w", encoding="utf-8") as f:
-                json.dump(metadata, f, ensure_ascii=False)
+
+            def _update() -> None:
+                if not metadata_path.exists():
+                    return
+                metadata = self._load_json_file(metadata_path)
+                metadata["last_accessed"] = time.time()
+                metadata["warning_sent"] = False
+                self._write_json_atomic(metadata_path, metadata)
+
+            async with self._io_lock:
+                await asyncio.to_thread(_update)
         except Exception as e:
             logger.error("Failed to update document access time: %s", e)
 
-    async def _cleanup_loop(self):
-        while True:
-            try:
-                await self._cleanup_old_documents()
-            except Exception as e:
-                logger.error("Failed to cleanup old documents: %s", e)
-            await asyncio.sleep(24 * 60 * 60)
-
-    async def _cleanup_old_documents(self):
+    async def _cleanup_old_documents(self, bot=None):
         current_time = time.time()
         deleted_count = 0
-        for metadata_path in self._metadata_files():
-            doc_id = metadata_path.stem
-            try:
-                metadata = self._load_json_file(metadata_path)
-                if metadata.get("backend") != "anythingllm":
+
+        def _snapshot() -> List[tuple[str, Dict]]:
+            items: List[tuple[str, Dict]] = []
+            for metadata_path in self._metadata_files():
+                doc_id = metadata_path.stem
+                if not re.fullmatch(r"[0-9a-f]{32}", doc_id):
                     continue
+                try:
+                    metadata = self._load_json_file(metadata_path)
+                except Exception as exc:
+                    logger.error("Failed to read metadata for cleanup %s: %s", doc_id, exc)
+                    continue
+                if metadata.get("backend") == "anythingllm":
+                    items.append((doc_id, metadata))
+            return items
+
+        async with self._io_lock:
+            items = await asyncio.to_thread(_snapshot)
+
+        for doc_id, metadata in items:
+            try:
                 last_accessed = metadata.get("last_accessed", metadata["created_at"])
                 time_since_last_access = current_time - last_accessed
 
@@ -779,7 +884,7 @@ class TextDocumentQAPlugin(Plugin):
                     and time_since_last_access <= self.max_document_age
                     and not metadata.get("warning_sent", False)
                 ):
-                    await self._send_deletion_warning(metadata, doc_id)
+                    await self._send_deletion_warning(metadata, doc_id, bot=bot)
                 elif time_since_last_access > self.max_document_age:
                     await self._delete_document(doc_id, metadata)
                     deleted_count += 1
@@ -789,21 +894,37 @@ class TextDocumentQAPlugin(Plugin):
         if deleted_count > 0:
             logger.info("Deleted %s expired AnythingLLM documents", deleted_count)
 
-    async def _send_deletion_warning(self, metadata: Dict, doc_id: str):
+    async def _send_deletion_warning(self, metadata: Dict, doc_id: str, bot=None):
         try:
+            target_bot = bot or getattr(self, "bot", None)
             chat_id = metadata.get("owner_chat_id")
-            file_name = metadata.get("file_name")
-            warning_message = self._direct_text(
-                self.t("text_doc_deletion_warning", file_name=file_name, doc_id=doc_id)
+            if target_bot is None or chat_id is None:
+                logger.warning("Cannot send deletion warning for %s: bot or chat_id missing", doc_id)
+                return
+            file_name = self._escape_markdown(metadata.get("file_name") or "")
+            warning_text = self.t("text_doc_deletion_warning", file_name=file_name, doc_id=doc_id)
+            await target_bot.send_message(
+                chat_id=chat_id,
+                text=warning_text,
+                parse_mode="Markdown",
             )
-            update = type("Update", (), {"effective_chat": type("Chat", (), {"id": chat_id})})()
-            from ..utils import handle_direct_result
-            await handle_direct_result(self.config, update, warning_message)
             metadata["warning_sent"] = True
-            with self._metadata_path(doc_id).open("w", encoding="utf-8") as f:
-                json.dump(metadata, f, ensure_ascii=False)
+            await self._mark_warning_sent(doc_id)
         except Exception as e:
             logger.error("Failed to send document deletion warning: %s", e)
+
+    async def _mark_warning_sent(self, doc_id: str) -> None:
+        metadata_path = self._metadata_path(doc_id)
+
+        def _update() -> None:
+            if not metadata_path.exists():
+                return
+            current = self._load_json_file(metadata_path)
+            current["warning_sent"] = True
+            self._write_json_atomic(metadata_path, current)
+
+        async with self._io_lock:
+            await asyncio.to_thread(_update)
 
     def _metadata_path(self, doc_id: str) -> Path:
         if not re.fullmatch(r"[0-9a-f]{32}", doc_id):
@@ -828,8 +949,26 @@ class TextDocumentQAPlugin(Plugin):
         return data if isinstance(data, dict) else {}
 
     def _save_workspace_map(self, workspace_map: Dict[str, str]) -> None:
-        with Path(self.workspace_map_path).open("w", encoding="utf-8") as f:
-            json.dump(workspace_map, f, ensure_ascii=False)
+        self._write_json_atomic(Path(self.workspace_map_path), workspace_map)
+
+    def _write_json_atomic(self, path: Path, data: Any) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            with tmp_path.open("w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp_path, path)
+        except Exception:
+            if tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+
+    @staticmethod
+    def _escape_markdown(text: str) -> str:
+        return re.sub(r"([_*`\[])", r"\\\1", str(text))
 
     def _get_chat_settings(self, chat_id: str) -> Dict[str, Any]:
         get_chat_settings = getattr(getattr(self, "db", None), "get_chat_settings", None)
@@ -843,6 +982,20 @@ class TextDocumentQAPlugin(Plugin):
         if not callable(save_chat_settings):
             raise RuntimeError("Chat settings storage is not available")
         save_chat_settings(str(chat_id), settings)
+
+    async def _get_chat_settings_async(self, chat_id: str) -> Dict[str, Any]:
+        get_async = getattr(getattr(self, "db", None), "get_chat_settings_async", None)
+        if callable(get_async):
+            settings = await get_async(str(chat_id)) or {}
+            return settings if isinstance(settings, dict) else {}
+        return await asyncio.to_thread(self._get_chat_settings, chat_id)
+
+    async def _save_chat_settings_async(self, chat_id: str, settings: Dict[str, Any]) -> None:
+        save_async = getattr(getattr(self, "db", None), "save_chat_settings_async", None)
+        if callable(save_async):
+            await save_async(str(chat_id), settings)
+            return
+        await asyncio.to_thread(self._save_chat_settings, chat_id, settings)
 
     def is_rag_enabled(self, chat_id: str) -> bool:
         try:
@@ -858,18 +1011,34 @@ class TextDocumentQAPlugin(Plugin):
         settings[self.RAG_MODE_SETTING] = normalized
         self._save_chat_settings(chat_id, settings)
 
+    async def is_rag_enabled_async(self, chat_id: str) -> bool:
+        try:
+            settings = await self._get_chat_settings_async(chat_id)
+        except RuntimeError as exc:
+            logger.error("Cannot read RAG mode for chat %s: %s", chat_id, exc)
+            return False
+        return self._coerce_rag_enabled(settings.get(self.RAG_MODE_SETTING, False))
+
+    async def set_rag_enabled_async(self, chat_id: str, enabled: bool) -> None:
+        normalized = self._coerce_rag_enabled(enabled)
+        settings = await self._get_chat_settings_async(chat_id)
+        settings[self.RAG_MODE_SETTING] = normalized
+        await self._save_chat_settings_async(chat_id, settings)
+
     async def _rag_status_text(self, chat_id: str) -> str:
         documents = await self._get_user_documents(chat_id)
-        status = self.t("text_doc_rag_status_on" if self.is_rag_enabled(chat_id) else "text_doc_rag_status_off")
+        enabled = await self.is_rag_enabled_async(chat_id)
+        status = self.t("text_doc_rag_status_on" if enabled else "text_doc_rag_status_off")
         return self.t("text_doc_rag_status", status=status, count=len(documents))
 
     async def _rag_menu_text(self, chat_id: str) -> str:
         documents = await self._get_user_documents(chat_id)
-        status = self.t("text_doc_rag_status_on" if self.is_rag_enabled(chat_id) else "text_doc_rag_status_off")
+        enabled = await self.is_rag_enabled_async(chat_id)
+        status = self.t("text_doc_rag_status_on" if enabled else "text_doc_rag_status_off")
         return self.t("text_doc_rag_menu", status=status, count=len(documents))
 
     async def _rag_menu_markup(self, chat_id: str) -> InlineKeyboardMarkup:
-        enabled = self.is_rag_enabled(chat_id)
+        enabled = await self.is_rag_enabled_async(chat_id)
         toggle_action = "disable" if enabled else "enable"
         toggle_key = "text_doc_rag_button_disable" if enabled else "text_doc_rag_button_enable"
         return InlineKeyboardMarkup([

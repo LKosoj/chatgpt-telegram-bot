@@ -13,7 +13,6 @@ from bot.agent_delivery import send_agent_response
 from bot.artifact_paths import is_deliverable
 from bot.database import Database
 from bot.plugins.agent_tools import AgentToolsPlugin
-from bot.plugins.ask_your_pdf import AskYourPDFPlugin
 from bot.plugins.codeinterpreter import CodeInterpreterPlugin
 from bot.plugins.stable_diffusion import StableDiffusionPlugin
 from bot.request_context import RequestContext
@@ -398,68 +397,8 @@ async def test_resolve_session_file_path_missing_and_passthrough(isolated_db):
 
 
 # ---------------------------------------------------------------------------
-# Plugin integrations: AskYourPDF, CodeInterpreter, AgentTools.deliver_to_user
+# Plugin integrations: CodeInterpreter, AgentTools.deliver_to_user
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_ask_your_pdf_resolves_short_id_and_allows_session_file_path(isolated_db, monkeypatch):
-    db, storage_root = isolated_db
-    session_id = db.create_session(user_id=42)
-
-    cached_pdf = session_file_path(session_id, "F1", "contract.pdf", storage_root=storage_root)
-    cached_pdf.write_bytes(b"%PDF-1.4 fake content")
-    await db.register_session_file_async(
-        session_id=session_id,
-        chat_id=100,
-        user_id=42,
-        kind="document",
-        origin="user_upload",
-        local_path=str(cached_pdf),
-        file_name="contract.pdf",
-        mime_type="application/pdf",
-    )
-
-    plugin = AskYourPDFPlugin()
-    plugin.initialize(storage_root=str(storage_root))
-    assert plugin._is_path_in_controlled_storage(str(cached_pdf), session_id=session_id) is True
-
-    monkeypatch.setattr(plugin, "_extract_pdf_text", lambda path: "Clause 1: Total amount is $500.")
-    helper = _make_helper(db, storage_root)
-
-    res = await plugin.execute(
-        "analyze_pdf",
-        helper,
-        file_path="F1",
-        query="What is the total amount?",
-        user_id=42,
-        chat_id=100,
-        session_id=session_id,
-    )
-    assert res["result"] == "PDF summary result"
-    helper.ask.assert_awaited_once()
-
-    upload_res = await plugin.execute(
-        "upload_pdf",
-        helper,
-        file_path="f1",
-        user_id=42,
-        chat_id=100,
-        session_id=session_id,
-    )
-    assert upload_res["direct_result"]["value"] == str(cached_pdf)
-
-    missing_res = await plugin.execute(
-        "analyze_pdf",
-        helper,
-        file_path="F99",
-        query="summary",
-        user_id=42,
-        chat_id=100,
-        session_id=session_id,
-    )
-    assert "error" in missing_res
-    assert "F99" in missing_res["error"]
 
 
 @pytest.mark.asyncio
@@ -636,23 +575,7 @@ async def test_request_context_session_id_cannot_be_overridden_by_tool_kwargs(is
     helper.inspect_image_bytes = AsyncMock(return_value="leaked")
     own_ctx = RequestContext(session_id=own_session, chat_id=100, user_id=42)
 
-    # 1. AskYourPDFPlugin
-    pdf_plugin = AskYourPDFPlugin()
-    pdf_plugin.initialize(storage_root=str(storage_root))
-    pdf_res = await pdf_plugin.execute(
-        "analyze_pdf",
-        helper,
-        file_path="F1",
-        query="leak",
-        session_id=victim_session,
-        request_context=own_ctx,
-        chat_id=100,
-        user_id=42,
-    )
-    assert "error" in pdf_res
-    assert "F1" in pdf_res["error"]
-
-    # 2. CodeInterpreterPlugin
+    # 1. CodeInterpreterPlugin
     ci_plugin = CodeInterpreterPlugin()
     ci_plugin.initialize(storage_root=str(storage_root))
     ci_res = await ci_plugin.execute(
@@ -694,11 +617,11 @@ async def test_request_context_session_id_cannot_be_overridden_by_tool_kwargs(is
         chat_id=100,
         user_id=42,
     )
-    assert "not found" in sd_res["result"].lower()
+    assert "not found" in sd_res["error"].lower()
     helper.inspect_image_bytes.assert_not_awaited()
 
 
-def test_cross_session_file_paths_rejected_by_is_deliverable_and_ask_your_pdf(isolated_db):
+def test_cross_session_file_paths_rejected_by_is_deliverable(isolated_db):
     _db, storage_root = isolated_db
     other_file = session_file_path("other-session", "F1", "secret.pdf", storage_root=storage_root)
     other_file.write_bytes(b"%PDF-1.4 secret")
@@ -722,13 +645,6 @@ def test_cross_session_file_paths_rejected_by_is_deliverable_and_ask_your_pdf(is
     )
     assert allowed_own is True
     assert reason_own is None
-
-    # AskYourPDFPlugin._is_path_in_controlled_storage enforces session boundary
-    pdf_plugin = AskYourPDFPlugin()
-    pdf_plugin.initialize(storage_root=str(storage_root))
-    assert pdf_plugin._is_path_in_controlled_storage(str(other_file), session_id="own-session") is False
-    assert pdf_plugin._is_path_in_controlled_storage(str(other_file), session_id=None) is False
-    assert pdf_plugin._is_path_in_controlled_storage(str(own_file), session_id="own-session") is True
 
 
 @pytest.mark.asyncio
@@ -932,31 +848,7 @@ async def test_session_id_none_with_chat_id_fallback_passes_path_checks(isolated
 
     helper = _make_helper(db, storage_root)
 
-    # 1. AskYourPDFPlugin with session_id=None, chat_id=555
-    pdf_plugin = AskYourPDFPlugin()
-    pdf_plugin.initialize(storage_root=str(storage_root))
-    monkeypatch.setattr(pdf_plugin, "_extract_pdf_text", lambda path: "Invoice #123")
-
-    analyze_res = await pdf_plugin.execute(
-        "analyze_pdf",
-        helper,
-        file_path="F1",
-        query="invoice number?",
-        chat_id=555,
-        user_id=555,
-    )
-    assert analyze_res.get("result") == "PDF summary result"
-
-    upload_res = await pdf_plugin.execute(
-        "upload_pdf",
-        helper,
-        file_path="F1",
-        chat_id=555,
-        user_id=555,
-    )
-    assert upload_res["direct_result"]["value"] == str(cached_pdf)
-
-    # 2. AgentToolsPlugin._deliver_to_user with session_id=None, chat_id=555
+    # AgentToolsPlugin._deliver_to_user with session_id=None, chat_id=555
     agent_plugin = AgentToolsPlugin()
     agent_plugin.initialize(storage_root=str(storage_root))
     deliv_res = await agent_plugin._deliver_to_user(
