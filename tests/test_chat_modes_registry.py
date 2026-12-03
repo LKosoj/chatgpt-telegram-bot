@@ -155,16 +155,21 @@ def test_skills_agent_mode_is_registered():
     assert "не делайте черновую работу в parent-контексте" in mode["prompt_start"]
 
 
-def test_text_improver_tool_list_and_assistant_prompt_optimization():
+def test_chat_modes_contains_expected_five_modes_and_clean_assistant_prompt():
     yaml_path = Path(__file__).resolve().parents[1] / "bot" / "chat_modes.yml"
     registry = ChatModesRegistry(str(yaml_path))
 
-    assert registry.get_mode_by_key("text_improver")["tools"] == [
-        "web_research", "ddg_web_search", "website_content", "text_document_qa"
-    ]
+    assert set(registry.all_modes().keys()) == {
+        "assistant",
+        "skills_agent",
+        "school_tutor",
+        "english_tutor",
+        "psychologist",
+    }
     prompt = registry.get_mode_by_key("assistant")["prompt_start"]
     assert "Ясную просьбу выполняйте сразу, существенную неясность уточняйте." in prompt
     assert "При кратких или нечетких запросах используйте" not in prompt
+    assert "Code Assistant" not in prompt
 
 
 def test_skills_agent_has_force_non_stream_first_turn_flag():
@@ -226,7 +231,7 @@ def test_web_search_rules_shared_block_appears_once_in_real_yaml():
         if isinstance(mode_data, dict)
     )
 
-    assert occurrences == 23
+    assert occurrences == 4
     assert all(
         "{{shared:web_search_rules}}" not in mode_data.get("prompt_start", "")
         for mode_data in modes.values()
