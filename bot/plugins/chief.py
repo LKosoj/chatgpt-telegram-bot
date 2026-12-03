@@ -149,7 +149,7 @@ class ChiefPlugin(Plugin):
     async def _parse_with_retry(self, user_query: str, helper, user_id: int, retries=3) -> Tuple[Optional[Dict], int]:
         """Парсит запрос пользователя с несколькими попытками"""
         prompt = f"""Проанализируй запрос пользователя о приготовлении блюда и верни только JSON с такими полями:
-        - ingredients: массив основных ингредиентов для поиска рецепта
+        - ingredients: массив основных ингредиентов для поиска рецепта, на английском языке (поиск Edamam работает только по-английски)
         - max_time: примерное время приготовления в минутах (от 1 до 360)
         - meal_type: тип приема пищи (breakfast/lunch/dinner/dessert/snack/other)
         - dietary_restrictions: массив диетических ограничений (vegetarian/vegan/gluten-free/dairy-free/kosher/halal)
@@ -294,7 +294,7 @@ class ChiefPlugin(Plugin):
             "app_id": self.edamam_app_id,
             "app_key": self.edamam_app_key,
             "q": query_text,
-            "field": ["label", "url", "ingredientLines", "totalTime", "cuisineType"],
+            "field": ["label", "url", "ingredientLines", "totalTime", "cuisineType", "image"],
             "random": "true"
         }
 
@@ -336,48 +336,51 @@ class ChiefPlugin(Plugin):
         logging.info("Searching recipes with params: %s", safe_log_params)
         request_timeout = aiohttp.ClientTimeout(total=self._api_timeout)
 
-        try:
+        async def _fetch(request_params: Dict) -> Dict:
             async with self.session.get(
                 base_url,
-                params=query_params,
+                params=request_params,
                 headers=headers,
                 timeout=request_timeout,
             ) as response:
                 response.raise_for_status()
-                data = await response.json()
-                
-                if not data.get('hits'):
-                    logging.warning("No recipes found with original params, trying simplified search")
-                    # Упрощаем запрос при отсутствии результатов
-                    simplified_params = {
-                        "type": "public",
-                        "app_id": self.edamam_app_id,
-                        "app_key": self.edamam_app_key,
-                        "q": "healthy",
-                        "field": ["label", "url", "ingredientLines", "totalTime", "cuisineType"],
-                        "random": "true"
-                    }
-                    if query_params.get("health"):
-                        simplified_params["health"] = list(query_params["health"])
-                    if query_params.get("excluded"):
-                        simplified_params["excluded"] = list(query_params["excluded"])
-                    
-                    async with self.session.get(
-                        base_url,
-                        params=simplified_params,
-                        headers=headers,
-                        timeout=request_timeout,
-                    ) as response:
-                        response.raise_for_status()
-                        data = await response.json()
-                
-                recipes = data.get('hits', [])
-                logging.info(f"Found {len(recipes)} recipes")
-                
-                # Кэшируем результаты
-                self._cache_recipes(cache_key, recipes)
-                return recipes
-                
+                return await response.json()
+
+        try:
+            data = await _fetch(query_params)
+
+            if not data.get('hits') and ("time" in query_params or "mealType" in query_params):
+                logging.warning("No recipes found with original params, retrying without time and meal type")
+                # Сначала ослабляем фильтры, но сохраняем ингредиенты из запроса
+                relaxed_params = {
+                    k: v for k, v in query_params.items() if k not in ("time", "mealType")
+                }
+                data = await _fetch(relaxed_params)
+
+            if not data.get('hits'):
+                logging.warning("No recipes found, falling back to random healthy recipes")
+                # Ничего не нашли по ингредиентам — отдаём случайные рецепты
+                simplified_params = {
+                    "type": "public",
+                    "app_id": self.edamam_app_id,
+                    "app_key": self.edamam_app_key,
+                    "q": "healthy",
+                    "field": ["label", "url", "ingredientLines", "totalTime", "cuisineType", "image"],
+                    "random": "true"
+                }
+                if query_params.get("health"):
+                    simplified_params["health"] = list(query_params["health"])
+                if query_params.get("excluded"):
+                    simplified_params["excluded"] = list(query_params["excluded"])
+                data = await _fetch(simplified_params)
+
+            recipes = data.get('hits', [])
+            logging.info(f"Found {len(recipes)} recipes")
+            
+            # Кэшируем результаты
+            self._cache_recipes(cache_key, recipes)
+            return recipes
+            
         except asyncio.TimeoutError:
             logging.error("API request timed out")
             raise TimeoutError("Превышено время ожидания ответа от API")
@@ -616,15 +619,35 @@ class ChiefPlugin(Plugin):
                         'title': recipe['label'],
                         'time': recipe.get('totalTime', 'N/A'),
                         'url': recipe['url'],
+                        'image': recipe.get('image'),
                         'tips': tips
                     })
                 
                 result = self._format_output(enhanced)
+                text_result = {
+                    "kind": "text",
+                    "format": "markdown",
+                    "value": result,
+                }
+                # Фото блюд отправляем перед текстом; длинный текст уйдёт HTML-файлом
+                photos = [
+                    {
+                        "kind": "photo",
+                        "format": "url",
+                        "value": item['image'],
+                        "caption": f"🍳 {item['title']}",
+                    }
+                    for item in enhanced
+                    if item['image']
+                ]
+                if not photos:
+                    return {"direct_result": text_result}
                 return {
                     "direct_result": {
-                        "kind": "text",
-                        "format": "markdown",
-                        "value": result,
+                        "kind": "final",
+                        "format": "mixed",
+                        "artifacts": photos,
+                        "text": result,
                     }
                 }
             

@@ -237,6 +237,49 @@ async def test_get_recipe_enhances_top_recipes_in_parallel(monkeypatch):
 
     assert "direct_result" in result
     assert helper.max_enhance_in_flight >= 2
+    assert result["direct_result"]["kind"] == "text"
+
+
+@pytest.mark.asyncio
+async def test_get_recipe_sends_dish_photos_before_text(monkeypatch):
+    monkeypatch.setenv("EDAMAM_APP_ID", "id")
+    monkeypatch.setenv("EDAMAM_APP_KEY", "key")
+    plugin = ChiefPlugin()
+
+    hits = [
+        {"recipe": {"label": "Dish 0", "url": "https://example.com/0", "ingredientLines": ["egg"],
+                    "totalTime": 10, "image": "https://img.example.com/0.jpg"}},
+        {"recipe": {"label": "Dish 1", "url": "https://example.com/1", "ingredientLines": ["egg"],
+                    "totalTime": 10}},
+        {"recipe": {"label": "Dish 2", "url": "https://example.com/2", "ingredientLines": ["egg"],
+                    "totalTime": 10, "image": "https://img.example.com/2.jpg"}},
+    ]
+
+    async def _fake_search(_params):
+        return hits
+
+    monkeypatch.setattr(plugin, "_search_recipes", _fake_search)
+    helper = _FakeHelper(json.dumps({
+        "ingredients": ["egg"],
+        "max_time": 20,
+        "meal_type": "breakfast",
+        "dietary_restrictions": [],
+    }))
+
+    result = await plugin.execute("get_recipe", helper=helper, query="омлет", user_id=1)
+
+    direct = result["direct_result"]
+    assert direct["kind"] == "final"
+    artifacts = direct["artifacts"]
+    assert [a["kind"] for a in artifacts] == ["photo", "photo"]
+    assert artifacts[0] == {
+        "kind": "photo",
+        "format": "url",
+        "value": "https://img.example.com/0.jpg",
+        "caption": "🍳 Dish 0",
+    }
+    assert artifacts[1]["value"] == "https://img.example.com/2.jpg"
+    assert "Dish 1" in direct["text"]
 
 
 @pytest.mark.asyncio
@@ -305,6 +348,7 @@ async def test_search_recipes_fallback_preserves_excluded_ingredients(monkeypatc
 
     responses = [
         {"hits": []},
+        {"hits": []},
         {"hits": [{"recipe": {"label": "Safe Dish", "url": "https://u", "ingredientLines": []}}]},
     ]
     calls = []
@@ -326,10 +370,50 @@ async def test_search_recipes_fallback_preserves_excluded_ingredients(monkeypatc
     })
 
     assert len(hits) == 1
+    assert len(calls) == 3
+    assert calls[1]["q"] == "chicken"
+    assert "time" not in calls[1]
+    assert "mealType" not in calls[1]
+    assert calls[2]["q"] == "healthy"
+    assert calls[2]["excluded"] == ["peanuts", "shellfish"]
+    assert calls[2]["health"] == ["dairy-free"]
+
+
+@pytest.mark.asyncio
+async def test_search_recipes_relaxes_time_and_meal_type_before_random(monkeypatch):
+    monkeypatch.setenv("EDAMAM_APP_ID", "id")
+    monkeypatch.setenv("EDAMAM_APP_KEY", "key")
+    plugin = ChiefPlugin()
+
+    responses = [
+        {"hits": []},
+        {"hits": [{"recipe": {"label": "Turkey Bake", "url": "https://u", "ingredientLines": []}}]},
+    ]
+    calls = []
+
+    class _SeqSession:
+        closed = False
+
+        def get(self, url, params=None, headers=None, timeout=None):
+            calls.append(dict(params or {}))
+            return _FakeHTTPResponse(responses.pop(0))
+
+    plugin.session = _SeqSession()
+
+    hits = await plugin._search_recipes({
+        "ingredients": ["turkey", "potato"],
+        "max_time": 90,
+        "meal_type": "dinner",
+        "dietary_restrictions": [],
+    })
+
+    assert hits[0]["recipe"]["label"] == "Turkey Bake"
     assert len(calls) == 2
-    assert calls[1]["q"] == "healthy"
-    assert calls[1]["excluded"] == ["peanuts", "shellfish"]
-    assert calls[1]["health"] == ["dairy-free"]
+    assert calls[0]["time"] == "1-90"
+    assert calls[0]["mealType"] == "dinner"
+    assert calls[1]["q"] == "turkey potato"
+    assert "time" not in calls[1]
+    assert "mealType" not in calls[1]
 
 
 @pytest.mark.asyncio
