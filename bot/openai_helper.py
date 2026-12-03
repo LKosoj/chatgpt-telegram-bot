@@ -240,13 +240,13 @@ def _reject_json_constant(value: str) -> None:
 # operations (activate/deactivate/update_progress/record_reflection) are
 # execution-tools and must go through the planner first.
 INFORMATION_ONLY_TOOLS: frozenset[str] = frozenset({
-    "skills.list_skills",
-    "skills.get_skill",
-    "skills.get_skill_reference",
-    "skills.get_skill_resource",
-    "skills.get_skill_status",
-    "skills.list_active_skills",
-    "skills.find_installable_skills",
+    "agent_tools.list_skills",
+    "agent_tools.get_skill",
+    "agent_tools.get_skill_reference",
+    "agent_tools.get_skill_resource",
+    "agent_tools.get_skill_status",
+    "agent_tools.list_active_skills",
+    "agent_tools.find_installable_skills",
     "agent_tools.ask_telegram_user",
     "agent_tools.cancel_pending_question",
     "agent_tools.manage_plan_tasks",

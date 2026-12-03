@@ -48,7 +48,7 @@ def _default_skills_workdir_root(storage_root: Path) -> Path:
 
 def artifact_workspace(storage_root: str, scope: str) -> Path:
     """<storage_root>/artifacts/<safe_scope>. safe_scope — та же трансформация, что и
-    skills._ensure_skill_workdir (bot/plugins/skills.py):
+    agent_tools._ensure_skill_workdir (bot/plugins/agent_tools/skills_storage.py):
     scope.replace(":", "_").replace("/", "_") or "global"."""
     return Path(storage_root) / "artifacts" / _safe_scope(scope)
 

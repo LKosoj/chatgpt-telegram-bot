@@ -181,7 +181,7 @@ def _tools_list_with_planner():
         {
             "type": "function",
             "function": {
-                "name": "skills.list_skills",
+                "name": "agent_tools.list_skills",
                 "description": "List skills",
                 "parameters": {},
             },
@@ -226,7 +226,7 @@ async def test_auto_mode_failure_keeps_existing_mode():
 
 def test_preflight_checks_each_batch_after_information_tool():
     helper, _ = _make_helper(tasks=[])
-    info = [{"name": "skills.list_skills"}]
+    info = [{"name": "agent_tools.list_skills"}]
     execution = [{"name": "terminal.terminal"}]
     assert not helper.plan_preflight_required(42, 42, None, info)
     assert helper.plan_preflight_required(42, 42, None, execution)
@@ -286,7 +286,7 @@ def test_gate_skips_when_planner_already_called():
 def test_gate_fires_on_mixed_calls_with_at_least_one_execution_tool():
     helper, _ = _make_helper()
     tool_calls = [
-        {"name": "skills.list_skills"},
+        {"name": "agent_tools.list_skills"},
         {"name": "terminal.terminal"},
     ]
     assert helper._skills_agent_gate_should_fire(tool_calls) is True

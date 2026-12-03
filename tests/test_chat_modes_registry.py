@@ -116,11 +116,11 @@ def test_skills_agent_mode_is_registered():
     assert mode is not None
     assert mode["tools"] == ["All"]
     assert mode["defer_direct_results"] is True
-    assert "skills.list_skills" in mode["prompt_start"]
-    assert "skills.run_skill_script" in mode["prompt_start"]
-    assert "skills.record_skill_reflection" in mode["prompt_start"]
-    assert "skills.find_installable_skills" in mode["prompt_start"]
-    assert "skills.install_skill" in mode["prompt_start"]
+    assert "agent_tools.list_skills" in mode["prompt_start"]
+    assert "agent_tools.run_skill_script" in mode["prompt_start"]
+    assert "agent_tools.record_skill_reflection" in mode["prompt_start"]
+    assert "agent_tools.find_installable_skills" in mode["prompt_start"]
+    assert "agent_tools.install_skill" in mode["prompt_start"]
     assert "terminal.terminal" in mode["prompt_start"]
     assert "Сервер требует план независимо от числа шагов" in mode["prompt_start"]
     assert "agent_tools.manage_plan_tasks" in mode["prompt_start"]
@@ -143,9 +143,16 @@ def test_skills_agent_mode_is_registered():
     assert "каждого элемента installed[]" in mode["prompt_start"]
     assert "подтверждение конкретного набора" in mode["prompt_start"]
     assert "Независимые чтения отправляйте отдельными вызовами в одном ответе модели" in mode["prompt_start"]
-    assert "два skills.get_skill_reference и один skills.get_skill_resource" in mode["prompt_start"]
+    assert "два agent_tools.get_skill_reference и один agent_tools.get_skill_resource" in mode["prompt_start"]
     assert "дождитесь этого результата и вызовите следующий инструмент отдельно" in mode["prompt_start"]
     assert "отдельное подтверждение до вызова не нужно" in mode["prompt_start"]
+    assert "Правило для презентаций" not in mode["prompt_start"]
+    assert "PPTX" not in mode["prompt_start"]
+    assert "слайды" not in mode["prompt_start"]
+    assert "Правило для локальных skills" in mode["prompt_start"]
+    assert "прочитайте SKILL.md и его references до вызова" in mode["prompt_start"]
+    assert "Если skill требует сабагента, сначала вызовите agent_tools.run_skill_agent" in mode["prompt_start"]
+    assert "не делайте черновую работу в parent-контексте" in mode["prompt_start"]
 
 
 def test_text_improver_tool_list_and_assistant_prompt_optimization():
@@ -176,7 +183,7 @@ def test_skills_agent_mode_is_detected_by_prompt_markers():
     registry = ChatModesRegistry(str(yaml_path))
 
     mode = registry.get_mode_by_system_prompt(
-        "Вы - агент, который умеет использовать локальные skills через инструменты skills.\n"
+        "Вы - агент, который умеет использовать локальные skills через инструменты agent_tools.\n"
         "Старая версия prompt без mode_key."
     )
 

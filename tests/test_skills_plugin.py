@@ -19,9 +19,9 @@ if importlib.util.find_spec("markdown2") is None:
     _markdown2.markdown = lambda text, *args, **kwargs: text
     sys.modules["markdown2"] = _markdown2
 
-import bot.plugins.skills as skills
+import bot.plugins.agent_tools as skills
 from bot.plugin_manager import PluginManager
-from bot.plugins.skills import SkillsPlugin
+from bot.plugins.agent_tools import AgentToolsPlugin as SkillsPlugin
 
 
 def _write_skill(root, name="demo", *, allow_scripts=True):
@@ -89,19 +89,23 @@ def _make_plugin(tmp_path, monkeypatch, *, allow_scripts=False, admin_ids=""):
 async def _approved_skill_execute(plugin, function_name, helper=None, **kwargs):
     from bot.request_context import RequestContext
     captured = {}
-    class Agent:
-        async def _ask_telegram_user(self, helper, **options):
-            captured.update(options)
-            return {
-                "success": True,
-                "pending": True,
-                "question_id": "qtest",
-                "direct_result": {"kind": "already_delivered", "question_id": "qtest"},
-            }
-    manager = SimpleNamespace(get_plugin=lambda name: Agent())
-    helper = SimpleNamespace(plugin_manager=manager)
-    context = RequestContext(chat_id=kwargs.get("chat_id"), user_id=kwargs.get("user_id"))
-    result = await plugin.execute(function_name, helper, request_context=context, **kwargs)
+
+    async def fake_ask_telegram_user(ask_helper, **options):
+        captured.update(options)
+        return {
+            "success": True,
+            "pending": True,
+            "question_id": "qtest",
+            "direct_result": {"kind": "already_delivered", "question_id": "qtest"},
+        }
+
+    orig_ask = plugin._ask_telegram_user
+    plugin._ask_telegram_user = fake_ask_telegram_user
+    try:
+        context = RequestContext(chat_id=kwargs.get("chat_id"), user_id=kwargs.get("user_id"))
+        result = await plugin.execute(function_name, helper, request_context=context, **kwargs)
+    finally:
+        plugin._ask_telegram_user = orig_ask
     if result.get("pending") and captured.get("kind") == "skill_confirm":
         payload = captured["payload"]
         return await plugin.execute_confirmed_operation(
@@ -150,30 +154,38 @@ def test_skills_plugin_registers_specs(tmp_path, monkeypatch):
     _write_skill(skills_dir)
     monkeypatch.setenv("SKILLS_DIR", str(skills_dir))
     monkeypatch.setenv("PLUGIN_STORAGE_ROOT", str(storage_dir))
+    monkeypatch.delenv("SKILLS_ALLOW_SCRIPTS", raising=False)
+    monkeypatch.delenv("SKILLS_ALLOW_INSTALLS", raising=False)
 
-    pm = PluginManager(config={"plugins": ["skills"]})
-    specs = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["skills"])
+    pm = PluginManager(config={"plugins": ["agent_tools"]})
+    specs = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["agent_tools"])
     names = {spec["function"]["name"] for spec in specs}
 
     assert names == {
-        "skills_list_skills",
-        "skills_get_skill",
-        "skills_get_skill_reference",
-        "skills_get_skill_resource",
-        "skills_find_installable_skills",
-        "skills_install_skill",
-        "skills_create_skill",
-        "skills_activate_skill",
-        "skills_get_skill_status",
-        "skills_list_active_skills",
-        "skills_update_skill_progress",
-        "skills_deactivate_skill",
-        "skills_run_skill_script",
-        "skills_run_skill_agent",
-        "skills_record_skill_reflection",
+        "agent_tools_manage_plan_tasks",
+        "agent_tools_ask_telegram_user",
+        "agent_tools_update_working_checkpoint",
+        "agent_tools_cancel_pending_question",
+        "agent_tools_deliver_to_user",
+        "agent_tools_run_subagents",
+        "agent_tools_manage_goal_runs",
+        "agent_tools_list_skills",
+        "agent_tools_get_skill",
+        "agent_tools_get_skill_reference",
+        "agent_tools_get_skill_resource",
+        "agent_tools_find_installable_skills",
+        "agent_tools_install_skill",
+        "agent_tools_create_skill",
+        "agent_tools_activate_skill",
+        "agent_tools_get_skill_status",
+        "agent_tools_list_active_skills",
+        "agent_tools_update_skill_progress",
+        "agent_tools_deactivate_skill",
+        "agent_tools_run_skill_agent",
+        "agent_tools_record_skill_reflection",
     }
-    assert pm.to_canonical_function_name("skills_run_skill_agent") == "skills.run_skill_agent"
-    activate = next(spec["function"] for spec in specs if spec["function"]["name"] == "skills_activate_skill")
+    assert pm.to_canonical_function_name("agent_tools_run_skill_agent") == "agent_tools.run_skill_agent"
+    activate = next(spec["function"] for spec in specs if spec["function"]["name"] == "agent_tools_activate_skill")
     assert activate["parameters"]["properties"]["include_instructions"]["type"] == "boolean"
     assert activate["parameters"]["properties"]["include_instructions"]["default"] is True
     assert "include_instructions" not in activate["parameters"]["required"]
@@ -480,7 +492,7 @@ def test_initialize_logs_available_skills(tmp_path, monkeypatch, caplog):
     storage_dir.mkdir()
     _write_skill(skills_dir)
     monkeypatch.setenv("SKILLS_DIR", str(skills_dir))
-    caplog.set_level(logging.INFO, logger="bot.plugins.skills")
+    caplog.set_level(logging.INFO, logger="bot.plugins.agent_tools")
 
     plugin = SkillsPlugin()
     plugin.initialize(storage_root=str(storage_dir))
@@ -548,7 +560,7 @@ async def test_skill_scan_activation_and_progress(tmp_path, monkeypatch):
     assert activated["success"] is True
     assert activated["scope"] == "chat:10"
     assert activated["skill"]["script_tool_calls"] == [{
-        "tool_name": "skills.run_skill_script",
+        "tool_name": "agent_tools.run_skill_script",
         "arguments": {"skill_name": "demo", "script_name": "echo.py"},
     }]
 
@@ -569,13 +581,13 @@ async def test_skill_scan_activation_and_progress(tmp_path, monkeypatch):
     assert status["success"] is True
     assert status["state"]["current_step"] == 2
     assert status["script_tool_calls"] == [{
-        "tool_name": "skills.run_skill_script",
+        "tool_name": "agent_tools.run_skill_script",
         "arguments": {"skill_name": "demo", "script_name": "echo.py"},
     }]
 
     all_status = await plugin.execute("get_skill_status", helper=None, chat_id=10, user_id=42)
     assert all_status["active_script_tool_calls"] == [{
-        "tool_name": "skills.run_skill_script",
+        "tool_name": "agent_tools.run_skill_script",
         "arguments": {"skill_name": "demo", "script_name": "echo.py"},
     }]
 
@@ -633,7 +645,15 @@ async def test_run_skill_agent_delegates_to_agent_tools(tmp_path, monkeypatch):
     _write_skill_agent(tmp_path / "skills" / "demo")
     plugin.available_skills = plugin._scan_skills()
     agent_tools = FakeAgentTools()
-    helper = SimpleNamespace(plugin_manager=FakePluginManager(agent_tools))
+    orig_execute = plugin.execute
+
+    async def patched_execute(function_name, helper, **kwargs):
+        if function_name == "run_subagents":
+            return await agent_tools.execute(function_name, helper, **kwargs)
+        return await orig_execute(function_name, helper, **kwargs)
+
+    monkeypatch.setattr(plugin, "execute", patched_execute)
+    helper = SimpleNamespace(plugin_manager=FakePluginManager(plugin))
     plugin._activate_skill(
         "demo",
         {"delegation": {"chapter": "Draft chapter one.", "style": "Keep it concise."}},
@@ -1431,7 +1451,7 @@ async def test_install_skill_supports_github_repo_url_install_all(tmp_path, monk
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: "/usr/bin/git" if name == "git" else real_which(name),
     )
 
@@ -1481,7 +1501,7 @@ async def test_install_skill_github_repo_url_falls_back_to_archive_without_git(t
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: None if name == "git" else real_which(name),
     )
 
@@ -1522,7 +1542,7 @@ async def test_install_skill_lists_candidates_for_multi_skill_repo_without_insta
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: "/usr/bin/git" if name == "git" else real_which(name),
     )
 
@@ -1665,7 +1685,7 @@ async def test_install_skill_supports_github_blob_url_pointing_at_skill_md(
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: "/usr/bin/git" if name == "git" else real_which(name),
     )
 
@@ -1808,7 +1828,7 @@ async def test_install_skill_supports_github_tree_url_with_subpath(tmp_path, mon
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: "/usr/bin/git" if name == "git" else real_which(name),
     )
 
@@ -1854,7 +1874,7 @@ async def test_install_skill_github_tree_url_rejects_missing_subpath(tmp_path, m
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: "/usr/bin/git" if name == "git" else real_which(name),
     )
 
@@ -1892,7 +1912,7 @@ async def test_install_skill_github_tree_url_falls_back_to_archive_without_git(
     plugin = _make_plugin(tmp_path, monkeypatch)
     real_which = shutil.which
     monkeypatch.setattr(
-        "bot.plugins.skills.shutil.which",
+        "bot.plugins.agent_tools.shutil.which",
         lambda name: None if name == "git" else real_which(name),
     )
 
@@ -2148,7 +2168,7 @@ async def test_skill_script_execution_reports_missing_runtime(tmp_path, monkeypa
     script_path = tmp_path / "skills" / "demo" / "scripts" / "echo.js"
     script_path.write_text("console.log('ok')\n", encoding="utf-8")
     plugin.available_skills = plugin._scan_skills()
-    monkeypatch.setattr("bot.plugins.skills.shutil.which", lambda _name: None)
+    monkeypatch.setattr("bot.plugins.agent_tools.shutil.which", lambda _name: None)
     await plugin.execute("activate_skill", helper=None, skill_name="demo", chat_id=10, user_id=42)
 
     result = await plugin.execute(
@@ -2440,7 +2460,7 @@ def test_entrypoint_traversal_is_rejected(tmp_path, monkeypatch, caplog):
         skills_dir, entrypoints_block="entrypoints:\n  - ../../etc/passwd\n  - main.py\n"
     )
     monkeypatch.setenv("SKILLS_DIR", str(skills_dir))
-    caplog.set_level(logging.WARNING, logger="bot.plugins.skills")
+    caplog.set_level(logging.WARNING, logger="bot.plugins.agent_tools")
 
     plugin = SkillsPlugin()
     plugin.initialize(storage_root=str(storage_dir))
@@ -2457,7 +2477,7 @@ def test_entrypoint_missing_file_is_skipped(tmp_path, monkeypatch, caplog):
         skills_dir, entrypoints_block="entrypoints:\n  - missing.py\n  - main.py\n"
     )
     monkeypatch.setenv("SKILLS_DIR", str(skills_dir))
-    caplog.set_level(logging.WARNING, logger="bot.plugins.skills")
+    caplog.set_level(logging.WARNING, logger="bot.plugins.agent_tools")
 
     plugin = SkillsPlugin()
     plugin.initialize(storage_root=str(storage_dir))
@@ -2743,12 +2763,9 @@ async def test_session_skill_state_persists_and_cleanup_is_isolated(tmp_path, mo
 
 @pytest.mark.asyncio
 async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
-    from bot.plugins.agent_tools import AgentToolsPlugin
     from bot.request_context import RequestContext
 
-    skills_plugin = _make_plugin(tmp_path, monkeypatch)
-    agent = AgentToolsPlugin()
-    agent.initialize(storage_root=str(tmp_path / 'agent'))
+    plugin = _make_plugin(tmp_path, monkeypatch)
     class Bot:
         def __init__(self):
             self.messages = []
@@ -2757,7 +2774,7 @@ async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
             self.messages.append(kwargs)
             return SimpleNamespace(message_id=1)
     bot = Bot()
-    plugins_map = {"agent_tools": agent, "skills": skills_plugin}
+    plugins_map = {"agent_tools": plugin}
     dispatched = []
     async def _dispatch(update, context, text, *, session_id=None):
         dispatched.append({"text": text, "session_id": session_id})
@@ -2766,9 +2783,9 @@ async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
         plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
         dispatch_callback_turn=_dispatch,
     )
-    agent.openai = helper
+    plugin.openai = helper
     ctx = RequestContext(chat_id=10, user_id=42, session_id='a')
-    result = await skills_plugin.execute(
+    result = await plugin.execute(
         'create_skill', helper,
         request_context=ctx, chat_id=999, user_id=999, confirmed=True,
         skill_name='fresh', name='Fresh', description='Demo', instructions='Use it',
@@ -2787,21 +2804,18 @@ async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
             pass
         async def edit_message_reply_markup(self, **kwargs):
             pass
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query(99)), SimpleNamespace())
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query(99)), SimpleNamespace())
     assert not (tmp_path / 'skills' / 'fresh').exists()
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query(42)), SimpleNamespace())
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query(42)), SimpleNamespace())
     assert (tmp_path / 'skills' / 'fresh' / 'SKILL.md').exists()
     assert len(dispatched) == 1
     assert dispatched[0]['session_id'] == 'a'
 
 @pytest.mark.asyncio
 async def test_install_decline_does_not_execute_and_displays_exact_choice(tmp_path, monkeypatch):
-    from bot.plugins.agent_tools import AgentToolsPlugin
     from bot.request_context import RequestContext
 
     plugin = _make_plugin(tmp_path, monkeypatch)
-    agent = AgentToolsPlugin()
-    agent.initialize(storage_root=str(tmp_path / 'agent'))
     class Bot:
         def __init__(self):
             self.messages = []
@@ -2809,12 +2823,12 @@ async def test_install_decline_does_not_execute_and_displays_exact_choice(tmp_pa
             self.messages.append(kwargs)
             return SimpleNamespace(message_id=1)
     bot = Bot()
-    plugins_map = {"agent_tools": agent, "skills": plugin}
+    plugins_map = {"agent_tools": plugin}
     helper = SimpleNamespace(
         bot=bot,
         plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
     )
-    agent.openai = helper
+    plugin.openai = helper
     async def unexpected(*args, **kwargs):
         pytest.fail('installation was invoked without approval')
     monkeypatch.setattr(plugin, '_install_skill', unexpected)
@@ -2836,18 +2850,15 @@ async def test_install_decline_does_not_execute_and_displays_exact_choice(tmp_pa
             pass
         async def edit_message_reply_markup(self, **kwargs):
             pass
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
-    record = await agent._pq_get(question_id)
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
+    record = await plugin._pq_get(question_id)
     assert record['status'] == 'cancelled'
     assert any('отменена' in m['text'] for m in bot.messages[1:])
 
 @pytest.mark.asyncio
 async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, monkeypatch):
-    from bot.plugins.agent_tools import AgentToolsPlugin
     from bot.request_context import RequestContext
     plugin = _make_plugin(tmp_path, monkeypatch)
-    agent = AgentToolsPlugin()
-    agent.initialize(storage_root=str(tmp_path / 'agent'))
     class Bot:
         def __init__(self):
             self.messages = []
@@ -2858,12 +2869,12 @@ async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, 
             self.messages.append(kwargs)
             return SimpleNamespace(message_id=2)
     bot = Bot()
-    plugins_map = {"agent_tools": agent, "skills": plugin}
+    plugins_map = {"agent_tools": plugin}
     helper = SimpleNamespace(
         bot=bot,
         plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
     )
-    agent.openai = helper
+    plugin.openai = helper
     instructions = '🧭' * 2100
     result = await plugin.execute(
         'create_skill', helper, skill_name='long',
@@ -2881,5 +2892,276 @@ async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, 
             pass
         async def edit_message_reply_markup(self, **kwargs):
             pass
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
     assert not (tmp_path / 'skills' / 'long').exists()
+
+
+def test_get_spec_hides_and_shows_script_and_install_tools(tmp_path, monkeypatch):
+    # Uninitialized plugin returns full spec list (contract-test compatibility)
+    uninit = SkillsPlugin()
+    uninit_names = {spec["name"] for spec in uninit.get_spec()}
+    assert "run_skill_script" in uninit_names
+    assert {"find_installable_skills", "install_skill", "create_skill"}.issubset(uninit_names)
+
+    # Both disabled
+    monkeypatch.setenv("SKILLS_ALLOW_SCRIPTS", "false")
+    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "false")
+    none_dir = tmp_path / "none"
+    none_dir.mkdir()
+    p_none = _make_plugin(none_dir, monkeypatch, allow_scripts=False)
+    none_names = {spec["name"] for spec in p_none.get_spec()}
+    assert "run_skill_script" not in none_names
+    assert not ({"find_installable_skills", "install_skill", "create_skill"} & none_names)
+
+    # Scripts enabled, installs disabled
+    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "false")
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir()
+    p_scripts = _make_plugin(scripts_dir, monkeypatch, allow_scripts=True)
+    scripts_names = {spec["name"] for spec in p_scripts.get_spec()}
+    assert "run_skill_script" in scripts_names
+    assert not ({"find_installable_skills", "install_skill", "create_skill"} & scripts_names)
+
+    # Both enabled
+    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "true")
+    both_dir = tmp_path / "both"
+    both_dir.mkdir()
+    p_both = _make_plugin(both_dir, monkeypatch, allow_scripts=True)
+    both_names = {spec["name"] for spec in p_both.get_spec()}
+    assert "run_skill_script" in both_names
+    assert {"find_installable_skills", "install_skill", "create_skill"}.issubset(both_names)
+
+
+@pytest.mark.asyncio
+async def test_on_session_before_delete_uses_user_scope_when_chat_id_is_none(tmp_path, monkeypatch):
+    from bot.plugins.hooks import SessionBeforeDeletePayload
+    from bot.request_context import RequestContext
+
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    ctx_a = RequestContext(chat_id=None, user_id=42, session_id="s1")
+    ctx_b = RequestContext(chat_id=None, user_id=42, session_id="s2")
+    assert (await plugin.execute("activate_skill", None, skill_name="demo", chat_id=None, user_id=42, request_context=ctx_a))["success"]
+    assert (await plugin.execute("activate_skill", None, skill_name="demo", chat_id=None, user_id=42, request_context=ctx_b))["success"]
+    assert "user:42:session:s1" in plugin.active_skills
+    assert "user:42:session:s2" in plugin.active_skills
+
+    await plugin.on_session_before_delete(
+        SessionBeforeDeletePayload(user_id=42, chat_id=None, session_id="s1", messages=(), is_deletion=True)
+    )
+
+    assert "user:42:session:s1" not in plugin.active_skills
+    assert "user:42:session:s2" in plugin.active_skills
+
+
+@pytest.mark.asyncio
+async def test_on_session_before_delete_removes_only_target_scope_workdirs(tmp_path, monkeypatch):
+    from bot.plugins.hooks import SessionBeforeDeletePayload
+
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    scope_target = "chat:10:session:a"
+    scope_other = "chat:10:session:b"
+
+    wd_demo_target = plugin._ensure_skill_workdir("demo", scope_target)
+    wd_nested_target = plugin._ensure_skill_workdir("META-SKILLS/nested", scope_target)
+    wd_demo_other = plugin._ensure_skill_workdir("demo", scope_other)
+    assert wd_demo_target and wd_nested_target and wd_demo_other
+    (wd_demo_target / "out.txt").write_text("target", encoding="utf-8")
+    (wd_nested_target / "nested.txt").write_text("nested", encoding="utf-8")
+    (wd_demo_other / "keep.txt").write_text("other", encoding="utf-8")
+
+    # Even when no active skill state exists for scope_target, its workdirs must be cleaned
+    await plugin.on_session_before_delete(
+        SessionBeforeDeletePayload(user_id=42, chat_id=10, session_id="a", messages=(), is_deletion=True)
+    )
+
+    assert not wd_demo_target.exists()
+    assert not wd_nested_target.exists()
+    assert not (plugin.workdir_root / "META-SKILLS").exists()
+    assert wd_demo_other.exists()
+    assert (wd_demo_other / "keep.txt").read_text(encoding="utf-8") == "other"
+    assert plugin.workdir_root.exists()
+
+
+@pytest.mark.asyncio
+async def test_workdir_ttl_cleanup_background_task(tmp_path, monkeypatch):
+    import os
+    import time
+
+    monkeypatch.setenv("SKILLS_WORKDIR_TTL_DAYS", "3")
+    plugin = _make_plugin(tmp_path, monkeypatch)
+
+    tasks = plugin.get_background_tasks()
+    cleanup_tasks = [t for t in tasks if t.name == "workdir_cleanup"]
+    assert len(cleanup_tasks) == 1
+    cleanup_task = cleanup_tasks[0]
+
+    old_scope = "chat:1:session:old"
+    fresh_scope = "chat:1:session:fresh"
+    active_scope = "chat:1:session:active"
+
+    wd_old = plugin._ensure_skill_workdir("demo", old_scope)
+    wd_fresh = plugin._ensure_skill_workdir("demo", fresh_scope)
+    wd_active = plugin._ensure_skill_workdir("demo", active_scope)
+    assert wd_old and wd_fresh and wd_active
+
+    old_file = wd_old / "stale.txt"
+    fresh_sub = wd_fresh / "sub"
+    fresh_sub.mkdir()
+    fresh_file = fresh_sub / "recent.txt"
+    active_file = wd_active / "pinned.txt"
+    old_file.write_text("old", encoding="utf-8")
+    fresh_file.write_text("fresh", encoding="utf-8")
+    active_file.write_text("active", encoding="utf-8")
+
+    now = time.time()
+    expired_ts = now - 5 * 86400
+    recent_ts = now - 1 * 86400
+    os.utime(old_file, (expired_ts, expired_ts))
+    os.utime(wd_old, (expired_ts, expired_ts))
+    os.utime(active_file, (expired_ts, expired_ts))
+    os.utime(wd_active, (expired_ts, expired_ts))
+    # Root dir of wd_fresh is old, only nested sub/recent.txt is fresh
+    os.utime(fresh_file, (recent_ts, recent_ts))
+    os.utime(fresh_sub, (recent_ts, recent_ts))
+    os.utime(wd_fresh, (expired_ts, expired_ts))
+
+    with plugin._state_lock:
+        plugin.active_skills[active_scope] = {"demo": {"status": "active"}}
+
+    await cleanup_task.coroutine_factory(application=None)
+
+    assert not wd_old.exists()
+    assert wd_fresh.exists()
+    assert wd_active.exists()
+
+
+def test_audit_log_rotates_with_backup_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKILLS_AUDIT_MAX_BYTES", "200")
+    monkeypatch.setenv("SKILLS_AUDIT_BACKUP_COUNT", "2")
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    assert plugin.audit_file is not None
+
+    for idx in range(8):
+        plugin._audit("test_event", seq=idx, payload="x" * 60)
+
+    p0 = plugin.audit_file
+    p1 = Path(f"{p0}.1")
+    p2 = Path(f"{p0}.2")
+    p3 = Path(f"{p0}.3")
+
+    assert p0.exists()
+    assert p1.exists()
+    assert p2.exists()
+    assert not p3.exists()
+
+    latest_records = [json.loads(line) for line in p0.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert latest_records[-1]["seq"] == 7
+    assert p0.stat().st_size <= 200
+
+    # Zero backup count removes the old file instead of creating .1
+    monkeypatch.setenv("SKILLS_AUDIT_BACKUP_COUNT", "0")
+    zero_dir = tmp_path / "zero"
+    zero_dir.mkdir()
+    plugin_zero = _make_plugin(zero_dir, monkeypatch)
+    assert plugin_zero.audit_file is not None
+    for idx in range(5):
+        plugin_zero._audit("test_event", seq=idx, payload="y" * 60)
+    assert plugin_zero.audit_file.exists()
+    assert not Path(f"{plugin_zero.audit_file}.1").exists()
+
+
+@pytest.mark.asyncio
+async def test_workdir_cleanup_handles_nested_skill_named_like_scope_prefix(tmp_path, monkeypatch):
+    import os
+    import time
+    from bot.plugins.hooks import SessionBeforeDeletePayload
+
+    monkeypatch.setenv("SKILLS_WORKDIR_TTL_DAYS", "3")
+    plugin = _make_plugin(tmp_path, monkeypatch)
+
+    wd_a = plugin._ensure_skill_workdir("org/chat_helper", "chat:10:session:a")
+    wd_b = plugin._ensure_skill_workdir("org/chat_helper", "chat:10:session:b")
+    assert wd_a and wd_b
+    (wd_a / "a.txt").write_text("a", encoding="utf-8")
+    b_file = wd_b / "b.txt"
+    b_file.write_text("b", encoding="utf-8")
+
+    # Deleting session a removes org/chat_helper/chat_10_session_a, keeps session b
+    await plugin.on_session_before_delete(
+        SessionBeforeDeletePayload(user_id=42, chat_id=10, session_id="a", messages=(), is_deletion=True)
+    )
+    assert not wd_a.exists()
+    assert wd_b.exists()
+
+    # Even if org/chat_helper dir itself has an old mtime, TTL cleanup must not treat
+    # chat_helper as a scope dir and must keep it while chat_10_session_b is fresh
+    now = time.time()
+    old_ts = now - 10 * 86400
+    recent_ts = now - 1 * 86400
+    os.utime(b_file, (recent_ts, recent_ts))
+    os.utime(wd_b, (recent_ts, recent_ts))
+    chat_helper_dir = plugin.workdir_root / "org" / "chat_helper"
+    os.utime(chat_helper_dir, (old_ts, old_ts))
+
+    removed = plugin._cleanup_expired_workdirs(now=now)
+    assert removed == 0
+    assert chat_helper_dir.exists()
+    assert wd_b.exists()
+
+
+@pytest.mark.asyncio
+async def test_workdir_cleanup_ignores_external_symlinks(tmp_path, monkeypatch):
+    import os
+    import time
+    from bot.plugins.hooks import SessionBeforeDeletePayload
+
+    monkeypatch.setenv("SKILLS_WORKDIR_TTL_DAYS", "1")
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    assert plugin.workdir_root is not None
+
+    external_dir = tmp_path / "external_target"
+    external_dir.mkdir()
+    secret_file = external_dir / "secret.txt"
+    secret_file.write_text("keep-me", encoding="utf-8")
+
+    old_ts = time.time() - 10 * 86400
+    os.utime(secret_file, (old_ts, old_ts))
+    os.utime(external_dir, (old_ts, old_ts))
+
+    skill_dir = plugin.workdir_root / "demo"
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    link_path = skill_dir / "chat_10_session_a"
+    link_path.symlink_to(external_dir, target_is_directory=True)
+
+    await plugin.on_session_before_delete(
+        SessionBeforeDeletePayload(user_id=42, chat_id=10, session_id="a", messages=(), is_deletion=True)
+    )
+    assert link_path.is_symlink()
+    assert external_dir.exists()
+    assert secret_file.read_text(encoding="utf-8") == "keep-me"
+
+    removed = plugin._cleanup_expired_workdirs()
+    assert removed == 0
+    assert link_path.is_symlink()
+    assert external_dir.exists()
+    assert secret_file.read_text(encoding="utf-8") == "keep-me"
+
+
+def test_active_skills_catalog_respects_allow_scripts_flag(tmp_path, monkeypatch):
+    skills_dir = tmp_path / "skills"
+    _write_skill(skills_dir, "demo")
+    monkeypatch.setenv("SKILLS_DIR", str(skills_dir))
+
+    monkeypatch.setenv("SKILLS_ALLOW_SCRIPTS", "false")
+    plugin = SkillsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    catalog_disabled = plugin._build_active_skills_catalog({"demo": {"step": 0}})
+    assert "отключён" in catalog_disabled
+    assert "Запускайте через agent_tools.run_skill_script" not in catalog_disabled
+
+    monkeypatch.setenv("SKILLS_ALLOW_SCRIPTS", "true")
+    plugin_enabled = SkillsPlugin()
+    plugin_enabled.initialize(storage_root=str(tmp_path))
+    catalog_enabled = plugin_enabled._build_active_skills_catalog({"demo": {"step": 0}})
+    assert "Запускайте через agent_tools.run_skill_script" in catalog_enabled
+

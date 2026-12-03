@@ -107,17 +107,17 @@ async def test_usage_split_reaches_record_chat_tokens_through_tool_call_round_tr
     tool_spec = {
         "type": "function",
         "function": {
-            "name": "skills.list_skills",
+            "name": "agent_tools.list_skills",
             "description": "List skills",
             "parameters": {"type": "object", "properties": {}},
         },
     }
     pm = DummyPluginManager(
-        {"skills.list_skills": {"success": True, "skills": []}},
+        {"agent_tools.list_skills": {"success": True, "skills": []}},
         specs=[tool_spec],
     )
     client = DummyClient([
-        FakeResponse(tool_calls=[FakeToolCall("skills.list_skills", "{}")], content=None),
+        FakeResponse(tool_calls=[FakeToolCall("agent_tools.list_skills", "{}")], content=None),
         FakeResponse(content="final answer"),
     ])
     helper = _make_helper(pm, client=client)

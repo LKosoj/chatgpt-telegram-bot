@@ -1,5 +1,5 @@
 """Linter test: catch new private-attribute access on the OpenAIHelper instance from
-bot/telegram_bot.py and bot/plugins/*.py.
+bot/telegram_bot.py and bot/plugins/**/*.py.
 
 T19 replaced direct dict mutation (self.openai.conversations[...]) and
 getattr(self.openai, "_private_method", None) probing with a small public API
@@ -8,7 +8,7 @@ test scans for regressions: any future `self.openai._foo` / `helper._foo` / the
 explicit shared-state dict names, direct or via getattr(). If a new access is
 legitimate, add it to ALLOWED with a reason -- do not silently raise the threshold.
 
-Scanned: bot/telegram_bot.py, bot/plugins/*.py, bot/skill_script_routing.py, and (since
+Scanned: bot/telegram_bot.py, bot/plugins/**/*.py, bot/skill_script_routing.py, and (since
 T11) bot/openai_tool_handler.py -- it is not a consumer of the helper but a piece of the
 helper's own request machinery that was split into its own module, and it reaches into
 the helper's internals on purpose (`_add_function_call_to_history`,
@@ -143,7 +143,11 @@ def test_telegram_bot_does_not_touch_openai_privates() -> None:
     )
 
 
-@pytest.mark.parametrize("plugin_path", sorted(PLUGINS_DIR.glob("*.py")), ids=lambda p: p.name)
+@pytest.mark.parametrize(
+    "plugin_path",
+    sorted(p for p in PLUGINS_DIR.rglob("*.py") if "__pycache__" not in p.parts),
+    ids=lambda p: p.relative_to(PLUGINS_DIR).as_posix(),
+)
 def test_plugins_do_not_touch_helper_privates(plugin_path: Path) -> None:
     violations = _check_file(plugin_path, {"helper", "self.openai", "self.helper"})
     rel = plugin_path.relative_to(REPO_ROOT).as_posix()

@@ -59,7 +59,7 @@ class FakeCompletions:
                 SimpleNamespace(
                     id="tool_1",
                     function=SimpleNamespace(
-                        name="skills.list_skills",
+                        name="agent_tools.list_skills",
                         arguments="{}",
                     ),
                 )
@@ -98,7 +98,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.list_skills",
+                    "name": "agent_tools.list_skills",
                     "description": "list skills",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -106,7 +106,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.get_skill",
+                    "name": "agent_tools.get_skill",
                     "description": "get skill",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -114,7 +114,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.find_installable_skills",
+                    "name": "agent_tools.find_installable_skills",
                     "description": "find installable skills",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -122,7 +122,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.install_skill",
+                    "name": "agent_tools.install_skill",
                     "description": "install skill",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -130,7 +130,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.create_skill",
+                    "name": "agent_tools.create_skill",
                     "description": "create skill",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -138,7 +138,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.update_skill_progress",
+                    "name": "agent_tools.update_skill_progress",
                     "description": "update skill progress",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -146,7 +146,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.deactivate_skill",
+                    "name": "agent_tools.deactivate_skill",
                     "description": "deactivate skill",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -178,7 +178,7 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.run_skill_agent",
+                    "name": "agent_tools.run_skill_agent",
                     "description": "nested skill agent",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -397,7 +397,7 @@ class DangerousAfterUntrustedPluginManager(FakePluginManager):
             {
                 "type": "function",
                 "function": {
-                    "name": "skills.list_skills",
+                    "name": "agent_tools.list_skills",
                     "description": "list skills",
                     "parameters": {"type": "object", "properties": {}},
                 },
@@ -413,7 +413,7 @@ class DangerousAfterUntrustedPluginManager(FakePluginManager):
         ]
 
     def get_plugin(self, plugin_name):
-        if plugin_name == "skills":
+        if plugin_name == "agent_tools":
             return SimpleNamespace(returns_untrusted_content=True)
         if plugin_name == "terminal":
             return SimpleNamespace(returns_untrusted_content=False)
@@ -456,6 +456,20 @@ def test_agent_tools_registers_specs_and_handlers():
         "agent_tools_run_subagents",
         "agent_tools_deliver_to_user",
         "agent_tools_manage_goal_runs",
+        "agent_tools_list_skills",
+        "agent_tools_get_skill",
+        "agent_tools_get_skill_reference",
+        "agent_tools_get_skill_resource",
+        "agent_tools_activate_skill",
+        "agent_tools_update_skill_progress",
+        "agent_tools_deactivate_skill",
+        "agent_tools_get_skill_status",
+        "agent_tools_list_active_skills",
+        "agent_tools_find_installable_skills",
+        "agent_tools_install_skill",
+        "agent_tools_create_skill",
+        "agent_tools_run_skill_agent",
+        "agent_tools_record_skill_reflection",
     }
     assert pm.to_canonical_function_name("agent_tools_manage_plan_tasks") == "agent_tools.manage_plan_tasks"
     ask_spec = next(spec["function"] for spec in specs if spec["function"]["name"] == "agent_tools_ask_telegram_user")
@@ -549,9 +563,9 @@ async def test_agent_tools_plan_scope_lock_eviction_preserves_locked_scope():
 def test_subagent_prompt_declares_local_skill_flow():
     prompt = Path("bot/prompts/subagent_system.md").read_text(encoding="utf-8")
 
-    assert "skills.list_skills" in prompt
-    assert "skills.get_skill" in prompt
-    assert "skills.activate_skill" in prompt
+    assert "agent_tools.list_skills" in prompt
+    assert "agent_tools.get_skill" in prompt
+    assert "agent_tools.activate_skill" in prompt
     assert "Do not search installable skills" in prompt
 
 
@@ -1306,17 +1320,17 @@ async def test_run_subagents_runs_tool_capable_workers(tmp_path):
         for call in helper.completions.calls
         for tool in call.get("tools", [])
     }
-    assert "skills.list_skills" in tool_names
+    assert "agent_tools.list_skills" in tool_names
     assert "agent_tools.manage_plan_tasks" not in tool_names
     assert "agent_tools.deliver_to_user" not in tool_names
     assert "agent_tools.run_subagents" not in tool_names
-    assert "skills.find_installable_skills" not in tool_names
-    assert "skills.install_skill" not in tool_names
-    assert "skills.create_skill" not in tool_names
-    assert "skills.run_skill_agent" not in tool_names
-    assert "skills.update_skill_progress" not in tool_names
-    assert "skills.deactivate_skill" not in tool_names
-    assert [call[0] for call in helper.plugin_manager.calls] == ["skills.list_skills", "skills.list_skills"]
+    assert "agent_tools.find_installable_skills" not in tool_names
+    assert "agent_tools.install_skill" not in tool_names
+    assert "agent_tools.create_skill" not in tool_names
+    assert "agent_tools.run_skill_agent" not in tool_names
+    assert "agent_tools.update_skill_progress" not in tool_names
+    assert "agent_tools.deactivate_skill" not in tool_names
+    assert [call[0] for call in helper.plugin_manager.calls] == ["agent_tools.list_skills", "agent_tools.list_skills"]
     assert any(
         "Shared facts" in message["content"]
         for message in helper.completions.calls[0]["messages"]
@@ -1332,8 +1346,8 @@ async def test_run_subagents_handles_normalized_tool_calls(tmp_path):
         completions=FakeCompletions([
             AIToolCall(
                 id="tool_1",
-                name="skills.list_skills",
-                model_name="skills.list_skills",
+                name="agent_tools.list_skills",
+                model_name="agent_tools.list_skills",
                 arguments="{}",
             )
         ])
@@ -1349,7 +1363,7 @@ async def test_run_subagents_handles_normalized_tool_calls(tmp_path):
 
     assert result["subagents"][0]["status"] == "completed"
     assert len(helper.completions.calls) == 2
-    assert [name for name, _args in helper.plugin_manager.calls] == ["skills.list_skills"]
+    assert [name for name, _args in helper.plugin_manager.calls] == ["agent_tools.list_skills"]
 
 
 @pytest.mark.asyncio
@@ -1440,7 +1454,7 @@ async def test_run_subagents_drop_reasoning_traces_from_history(tmp_path):
 async def test_run_subagents_wraps_untrusted_plugin_tool_result(tmp_path):
     class UntrustedPluginManager(FakePluginManager):
         def get_plugin(self, plugin_name):
-            if plugin_name == "skills":
+            if plugin_name == "agent_tools":
                 return SimpleNamespace(returns_untrusted_content=True)
             raise KeyError(plugin_name)
 
@@ -1460,7 +1474,7 @@ async def test_run_subagents_wraps_untrusted_plugin_tool_result(tmp_path):
     reentry_messages = helper.completions.calls[1]["messages"]
     tool_messages = [message for message in reentry_messages if message.get("role") == "tool"]
     assert len(tool_messages) == 1
-    assert tool_messages[0]["content"].startswith('<untrusted_tool_output source="skills">')
+    assert tool_messages[0]["content"].startswith('<untrusted_tool_output source="agent_tools">')
     assert tool_messages[0]["content"].rstrip().endswith("</untrusted_tool_output>")
 
 
@@ -1468,7 +1482,7 @@ async def test_run_subagents_wraps_untrusted_plugin_tool_result(tmp_path):
 async def test_run_subagents_logs_dangerous_tool_warning_after_untrusted_content(tmp_path, caplog):
     untrusted_call = SimpleNamespace(
         id="t1",
-        function=SimpleNamespace(name="skills.list_skills", arguments="{}"),
+        function=SimpleNamespace(name="agent_tools.list_skills", arguments="{}"),
     )
     dangerous_call = SimpleNamespace(
         id="t2",
@@ -1495,13 +1509,13 @@ async def test_run_subagents_logs_dangerous_tool_warning_after_untrusted_content
 
     assert result["subagents"][0]["status"] == "completed"
     assert [name for name, _args in helper.plugin_manager.calls] == [
-        "skills.list_skills",
+        "agent_tools.list_skills",
         "terminal.terminal",
     ]
     assert "Dangerous tool terminal.terminal called (subagent)" in caplog.text
     assert "chat_id=10" in caplog.text
     assert "user_id=42" in caplog.text
-    assert "plugins=['skills']" in caplog.text
+    assert "plugins=['agent_tools']" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1571,7 +1585,7 @@ async def test_run_subagents_overwrites_model_supplied_framework_args(tmp_path):
         SimpleNamespace(
             id="tool_1",
             function=SimpleNamespace(
-                name="skills.list_skills",
+                name="agent_tools.list_skills",
                 arguments=json.dumps({
                     "chat_id": 999,
                     "user_id": 999,
@@ -1619,7 +1633,10 @@ async def test_run_subagents_propagates_cancelled_error(tmp_path):
 async def test_run_subagents_inherits_active_skill_context(tmp_path):
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
-    helper = FakeLLMHelper(plugin_manager=SkillAwarePluginManager(FakeSkillsPlugin()))
+    fake_skills = FakeSkillsPlugin()
+    plugin.available_skills = fake_skills.available_skills
+    plugin.active_skills = fake_skills.active_skills
+    helper = FakeLLMHelper()
 
     result = await plugin.execute(
         "run_subagents",
@@ -1812,12 +1829,12 @@ async def test_run_subagents_executes_same_round_tool_calls_in_parallel(tmp_path
         completions=FakeCompletions([
             SimpleNamespace(
                 id="tool_a",
-                function=SimpleNamespace(name="skills.list_skills", arguments="{}"),
+                function=SimpleNamespace(name="agent_tools.list_skills", arguments="{}"),
             ),
             SimpleNamespace(
                 id="tool_b",
                 function=SimpleNamespace(
-                    name="skills.get_skill",
+                    name="agent_tools.get_skill",
                     arguments='{"skill_name":"demo"}',
                 ),
             ),
@@ -1836,8 +1853,8 @@ async def test_run_subagents_executes_same_round_tool_calls_in_parallel(tmp_path
     assert result["success"] is True
     assert helper.plugin_manager.overlapped is True
     assert {name for name, _args in helper.plugin_manager.calls} == {
-        "skills.list_skills",
-        "skills.get_skill",
+        "agent_tools.list_skills",
+        "agent_tools.get_skill",
     }
     tool_messages = [
         message for message in helper.completions.calls[1]["messages"]
@@ -1875,7 +1892,7 @@ async def test_run_subagents_can_schedule_background_workers(tmp_path):
     await asyncio.gather(*tasks)
     assert plugin._background_subagent_tasks == set()
     assert helper.completions.calls[0]["model"] == "llmgateway/env-main"
-    assert [call[0] for call in helper.plugin_manager.calls] == ["skills.list_skills"]
+    assert [call[0] for call in helper.plugin_manager.calls] == ["agent_tools.list_skills"]
 
 
 @pytest.mark.asyncio
@@ -1965,7 +1982,7 @@ async def test_run_subagents_floors_max_rounds_to_minimum(tmp_path):
 
 
 def test_subagent_default_tool_rounds_reads_env(monkeypatch):
-    import bot.plugins.agent_tools as agent_tools
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
 
     monkeypatch.setenv("SUBAGENT_DEFAULT_TOOL_ROUNDS", "25")
     reloaded = importlib.reload(agent_tools)
@@ -2068,7 +2085,7 @@ class FakeSkillsAwarePluginManager(FakePluginManager):
         )
 
     def get_plugin(self, name: str):
-        return self._skills_plugin if name == "skills" else None
+        return self._skills_plugin if name == "agent_tools" else None
 
     def get_functions_specs(self, helper, model_to_use, allowed_plugins):
         specs = super().get_functions_specs(helper, model_to_use, allowed_plugins)
@@ -2149,7 +2166,7 @@ async def test_subagent_routing_guard_blocks_active_skill_script_via_codeinterpr
         if message.get("role") == "tool"
     ]
     assert tool_messages
-    assert any("skills.run_skill_script" in content for content in tool_messages)
+    assert any("agent_tools.run_skill_script" in content for content in tool_messages)
     assert any("terminal.terminal" in content for content in tool_messages)
     assert any('"script_name": "build.py"' in content for content in tool_messages)
 
@@ -2644,7 +2661,7 @@ async def test_pending_question_survives_restart_in_sqlite_for_multi_select_and_
         options=["Разрешить", "Отказать"],
         allow_free_text=False,
         kind="skill_confirm",
-        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
+        payload={"plugin": "agent_tools", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
     )
     confirm_qid = confirm_res["question_id"]
 
@@ -2667,7 +2684,7 @@ async def test_pending_question_survives_restart_in_sqlite_for_multi_select_and_
     restarted.openai = SimpleNamespace(
         bot=bot,
         dispatch_callback_turn=_dispatch,
-        plugin_manager=SimpleNamespace(get_plugin=lambda name: FakeSkillsPlugin() if name == "skills" else None),
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: FakeSkillsPlugin() if name == "agent_tools" else None),
     )
 
     class Query:
@@ -3170,7 +3187,7 @@ async def test_callback_continuation_preserves_active_plan_for_question_and_skil
         options=["Разрешить", "Отказать"],
         allow_free_text=False,
         kind="skill_confirm",
-        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
+        payload={"plugin": "agent_tools", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
     )
     await plugin.handle_ask_callback(
         SimpleNamespace(callback_query=Query(f"agentask:{c_res['question_id']}:0")),

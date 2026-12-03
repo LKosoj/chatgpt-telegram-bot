@@ -224,7 +224,7 @@ class FakeDescribedPlugin:
 
 
 class FakeSettingsPluginManager:
-    plugins = {"alpha": object(), "beta": object(), "skills": object()}
+    plugins = {"alpha": object(), "beta": object()}
 
     def __init__(self):
         self.alpha_plugin = FakeDescribedPlugin()
@@ -246,12 +246,12 @@ class FakeSettingsPluginManager:
         })
 
     def has_plugin(self, plugin_name):
-        return plugin_name in self.plugins
+        return plugin_name in self.plugins or plugin_name == "agent_tools"
 
     def get_plugin(self, plugin_name):
         if plugin_name == "alpha":
             return self.alpha_plugin
-        if plugin_name == "skills":
+        if plugin_name == "agent_tools":
             return self.skills_plugin
         return None
 

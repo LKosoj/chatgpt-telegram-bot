@@ -124,7 +124,6 @@ TOOL_DOMAINS: dict[str, ToolDomain] = {
         id="agent_skills",
         description="Local skills catalog/scripts, agent task planning/subagents, MCP server management",
         plugins=(
-            "skills",
             "agent_tools",
             "mcp_server",
         ),
@@ -137,7 +136,7 @@ TOOL_DOMAINS: dict[str, ToolDomain] = {
 
 # Modes that depend on specific core plugins to function properly.
 MODE_PINNED_PLUGINS: dict[str, tuple[str, ...]] = {
-    "skills_agent": ("agent_tools", "skills"),
+    "skills_agent": ("agent_tools",),
 }
 
 _ALL_MAPPED_PLUGINS: frozenset[str] = frozenset(

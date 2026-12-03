@@ -2208,9 +2208,9 @@ class ChatGPTTelegramBot:
         get_plugin = getattr(plugin_manager, 'get_plugin', None)
         if not callable(get_plugin):
             return None
-        if callable(has_plugin) and not has_plugin('skills'):
+        if callable(has_plugin) and not has_plugin('agent_tools'):
             return None
-        return get_plugin('skills')
+        return get_plugin('agent_tools')
 
     async def _build_plugin_settings_menu(self, page: int, user_id: int | None) -> InlineKeyboardMarkup:
         settings = await self._settings_for_user_async(user_id)

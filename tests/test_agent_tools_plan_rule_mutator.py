@@ -34,7 +34,7 @@ def _payload(chat_id=1, user_id=42) -> BeforeChatRequestPayload:
 
 
 async def test_rule_injected_when_agent_tools_allowed():
-    plugin = _make_plugin(["agent_tools", "skills"])
+    plugin = _make_plugin(["agent_tools", "ddg_web_search"])
     messages = [
         {"role": "system", "content": "mode prompt without the magic word"},
         {"role": "user", "content": "Hello"},
@@ -73,7 +73,7 @@ async def test_rule_injected_when_resolver_returns_all():
 
 
 async def test_rule_absent_when_agent_tools_not_allowed():
-    plugin = _make_plugin(["skills", "ddg_web_search"])
+    plugin = _make_plugin(["ddg_web_search"])
     messages = [
         {"role": "system", "content": "mode prompt"},
         {"role": "user", "content": "q"},
@@ -116,7 +116,7 @@ async def test_working_checkpoint_injected_when_agent_tools_allowed(tmp_path, ag
 
 async def test_working_checkpoint_skipped_when_agent_tools_not_allowed(tmp_path, agent_db):
     plugin = AgentToolsPlugin()
-    plugin.initialize(openai=FakeHelper(["skills"]), storage_root=str(tmp_path), db=DbHandle(agent_db))
+    plugin.initialize(openai=FakeHelper(["ddg_web_search"]), storage_root=str(tmp_path), db=DbHandle(agent_db))
     await plugin.execute(
         "update_working_checkpoint",
         plugin.openai,

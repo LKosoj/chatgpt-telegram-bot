@@ -9,11 +9,11 @@ from typing import Any, Dict
 import pytest
 
 from bot.plugins.hooks import PromptFragmentPayload
-from bot.plugins.skills import SkillsPlugin
+from bot.plugins.agent_tools import AgentToolsPlugin
 
 
-def _make_skills_plugin_with(available: Dict[str, Dict[str, Any]]) -> SkillsPlugin:
-    plugin = SkillsPlugin()
+def _make_skills_plugin_with(available: Dict[str, Dict[str, Any]]) -> AgentToolsPlugin:
+    plugin = AgentToolsPlugin()
     plugin.available_skills = available
     return plugin
 

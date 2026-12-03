@@ -1,4 +1,4 @@
-"""T12d D4: _clone_git_source / _clone_git_source_branch in bot/plugins/skills.py
+"""T12d D4: _clone_git_source / _clone_git_source_branch in bot/plugins/agent_tools/skills_installer.py
 were byte-identical except for the "-b <branch>" insertion, so they were merged
 into a single `_clone_git_source(source, temp_dir, branch=None)`. No test
 previously exercised the constructed subprocess command directly (existing
@@ -7,18 +7,18 @@ tests only monkeypatch the whole method away), so this pins down the actual
 """
 from types import SimpleNamespace
 
-import bot.plugins.skills as skills
-from bot.plugins.skills import SkillsPlugin
+import bot.plugins.agent_tools as agent_tools
+from bot.plugins.agent_tools import AgentToolsPlugin
 
 
 def _make_plugin(tmp_path):
-    plugin = SkillsPlugin()
+    plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path / "storage"))
     return plugin
 
 
 def _fake_which(monkeypatch):
-    monkeypatch.setattr(skills.shutil, "which", lambda name: "/usr/bin/git" if name == "git" else None)
+    monkeypatch.setattr(agent_tools.shutil, "which", lambda name: "/usr/bin/git" if name == "git" else None)
 
 
 def _capture_run(monkeypatch):
@@ -28,7 +28,7 @@ def _capture_run(monkeypatch):
         captured["command"] = command
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr(skills.subprocess, "run", fake_run)
+    monkeypatch.setattr(agent_tools.subprocess, "run", fake_run)
     return captured
 
 

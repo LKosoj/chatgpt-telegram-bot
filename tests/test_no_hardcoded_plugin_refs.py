@@ -35,7 +35,6 @@ CORE_FILES = (
 PLUGIN_IDS = (
     "conversation_analytics",
     "reminders",
-    "skills",
     "hindsight_memory",
     "agent_tools",
 )
@@ -45,53 +44,36 @@ PLUGIN_IDS = (
 # plugin id ("name" or 'name'). Bump or lower deliberately.
 ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
     ("bot/telegram_bot.py", "agent_tools"): (
-        3,
-        "UI: live busy-status plan reader via generic get_plugin('agent_tools') and related log/doc text.",
-    ),
-    ("bot/telegram_bot.py", "skills"): (
-        4,
-        "UI: callback action literal 'skills' in the {'skills','skill_page'} set + settings menu reader (has_plugin + get_plugin).",
+        5,
+        "UI: live busy-status plan reader via generic get_plugin('agent_tools') and related log/doc text (3) "
+        "+ settings menu reader (has_plugin + get_plugin) for skills submenu (2).",
     ),
     ("bot/openai_tool_handler.py", "agent_tools"): (
-        7,
+        11,
         "Strategy Z delivery contract: skills_agent final delivery is routed through agent_tools.deliver_to_user (3). "
         "Re-plan trigger bookkeeping: single get_plugin('agent_tools') call (pre-batch in_progress snapshot, reused in post-batch outcome write), "
         "the 'agent_tools.manage_plan_tasks' skip filter, plus 'agent_tools re-plan pre-snapshot failed' and "
-        "'agent_tools re-plan bookkeeping failed' debug log messages (4).",
-    ),
-    ("bot/openai_tool_handler.py", "skills"): (
-        4,
-        "T08 prompt-injection taint log: DANGEROUS_TOOL_NAMES lists the four mutating "
-        "skills tools (install_skill/create_skill/run_skill_script/run_skill_agent) whose "
-        "call is logged (never blocked) when a returns_untrusted_content plugin already ran "
-        "earlier in the same request.",
+        "'agent_tools re-plan bookkeeping failed' debug log messages (4). "
+        "T08 prompt-injection taint log: DANGEROUS_TOOL_NAMES lists the four mutating skill tools "
+        "(agent_tools.{install_skill,create_skill,run_skill_script,run_skill_agent}) (4).",
     ),
     ("bot/openai_helper.py", "hindsight_memory"): (
         1,
         "Strategy Z (4B): helper persists plugin-injected memory marker via plugin.is_hindsight_memory_message; documented compromise.",
     ),
     ("bot/openai_helper.py", "agent_tools"): (
-        4,
-        "skills_agent first-turn planner gate: 3 entries in INFORMATION_ONLY_TOOLS "
-        "(agent_tools.{ask_telegram_user,cancel_pending_question,manage_plan_tasks}) "
+        11,
+        "skills_agent first-turn planner gate: 10 read-only/planning entries in INFORMATION_ONLY_TOOLS "
+        "(agent_tools.{list_skills,get_skill,get_skill_reference,get_skill_resource,get_skill_status,"
+        "list_active_skills,find_installable_skills,ask_telegram_user,cancel_pending_question,manage_plan_tasks}) "
         "+ 1 get_plugin('agent_tools') call in _skills_agent_has_plan. The gate is "
-        "intentionally coupled to agent_tools' planner contract.",
-    ),
-    ("bot/openai_helper.py", "skills"): (
-        7,
-        "skills_agent first-turn planner gate: 7 read-only entries in "
-        "INFORMATION_ONLY_TOOLS (skills.{list_skills,get_skill,get_skill_reference,"
-        "get_skill_resource,get_skill_status,list_active_skills,find_installable_skills}). "
-        "Mutating skill tools (activate/deactivate/update_progress/record_reflection) "
-        "are intentionally execution-tools and must go through the planner first.",
-    ),
-    ("bot/skill_script_routing.py", "skills"): (
-        9,
-        "Routing module hardcodes skills.run_skill_script and terminal.terminal in user-facing routing-denied error payloads; documented Strategy Z compromise.",
+        "intentionally coupled to agent_tools' planner/skills contract.",
     ),
     ("bot/skill_script_routing.py", "agent_tools"): (
-        1,
-        "Routing error message references agent_tools.deliver_to_user as the canonical artifact-delivery path; documented Strategy Z compromise.",
+        9,
+        "Routing module looks up get_plugin('agent_tools') (1), references agent_tools.run_skill_script in "
+        "user-facing routing-denied error payloads (7), and references agent_tools.deliver_to_user as the "
+        "canonical artifact-delivery path (1); documented Strategy Z compromise.",
     ),
 }
 

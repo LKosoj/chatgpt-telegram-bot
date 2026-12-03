@@ -20,7 +20,7 @@ if importlib.util.find_spec("markdown2") is None:
     _markdown2.markdown = lambda text, *args, **kwargs: text
     sys.modules["markdown2"] = _markdown2
 
-from bot.plugins.skills import SkillsPlugin
+from bot.plugins.agent_tools import AgentToolsPlugin
 
 REAL_SKILLS_DIR = Path(__file__).resolve().parents[1] / "bot" / "skills"
 
@@ -30,7 +30,7 @@ def real_skills(tmp_path, monkeypatch):
     storage_dir = tmp_path / "storage"
     storage_dir.mkdir()
     monkeypatch.setenv("SKILLS_DIR", str(REAL_SKILLS_DIR))
-    plugin = SkillsPlugin()
+    plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(storage_dir))
     return plugin.available_skills
 

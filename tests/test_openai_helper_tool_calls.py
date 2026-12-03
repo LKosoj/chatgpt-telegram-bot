@@ -4723,7 +4723,7 @@ async def test_skills_agent_routes_skill_scripts_away_from_codeinterpreter():
     assert set(tools_used) == {"codeinterpreter.deep_analysis"}
     assert out.choices[0].message.content == "use run_skill_script"
     assert any(
-        "skills.run_skill_script" in (message.get("content") or "")
+        "agent_tools.run_skill_script" in (message.get("content") or "")
         and "terminal.terminal" in (message.get("content") or "")
         and "codeinterpreter.deep_analysis" in (message.get("content") or "")
         for message in helper.conversations[1]
@@ -4734,7 +4734,7 @@ async def test_skills_agent_routes_skill_scripts_away_from_codeinterpreter():
 async def test_skills_agent_routes_active_skill_script_names_away_from_codeinterpreter():
     pm = DummyPluginManager(
         {"codeinterpreter.deep_analysis": {"result": "should not run"}},
-        plugins={"skills": FakeSkillsPlugin()},
+        plugins={"agent_tools": FakeSkillsPlugin()},
     )
     helper = _make_helper(pm, client=DummyClient([FakeResponse(content="use run_skill_script")]))
     helper.conversations[1] = [{"role": "system", "content": "agent-mode", "mode_key": "skills_agent"}]
@@ -4752,7 +4752,7 @@ async def test_skills_agent_routes_active_skill_script_names_away_from_codeinter
 
     assert pm.calls == []
     assert any(
-        "skills.run_skill_script" in (message.get("content") or "")
+        "agent_tools.run_skill_script" in (message.get("content") or "")
         and "terminal.terminal" in (message.get("content") or "")
         for message in helper.conversations[1]
     )
@@ -4793,7 +4793,7 @@ async def test_skills_agent_rejects_ad_hoc_tmp_script_creation_via_codeinterpret
 async def test_active_skill_script_reference_blocks_codeinterpreter_in_any_mode():
     pm = DummyPluginManager(
         {"codeinterpreter.deep_analysis": {"result": "should not run"}},
-        plugins={"skills": FakeSkillsPlugin()},
+        plugins={"agent_tools": FakeSkillsPlugin()},
     )
     helper = _make_helper(pm, client=DummyClient([FakeResponse(content="use run_skill_script")]))
     helper.conversations[1] = [{"role": "system", "content": "assistant-mode"}]
@@ -4811,7 +4811,7 @@ async def test_active_skill_script_reference_blocks_codeinterpreter_in_any_mode(
 
     assert pm.calls == []
     assert any(
-        "skills.run_skill_script" in (message.get("content") or "")
+        "agent_tools.run_skill_script" in (message.get("content") or "")
         and "terminal.terminal" in (message.get("content") or "")
         and '"script_name": "build.py"' in (message.get("content") or "")
         and "suggested_tool_call" in (message.get("content") or "")
@@ -5012,7 +5012,8 @@ async def test_deliver_to_user_carries_cleanup_directive_in_payload():
 
 @pytest.mark.asyncio
 async def test_active_skill_does_not_block_unrelated_codeinterpreter_calls():
-    planner = types.SimpleNamespace(get_plan_tasks=lambda **kwargs: [{"id": "T1"}])
+    agent_plugin = FakeSkillsPlugin()
+    agent_plugin.get_plan_tasks = lambda **kwargs: [{"id": "T1"}]
     pm = DummyPluginManager(
         {
             "codeinterpreter.deep_analysis": {"result": "42"},
@@ -5027,7 +5028,7 @@ async def test_active_skill_does_not_block_unrelated_codeinterpreter_calls():
             },
         },
         specs=[{"type": "function", "function": {"name": "agent_tools.deliver_to_user"}}],
-        plugins={"skills": FakeSkillsPlugin(), "agent_tools": planner},
+        plugins={"agent_tools": agent_plugin},
     )
     helper = _make_helper(pm, client=DummyClient([
         FakeResponse(content="calculated"),

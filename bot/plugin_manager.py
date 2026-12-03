@@ -3,12 +3,14 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 import importlib
+import importlib.util
 import inspect
 import hashlib
 import json
 import logging
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List
@@ -33,6 +35,7 @@ FRAMEWORK_TOOL_ARGS = {"chat_id", "user_id", "message_id", "request_context"}
 NON_PLUGIN_MODULES = {
     '__init__.py', 'plugin.py', 'background.py', 'db_handle.py', 'hooks.py',
 }
+NON_PLUGIN_NAMES = {Path(name).stem for name in NON_PLUGIN_MODULES}
 MODEL_FUNCTION_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -258,38 +261,107 @@ class PluginManager:
         """Отключён ли `plugin_name` для `user_id`. Пустое/None имя плагина → False."""
         return bool(plugin_name) and plugin_name in self.disabled_plugins_for_user(user_id)
 
+    def _discover_plugin_entries(self) -> dict[str, Path]:
+        """Возвращает отсортированное отображение имя_плагина -> путь к файлу или __init__.py пакета."""
+        plugins_path = Path(self.plugins_directory)
+        if not plugins_path.exists() or not plugins_path.is_dir():
+            return {}
+
+        entries: dict[str, Path] = {}
+
+        for p in sorted(plugins_path.glob("*.py")):
+            if (
+                not p.is_file()
+                or p.name in NON_PLUGIN_MODULES
+                or p.name.startswith(".")
+                or p.name.startswith("__")
+            ):
+                continue
+            entries[p.stem] = p
+
+        for p in sorted(plugins_path.iterdir()):
+            if not p.is_dir():
+                continue
+            name = p.name
+            if (
+                name == "__pycache__"
+                or name.startswith(".")
+                or name.startswith("__")
+                or name in NON_PLUGIN_NAMES
+            ):
+                continue
+            pkg_path = p / "__init__.py"
+            if not pkg_path.is_file():
+                continue
+            if name in entries:
+                file_path = entries[name]
+                if self.strict_validation:
+                    raise ValueError(
+                        f"Ambiguous plugin '{name}': both {file_path} and {pkg_path} exist"
+                    )
+                logger.warning(
+                    "Ambiguous plugin '%s': both %s and %s exist; using package %s",
+                    name,
+                    file_path,
+                    pkg_path,
+                    pkg_path,
+                )
+            entries[name] = pkg_path
+
+        return dict(sorted(entries.items()))
+
     def load_plugins(self):
         """Загружает все плагины из указанной директории."""
         # Очищаем существующие плагины и их инстансы перед загрузкой
         self.plugins.clear()
         self.plugin_instances.clear()
 
-        plugins_path = Path(self.plugins_directory)
-
-        for plugin_file in sorted(plugins_path.glob("*.py")):
-            if plugin_file.name not in NON_PLUGIN_MODULES:
-                plugin_name = plugin_file.stem
-                if self.enabled_plugins and plugin_name not in self.enabled_plugins:
-                    continue
-                plugin_module = self.load_plugin_module(plugin_name)
-                if plugin_module:
-                    self.register_plugin(plugin_name, plugin_module)
+        for plugin_name, plugin_path in self._discover_plugin_entries().items():
+            if self.enabled_plugins and plugin_name not in self.enabled_plugins:
+                continue
+            plugin_module = self.load_plugin_module(plugin_name, plugin_path=plugin_path)
+            if plugin_module:
+                self.register_plugin(plugin_name, plugin_module)
 
         self._validate_enabled_plugins()
         self.invalidate_function_index()
 
-    def load_plugin_module(self, plugin_name):
+    def load_plugin_module(self, plugin_name, plugin_path: Path | None = None):
         """Загружает модуль плагина по имени."""
+        module_name = f"bot.plugins.{plugin_name}"
+        is_package = False
         try:
-            #plugin_path = Path(self.plugins_directory) / f"{plugin_name}.py"
-            plugin_path = Path(self.plugins_directory) / f"{plugin_name}.py"
-            spec = importlib.util.spec_from_file_location(
-                'bot.plugins.' + plugin_name, plugin_path
-            )
+            if plugin_path is None:
+                pkg_init = Path(self.plugins_directory) / plugin_name / "__init__.py"
+                if pkg_init.is_file():
+                    plugin_path = pkg_init
+                else:
+                    plugin_path = Path(self.plugins_directory) / f"{plugin_name}.py"
+
+            is_package = plugin_path.name == "__init__.py"
+            if is_package:
+                spec = importlib.util.spec_from_file_location(
+                    module_name,
+                    plugin_path,
+                    submodule_search_locations=[str(plugin_path.parent)],
+                )
+                prefix = f"{module_name}."
+                for key in [k for k in sys.modules if k == module_name or k.startswith(prefix)]:
+                    sys.modules.pop(key, None)
+                plugin_module = importlib.util.module_from_spec(spec)
+                sys.modules[module_name] = plugin_module
+                spec.loader.exec_module(plugin_module)
+                return plugin_module
+
+            spec = importlib.util.spec_from_file_location(module_name, plugin_path)
             plugin_module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin_module)
             return plugin_module
         except Exception as e:
+            if is_package:
+                prefix = f"{module_name}."
+                for key in [k for k in sys.modules if k == module_name or k.startswith(prefix)]:
+                    sys.modules.pop(key, None)
             logger.info(f"Ошибка при загрузке плагина {plugin_name}: {e}")
             return None
 
@@ -302,10 +374,24 @@ class PluginManager:
                 for name, cls in inspect.getmembers(plugin_module, inspect.isclass)
                 if (
                     issubclass(cls, Plugin)
-                    and cls != Plugin
+                    and cls is not Plugin
+                    and not inspect.isabstract(cls)
                     and cls.__module__ == plugin_module.__name__
                 )
             ]
+
+            if not plugin_classes and hasattr(plugin_module, "__path__"):
+                pkg_prefix = f"{plugin_module.__name__}."
+                plugin_classes = [
+                    cls
+                    for name, cls in inspect.getmembers(plugin_module, inspect.isclass)
+                    if (
+                        issubclass(cls, Plugin)
+                        and cls is not Plugin
+                        and not inspect.isabstract(cls)
+                        and cls.__module__.startswith(pkg_prefix)
+                    )
+                ]
 
             if not plugin_classes:
                 logger.warning(f"No plugin class found in {plugin_name}")
@@ -881,12 +967,7 @@ class PluginManager:
         logger.error(msg)
 
     def _get_available_plugin_files(self) -> list[str]:
-        plugins_path = Path(self.plugins_directory)
-        return [
-            p.stem
-            for p in plugins_path.glob("*.py")
-            if p.name not in NON_PLUGIN_MODULES
-        ]
+        return list(self._discover_plugin_entries().keys())
 
     def _suggest_plugin_names(self, name: str, candidates: list[str]) -> list[str]:
         if not name or not candidates:

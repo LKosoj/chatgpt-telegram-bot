@@ -144,7 +144,6 @@ async def test_route_turn_tools_pins_core_plugins_for_skills_agent():
 
     assert routing.routed is True
     assert "agent_tools" in routing.active_plugins
-    assert "skills" in routing.active_plugins
     # mcp_server is not pinned so agent_skills remains available for mcp_server
     assert routing.remaining_domains.get("agent_skills") == ["mcp_server"]
 

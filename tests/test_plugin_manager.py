@@ -1,5 +1,7 @@
 import asyncio
+import importlib
 import json
+import sys
 import textwrap
 from pathlib import Path
 from types import SimpleNamespace
@@ -1211,3 +1213,359 @@ async def test_apply_mutators_respects_instance_level_mode_scoped_hooks(tmp_path
     assert await pm.apply_mutators(
         "on_before_chat_request", None, [], allowed_plugins=["inst_scoped"]
     ) == ["inst_scoped"]
+
+
+def _cleanup_plugin_sys_modules(*plugin_names: str) -> None:
+    for name in plugin_names:
+        mod = f"bot.plugins.{name}"
+        prefix = f"{mod}."
+        for key in [k for k in list(sys.modules) if k == mod or k.startswith(prefix)]:
+            sys.modules.pop(key, None)
+
+
+@pytest.mark.asyncio
+async def test_package_plugin_loads_from_init_and_executes(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "pkg_basic"
+    pkg_dir.mkdir(parents=True)
+    _write_plugin(pkg_dir / "__init__.py", "PkgBasicPlugin", "ping")
+
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+        assert "pkg_basic" in pm.plugins
+        assert pm.plugins["pkg_basic"].__name__ == "PkgBasicPlugin"
+        specs = pm.get_functions_specs(
+            helper=None, model_to_use="llmgateway/high", allowed_plugins=["All"]
+        )
+        assert [s["function"]["name"] for s in specs] == ["pkg_basic_ping"]
+        result = await pm.call_function("pkg_basic.ping", helper=None, arguments="{}")
+        assert json.loads(result) == {"result": "ok"}
+    finally:
+        _cleanup_plugin_sys_modules("pkg_basic")
+
+
+@pytest.mark.asyncio
+async def test_package_plugin_supports_relative_imports(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "pkg_rel"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "helper.py").write_text(textwrap.dedent("""
+        def compute_value() -> str:
+            return "from_helper"
+    """), encoding="utf-8")
+    (pkg_dir / "__init__.py").write_text(textwrap.dedent("""
+        from ..plugin import Plugin
+        from .helper import compute_value
+
+        class PkgRelPlugin(Plugin):
+            def get_source_name(self) -> str:
+                return "PkgRel"
+
+            def get_spec(self):
+                return [{
+                    "name": "run",
+                    "description": "x",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                }]
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {"value": compute_value()}
+    """), encoding="utf-8")
+
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+        assert "pkg_rel" in pm.plugins
+        result = await pm.call_function("pkg_rel.run", helper=None, arguments="{}")
+        assert json.loads(result) == {"value": "from_helper"}
+    finally:
+        _cleanup_plugin_sys_modules("pkg_rel")
+
+
+def test_package_plugin_reexport_ignores_foreign_and_abstract_classes(tmp_path, monkeypatch):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "pkg_reexport"
+    pkg_dir.mkdir(parents=True)
+
+    (tmp_path / "ext_pkg_plugin.py").write_text(textwrap.dedent("""
+        from bot.plugins.plugin import Plugin
+
+        class AForeignPlugin(Plugin):
+            def get_source_name(self) -> str:
+                return "Foreign"
+
+            def get_spec(self):
+                return []
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {"result": "foreign"}
+    """), encoding="utf-8")
+
+    (pkg_dir / "impl.py").write_text(textwrap.dedent("""
+        from abc import abstractmethod
+        from bot.plugins.plugin import Plugin
+
+        class BaseAbstractPlugin(Plugin):
+            @abstractmethod
+            def custom_hook(self):
+                raise NotImplementedError
+
+        class ConcreteSubmodulePlugin(BaseAbstractPlugin):
+            def custom_hook(self):
+                return "ok"
+
+            def get_source_name(self) -> str:
+                return "Concrete"
+
+            def get_spec(self):
+                return [{
+                    "name": "do",
+                    "description": "x",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                }]
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {"result": "concrete"}
+    """), encoding="utf-8")
+
+    (pkg_dir / "__init__.py").write_text(textwrap.dedent("""
+        from ext_pkg_plugin import AForeignPlugin
+        from .impl import BaseAbstractPlugin, ConcreteSubmodulePlugin
+
+        __all__ = ["AForeignPlugin", "BaseAbstractPlugin", "ConcreteSubmodulePlugin"]
+    """), encoding="utf-8")
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+        assert "pkg_reexport" in pm.plugins
+        assert pm.plugins["pkg_reexport"].__name__ == "ConcreteSubmodulePlugin"
+    finally:
+        _cleanup_plugin_sys_modules("pkg_reexport")
+        sys.modules.pop("ext_pkg_plugin", None)
+
+
+def test_package_discovery_filters_non_plugin_directories(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+
+    # Valid package
+    (plugin_dir / "valid_pkg").mkdir()
+    _write_plugin(plugin_dir / "valid_pkg" / "__init__.py", "ValidPkgPlugin", "do")
+
+    # Directory without __init__.py
+    (plugin_dir / "no_init_dir").mkdir()
+    _write_plugin(plugin_dir / "no_init_dir" / "mod.py", "NoInitPlugin", "do")
+
+    # Hidden, dunder, __pycache__, and NON_PLUGIN_NAMES directories
+    for skipped in (".hidden_pkg", "__dunder_pkg", "__pycache__", "hooks"):
+        d = plugin_dir / skipped
+        d.mkdir()
+        _write_plugin(d / "__init__.py", "SkippedPlugin", "do")
+
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+        assert list(pm.plugins.keys()) == ["valid_pkg"]
+        assert pm._get_available_plugin_files() == ["valid_pkg"]
+    finally:
+        _cleanup_plugin_sys_modules("valid_pkg", ".hidden_pkg", "__dunder_pkg", "__pycache__", "hooks")
+
+
+def test_package_and_file_conflict_non_strict_prefers_package(tmp_path, caplog):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "dup_mod"
+    pkg_dir.mkdir(parents=True)
+
+    _write_plugin(plugin_dir / "dup_mod.py", "FileDupPlugin", "from_file")
+    _write_plugin(pkg_dir / "__init__.py", "PkgDupPlugin", "from_pkg")
+
+    try:
+        with caplog.at_level("WARNING"):
+            pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+        assert pm.plugins["dup_mod"].__name__ == "PkgDupPlugin"
+        assert any("Ambiguous plugin 'dup_mod'" in rec.message for rec in caplog.records)
+    finally:
+        _cleanup_plugin_sys_modules("dup_mod")
+
+
+def test_package_and_file_conflict_strict_raises(tmp_path, monkeypatch):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "dup_strict"
+    pkg_dir.mkdir(parents=True)
+
+    _write_plugin(plugin_dir / "dup_strict.py", "FileDupPlugin", "from_file")
+    _write_plugin(pkg_dir / "__init__.py", "PkgDupPlugin", "from_pkg")
+    monkeypatch.setenv("PLUGIN_STRICT_VALIDATION", "true")
+
+    try:
+        with pytest.raises(ValueError, match="Ambiguous plugin 'dup_strict'"):
+            PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+    finally:
+        _cleanup_plugin_sys_modules("dup_strict")
+
+
+def test_package_plugin_enabled_plugins_and_validation(tmp_path, monkeypatch):
+    plugin_dir = tmp_path / "plugins"
+    (plugin_dir / "pkg_good").mkdir(parents=True)
+    _write_plugin(plugin_dir / "pkg_good" / "__init__.py", "PkgGoodPlugin", "do")
+
+    (plugin_dir / "pkg_broken").mkdir(parents=True)
+    (plugin_dir / "pkg_broken" / "__init__.py").write_text(
+        "raise RuntimeError('boom')\n", encoding="utf-8"
+    )
+
+    try:
+        pm = PluginManager(
+            config={"plugins": ["pkg_good"]},
+            plugins_directory=str(plugin_dir),
+        )
+        assert list(pm.plugins.keys()) == ["pkg_good"]
+
+        monkeypatch.setenv("PLUGIN_STRICT_VALIDATION", "true")
+        with pytest.raises(ValueError, match="Enabled plugins failed to load: \\['pkg_broken'\\]"):
+            PluginManager(
+                config={"plugins": ["pkg_broken"]},
+                plugins_directory=str(plugin_dir),
+            )
+
+        with pytest.raises(ValueError, match="Enabled plugins not found: \\['pkg_goo'\\].*pkg_good"):
+            PluginManager(
+                config={"plugins": ["pkg_goo"]},
+                plugins_directory=str(plugin_dir),
+            )
+    finally:
+        _cleanup_plugin_sys_modules("pkg_good", "pkg_broken")
+
+
+def test_package_plugin_supports_future_annotations_with_dataclass(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "pkg_dc"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text(textwrap.dedent("""
+        from __future__ import annotations
+
+        from dataclasses import dataclass
+        from bot.plugins.plugin import Plugin
+
+        @dataclass
+        class Item:
+            name: str
+            count: int = 1
+
+        class PkgDataclassPlugin(Plugin):
+            def get_source_name(self) -> str:
+                return "PkgDC"
+
+            def get_spec(self):
+                return [{
+                    "name": "make",
+                    "description": "x",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                }]
+
+            async def execute(self, function_name, helper, **kwargs):
+                item = Item(name="test")
+                return {"name": item.name, "count": item.count}
+    """), encoding="utf-8")
+
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+        assert "pkg_dc" in pm.plugins
+        assert pm.plugins["pkg_dc"].__name__ == "PkgDataclassPlugin"
+    finally:
+        _cleanup_plugin_sys_modules("pkg_dc")
+
+
+@pytest.mark.asyncio
+async def test_package_plugin_reinitialize_and_sys_modules_cleanup_on_error(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "pkg_reload"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "sub.py").write_text("VALUE = 'v1'\n", encoding="utf-8")
+    (pkg_dir / "__init__.py").write_text(textwrap.dedent("""
+        from bot.plugins.plugin import Plugin
+        from .sub import VALUE
+
+        class PkgReloadPlugin(Plugin):
+            def get_source_name(self) -> str:
+                return "PkgReload"
+
+            def get_spec(self):
+                return [{
+                    "name": "ver",
+                    "description": "x",
+                    "parameters": {"type": "object", "properties": {}, "required": []},
+                }]
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {"value": VALUE}
+    """), encoding="utf-8")
+
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+        res1 = await pm.call_function("pkg_reload.ver", helper=None, arguments="{}")
+        assert json.loads(res1) == {"value": "v1"}
+        assert "bot.plugins.pkg_reload" in sys.modules
+        assert "bot.plugins.pkg_reload.sub" in sys.modules
+
+        # Update submodule and reinitialize -> picks up new submodule state.
+        (pkg_dir / "sub.py").write_text("VALUE = 'v2_reloaded'\n", encoding="utf-8")
+        importlib.invalidate_caches()
+        pm.reinitialize()
+        res2 = await pm.call_function("pkg_reload.ver", helper=None, arguments="{}")
+        assert json.loads(res2) == {"value": "v2_reloaded"}
+
+        # Break __init__.py after importing submodule -> sys.modules entries must be cleaned up.
+        (pkg_dir / "__init__.py").write_text(textwrap.dedent("""
+            from . import sub
+            raise RuntimeError("broken on reload")
+        """), encoding="utf-8")
+        pm.reinitialize()
+        assert "pkg_reload" not in pm.plugins
+        assert "bot.plugins.pkg_reload" not in sys.modules
+        assert "bot.plugins.pkg_reload.sub" not in sys.modules
+    finally:
+        _cleanup_plugin_sys_modules("pkg_reload")
+
+
+def test_package_plugin_commands_are_collected(tmp_path):
+    plugin_dir = tmp_path / "plugins"
+    pkg_dir = plugin_dir / "pkg_cmd"
+    pkg_dir.mkdir(parents=True)
+    (pkg_dir / "__init__.py").write_text(textwrap.dedent("""
+        from bot.plugins.plugin import Plugin
+
+        class PkgCmdPlugin(Plugin):
+            def get_source_name(self) -> str:
+                return "PkgCmd"
+
+            def get_spec(self):
+                return []
+
+            async def execute(self, function_name, helper, **kwargs):
+                return {}
+
+            def get_commands(self):
+                return [{
+                    "command": "pkgcmd",
+                    "description": "Package command",
+                    "handler": self._handle,
+                }]
+
+            async def _handle(self, update, context):
+                return None
+    """), encoding="utf-8")
+
+    try:
+        pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+        commands = pm.get_plugin_commands()
+        assert len(commands) == 1
+        assert commands[0]["command"] == "pkgcmd"
+        assert commands[0]["plugin_name"] == "pkg_cmd"
+    finally:
+        _cleanup_plugin_sys_modules("pkg_cmd")

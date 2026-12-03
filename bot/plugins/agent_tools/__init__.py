@@ -5,6 +5,8 @@ import inspect
 import json
 import logging
 import os
+import shutil
+import subprocess
 import time
 import uuid
 from collections import OrderedDict
@@ -14,18 +16,51 @@ from typing import Any, Dict, List, Optional, cast
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
 from telegram.ext import ContextTypes
 
-from ..agent_delivery import send_agent_response, send_text_chunks
-from ..ai_events import AIToolCall
-from ..artifact_paths import is_deliverable
-from ..openai_tool_handler import DANGEROUS_TOOL_NAMES, _tainted_plugin_ids
-from ..request_context import RequestContext
-from ..session_files import resolve_effective_session_id, resolve_session_file_path
-from ..skill_script_routing import _skill_script_routing_error
-from ..tool_result import tool_result_content
-from ..utils import compute_session_scope_key, compute_scope_key, get_thread_id, message_text, parse_model_choices
-from .hooks import BeforeChatRequestPayload
-from .background import BackgroundTask
-from .plugin import Plugin
+from ... import net_safety
+from ...agent_delivery import send_agent_response, send_text_chunks
+from ...ai_events import AIToolCall
+from ...artifact_paths import is_deliverable
+from ...openai_tool_handler import DANGEROUS_TOOL_NAMES, _tainted_plugin_ids
+from ...request_context import RequestContext
+from ...session_files import resolve_effective_session_id, resolve_session_file_path
+from ...skill_script_routing import _skill_script_routing_error
+from ...tool_result import tool_result_content
+from ...utils import compute_session_scope_key, compute_scope_key, get_thread_id, message_text, parse_model_choices
+from ..hooks import BeforeChatRequestPayload
+from ..background import BackgroundTask
+from ..plugin import Plugin
+from .skills_installer import (
+    ANSI_ESCAPE_RE,
+    ARCHIVE_SUFFIXES,
+    SKILLS_CLI_AGENT,
+    SKILLS_CLI_TIMEOUT_SECONDS,
+    _SkillsInstallerMixin,
+)
+from .skills_mixin import (
+    INSTALL_TOOL_NAMES,
+    SCRIPT_TOOL_NAMES,
+    SKILL_TOOL_NAMES,
+    _SkillsMixin,
+    _dynamic_insert_index,
+)
+from .skills_registry import (
+    AGENT_SUFFIXES,
+    MARKDOWN_LINK_RE,
+    MARKDOWN_SUFFIX,
+    RESOURCE_REFERENCE_RE,
+    SCRIPT_SUFFIXES,
+    TEXT_RESOURCE_SUFFIXES,
+    TRUE_VALUES,
+    _SkillsRegistryMixin,
+)
+from .skills_runner import _SkillsRunnerMixin
+from .skills_storage import (
+    REFLECTION_MAX_TEXT_CHARS,
+    REFLECTION_REPEAT_THRESHOLD,
+    SCOPE_DIR_NAME_RE,
+    SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS,
+    _SkillsStorageMixin,
+)
 
 
 CLOSED_STATUSES = {"completed", "cancelled"}
@@ -157,16 +192,16 @@ SUBAGENT_BLOCKED_FUNCTIONS = {
     "agent_tools.deliver_to_user",
     "agent_tools.run_subagents",
     "agent_tools.manage_goal_runs",
-    "skills.find_installable_skills",
-    "skills.install_skill",
-    "skills.create_skill",
-    "skills.run_skill_agent",
-    "skills.update_skill_progress",
-    "skills.deactivate_skill",
+    "agent_tools.find_installable_skills",
+    "agent_tools.install_skill",
+    "agent_tools.create_skill",
+    "agent_tools.run_skill_agent",
+    "agent_tools.update_skill_progress",
+    "agent_tools.deactivate_skill",
 }
 _CONTRACT_UNSET = object()
 
-_SUBAGENT_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "subagent_system.md"
+_SUBAGENT_PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "subagent_system.md"
 _SUBAGENT_SYSTEM_PROMPT_CACHE: str | None = None
 
 _REPLAN_TRIGGER_MARKER = "[re-plan trigger-v1] "
@@ -201,16 +236,14 @@ def _load_subagent_system_prompt() -> str:
     return _SUBAGENT_SYSTEM_PROMPT_CACHE
 
 
-def _dynamic_insert_index(messages: List[Dict[str, Any]]) -> int:
-    """Index for a per-turn dynamic system message: right before the trailing user
-    message, or at the very end when something else (assistant/tool messages from an
-    in-progress tool round) already follows the last user turn."""
-    if messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "user":
-        return len(messages) - 1
-    return len(messages)
-
-
-class AgentToolsPlugin(Plugin):
+class AgentToolsPlugin(
+    _SkillsMixin,
+    _SkillsRegistryMixin,
+    _SkillsInstallerMixin,
+    _SkillsRunnerMixin,
+    _SkillsStorageMixin,
+    Plugin,
+):
     """
     Lightweight agent-support tools for the existing function-calling loop.
     """
@@ -244,6 +277,7 @@ class AgentToolsPlugin(Plugin):
         self._pending_verify: Dict[str, Dict[str, Any]] = {}
         self._replan_lock: Optional[asyncio.Lock] = None
         self._plan_scope_locks: "OrderedDict[str, asyncio.Lock]" = OrderedDict()
+        self._init_skills_fields()
         self._load_background_jobs()
 
     def initialize(self, openai=None, bot=None, storage_root: str | None = None,
@@ -262,6 +296,7 @@ class AgentToolsPlugin(Plugin):
         self.db = runtime_db
         if self.db is not None:
             self._prune_stale_tasks()
+        self._initialize_skills(storage_root=storage_root)
 
     def close(self) -> None:
         for task in list(self._background_subagent_tasks):
@@ -289,7 +324,7 @@ class AgentToolsPlugin(Plugin):
                 interval_seconds=1.0,
                 coroutine_factory=self._goal_runs_tick,
             )
-        ]
+        ] + self._get_skill_background_tasks()
 
     @staticmethod
     async def _clear_question_markup(bot, chat_id: int, message_id: int) -> None:
@@ -309,6 +344,18 @@ class AgentToolsPlugin(Plugin):
         return "AgentTools"
 
     async def on_before_chat_request(
+        self,
+        messages: List[Dict[str, Any]],
+        payload: BeforeChatRequestPayload,
+    ) -> Optional[List[Dict[str, Any]]]:
+        agent_result = await self._on_before_chat_request_agent(messages, payload)
+        current = agent_result if agent_result is not None else messages
+        skills_result = await self._on_before_chat_request_skills(current, payload)
+        if skills_result is not None:
+            return skills_result
+        return agent_result
+
+    async def _on_before_chat_request_agent(
         self,
         messages: List[Dict[str, Any]],
         payload: BeforeChatRequestPayload,
@@ -456,6 +503,9 @@ class AgentToolsPlugin(Plugin):
         return new_messages
 
     def get_spec(self) -> List[Dict]:
+        return self._get_agent_specs() + self._get_skill_specs()
+
+    def _get_agent_specs(self) -> List[Dict]:
         return [
             {
                 "name": "manage_plan_tasks",
@@ -1551,6 +1601,8 @@ class AgentToolsPlugin(Plugin):
         await self._append_goal_event(run_id, status, f"Goal run {status}", {"error": error} if error else {})
 
     async def execute(self, function_name: str, helper, **kwargs) -> Dict:
+        if function_name in SKILL_TOOL_NAMES:
+            return await self._execute_skill_tool(function_name, helper, **kwargs)
         request_context = kwargs.pop("request_context", None)
         self._trust_request_context_args(kwargs, request_context)
         kwargs["session_id"] = getattr(request_context, "session_id", None)
@@ -2036,6 +2088,7 @@ class AgentToolsPlugin(Plugin):
             await self._db_clear_all_tasks_async(scope)
         async with self._get_replan_lock():
             self._clear_runtime_scope_locked(scope)
+        await self._on_session_before_delete_skills(payload)
 
     def _prune_stale_tasks(self) -> bool:
         cutoff = int(time.time()) - self.TASKS_TTL_SECONDS
@@ -2900,24 +2953,11 @@ class AgentToolsPlugin(Plugin):
             return f"message:{chat_id}:{message_id}"
         return None
 
-    @staticmethod
-    def _cleanup_directives_for_active_skills(helper, kwargs: Dict[str, Any]) -> List[Dict[str, Any]]:
-        plugin_manager = getattr(helper, "plugin_manager", None)
-        if plugin_manager is None:
-            return []
-        skills_plugin = None
-        try:
-            skills_plugin = plugin_manager.get_plugin("skills")
-        except Exception:
-            return []
-        if skills_plugin is None:
-            return []
-
+    def _cleanup_directives_for_active_skills(self, helper, kwargs: Dict[str, Any]) -> List[Dict[str, Any]]:
         scope = compute_session_scope_key(kwargs.get("chat_id"), kwargs.get("user_id"), kwargs.get("session_id"))
-
-        active_skills = getattr(skills_plugin, "active_skills", None) or {}
-        scope_state = active_skills.get(scope) or {}
-        plugin_id = getattr(skills_plugin, "plugin_id", "skills")
+        with self._state_lock:
+            scope_state = dict((self.active_skills or {}).get(scope) or {})
+        plugin_id = self.plugin_id
         return [
             {"plugin_id": plugin_id, "scope": scope, "skill_id": skill_id}
             for skill_id in scope_state
@@ -3211,38 +3251,25 @@ class AgentToolsPlugin(Plugin):
             "errored": errored,
         }
 
-    @staticmethod
-    def _active_skill_context_for_subagents(helper, kwargs: Dict[str, Any]) -> str:
-        plugin_manager = getattr(helper, "plugin_manager", None) if helper is not None else None
-        if plugin_manager is None:
-            return ""
-        try:
-            skills_plugin = plugin_manager.get_plugin("skills")
-        except Exception:
-            return ""
-        if skills_plugin is None:
-            return ""
-
+    def _active_skill_context_for_subagents(self, helper, kwargs: Dict[str, Any]) -> str:
         scope = compute_session_scope_key(kwargs.get("chat_id"), kwargs.get("user_id"), kwargs.get("session_id"))
-        active_skills = getattr(skills_plugin, "active_skills", None) or {}
-        scope_state = active_skills.get(scope) or {}
+        with self._state_lock:
+            scope_state = dict((self.active_skills or {}).get(scope) or {})
         if not scope_state:
             return ""
 
-        disabled_skills = set()
-        disabled_lookup = getattr(skills_plugin, "_disabled_skills_for_user", None)
-        if callable(disabled_lookup):
-            try:
-                disabled_skills = set(disabled_lookup(helper, kwargs.get("user_id")) or set())
-            except Exception:
-                logging.debug("Failed to resolve disabled skills for subagent context", exc_info=True)
+        disabled_skills: set[str] = set()
+        try:
+            disabled_skills = set(self._disabled_skills_for_user(helper, kwargs.get("user_id")) or set())
+        except Exception:
+            logging.debug("Failed to resolve disabled skills for subagent context", exc_info=True)
 
-        available_skills = getattr(skills_plugin, "available_skills", None) or {}
+        available_skills = self.available_skills or {}
         lines = [
             "Active skills inherited from the parent agent:",
             (
                 "If a subtask belongs to one of these skills, use that skill first. "
-                "Call skills.get_skill / skills.get_skill_status for full instructions before scripts or execution."
+                "Call agent_tools.get_skill / agent_tools.get_skill_status for full instructions before scripts or execution."
             ),
         ]
         for skill_id, state in sorted(scope_state.items()):
@@ -3589,7 +3616,7 @@ class AgentToolsPlugin(Plugin):
                         except Exception:
                             plugin = None
                         if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
-                            from .plugin import wrap_untrusted_tool_output
+                            from ..plugin import wrap_untrusted_tool_output
                             content = wrap_untrusted_tool_output(plugin_id, content)
                     messages.append({
                         "role": "tool",
@@ -4460,7 +4487,9 @@ class AgentToolsPlugin(Plugin):
                 return
             manager = getattr(getattr(self, "openai", None), "plugin_manager", None)
             plugin_id = payload.get("plugin")
-            plugin = manager.get_plugin(plugin_id) if (manager and plugin_id) else None
+            plugin = (manager.get_plugin(plugin_id) if (manager and plugin_id) else None) or (
+                self if plugin_id == self.plugin_id else None
+            )
             exec_fn = getattr(plugin, "execute_confirmed_operation", None) if plugin is not None else None
             if not callable(exec_fn):
                 await self._send_callback_notice(

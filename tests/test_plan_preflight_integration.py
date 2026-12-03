@@ -14,8 +14,8 @@ def spec(name):
 
 @pytest.mark.asyncio
 async def test_skill_reads_share_one_round_before_planned_execution():
-    reference = 'skills.get_skill_reference'
-    resource = 'skills.get_skill_resource'
+    reference = 'agent_tools.get_skill_reference'
+    resource = 'agent_tools.get_skill_resource'
     names = [reference, resource, 'p.do', 'agent_tools.manage_plan_tasks']
     read_calls = [
         FakeToolCall(reference, json.dumps({'reference_path': 'plan.md'}), id='read-plan'),

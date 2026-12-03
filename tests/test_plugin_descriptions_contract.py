@@ -31,7 +31,6 @@ from bot.plugin_manager import PluginManager
 # must pass every check in this file.
 WAVE1_AUDITED_PLUGINS: frozenset[str] = frozenset({
     "agent_tools",
-    "skills",
     "hindsight_memory",
     "reminders",
     "ddg_web_search",

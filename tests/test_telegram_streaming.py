@@ -1013,7 +1013,7 @@ async def test_handle_direct_result_runs_post_delivery_cleanup_after_success(mon
             "kind": "final",
             "format": "mixed",
             "text": "ok",
-            "cleanup_skill": {"plugin_id": "skills", "scope": "chat:1", "skill_id": "draft"},
+            "cleanup_skill": {"plugin_id": "agent_tools", "scope": "chat:1", "skill_id": "draft"},
         }
     }
 
