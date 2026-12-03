@@ -1,0 +1,1015 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../../img/favicon.ico">
+        <title>agent_cron.py - chatgpt-telegram-bot</title>
+        <link href="../../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../../css/brands.min.css" rel="stylesheet">
+        <link href="../../../css/solid.min.css" rel="stylesheet">
+        <link href="../../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="agent_cron__py_30cfe929087f.html" class="dropdown-item active" aria-current="page">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="hindsight_memory/workers__py_a28038b070a8.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="auto_tts__py_e691a6815a7e.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botpluginsagent_cron" class="nav-link">bot/plugins/agent_cron</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botpluginsagent_cron">bot/plugins/agent_cron</h1>
+<p><em>Источник:</em> <code>bot/plugins/agent_cron.py</code></p>
+<p>Плагин планирования агентных задач (<code>AgentCronPlugin</code>) для Telegram-бота: создание, хранение, аренда и исполнение cron-заданий в SQLite. Модуль объединяет инструмент <code>create_cron_job</code>, команду <code>/cron</code>, фоновую задачу <code>check_due_jobs</code>, одноразовый импорт легаси-хранилища <code>agent_cron_jobs.json</code> и вспомогательный слой разбора расписаний и форматирования сообщений. Исполнение задания — это полный ход агента с доставкой ответа в чат, поэтому аренда строки рассчитана с большим запасом времени (<code>AGENT_CRON_JOB_LEASE_SECONDS</code>). Все вычисления времени выполняются в наивном локальном времени (<code>datetime.now()</code>), результаты сериализуются в ISO-формат с точностью до секунд; нераспознанный ввод не приводит к исключениям, а возвращает <code>None</code> либо текст-подсказку по использованию команды.</p>
+<p>Ключевые структуры данных
+WEEKDAYS — словарь соответствия названий дней недели (англ./рус., полные и сокращённые) их числовому индексу 0–6 для разбора еженедельных расписаний.
+AGENT_CRON_JOB_LEASE_SECONDS — константа (1800) длительности аренды заявленного, но не завершённого задания; после её истечения строка может быть перехвачена другим воркером.
+agent_cron_jobs — таблица SQLite с полями расписания (<code>schedule</code>, <code>schedule_type</code>, <code>next_run_at</code>, <code>interval_seconds</code>, <code>hour</code>, <code>minute</code>, <code>weekday</code>), адресации (<code>scope</code>, <code>chat_id</code>, <code>user_id</code>, <code>reply_to_message_id</code>, <code>message_thread_id</code>), состояния (<code>status</code>, <code>paused</code>), содержимого (<code>prompt</code>) и телеметрии/аренды (<code>created_at</code>, <code>last_started_at</code>, <code>last_finished_at</code>, <code>last_error</code>, <code>last_tokens</code>, <code>locked_at</code>, <code>locked_by</code>).
+job (Dict[str, Any]) — запись задания из таблицы <code>agent_cron_jobs</code>: <code>id</code>, <code>scope</code>, <code>prompt</code>, <code>paused</code>, <code>status</code>, <code>schedule_type</code>, <code>interval_seconds</code>, <code>hour</code>, <code>minute</code>, <code>weekday</code>, <code>next_run_at</code>, <code>created_at</code>.
+schedule (Dict[str, Any]) — нормализованное расписание: обязательные <code>schedule_type</code> (<code>once</code>, <code>interval</code>, <code>daily</code>, <code>weekly</code>) и <code>next_run_at</code>; дополнительно <code>interval_seconds</code> для интервалов, <code>hour</code>/<code>minute</code> для ежедневных, <code>weekday</code>/<code>hour</code>/<code>minute</code> для еженедельных.
+_running_tasks — отображение <code>job_id</code> → <code>asyncio.Task</code> для отслеживания выполняющихся заданий и защиты от повторного запуска.</p>
+<hr />
+<p>class AgentCronPlugin
+Плагин планировщика агентных задач с хранением в SQLite и фоновым исполнением по расписанию.
+Поля
+plugin_id — идентификатор плагина <code>"agent_cron"</code>.
+function_prefix — префикс имён инструментов плагина <code>"agent_cron"</code>.
+dangerous_tools — множество инструментов, требующих подтверждения (<code>create_cron_job</code>).
+jobs_file — путь к легаси-файлу <code>agent_cron_jobs.json</code>, используемому только для миграции.
+db_handle — асинхронная обёртка над SQLite, через которую выполняются все запросы.
+_running_tasks — словарь активных задач исполнения по идентификатору задания.
+Методы
+<code>__init__(self)</code> — инициализация путей хранилища и пустых контейнеров состояния.
+<code>get_source_name(self) -&gt; str</code> — человекочитаемое имя источника «Agent Cron».
+<code>initialize(self, openai=None, bot=None, storage_root=None, db=None, plugin_config=None) -&gt; None</code> — привязка зависимостей и запуск импорта легаси-заданий.
+<code>get_background_tasks(self) -&gt; List[BackgroundTask]</code> — регистрация тика проверки созревших заданий.
+<code>close(self) -&gt; None</code> — синхронная отмена всех выполняющихся задач.
+<code>async close_async(self) -&gt; None</code> — отмена и ожидание завершения выполняющихся задач.
+<code>register_schema(self) -&gt; List[str]</code> — DDL таблицы и индексов заданий.
+<code>get_spec(self) -&gt; List[Dict]</code> — описание инструмента <code>create_cron_job</code> для модели.
+<code>async execute(self, function_name: str, helper, **kwargs) -&gt; Dict</code> — обработка вызова инструмента создания задания.
+<code>get_commands(self) -&gt; List[Dict]</code> — регистрация команды <code>/cron</code>.
+<code>async handle_cron_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE)</code> — разбор и исполнение подкоманд <code>/cron</code>.
+<code>async _handle_job_action(self, action, job_id, chat_id, user_id, bot, message) -&gt; None</code> — действие над заданием в пределах его scope.
+<code>_track_running_task(self, job_id, task) -&gt; None</code> — учёт выполняющихся задач.
+<code>async _check_due_jobs_tick(self, *, application) -&gt; None</code> — точка входа фонового тика.
+<code>async _check_due_jobs(self, bot) -&gt; None</code> — захват и запуск созревших заданий.
+<code>_lease_params() -&gt; tuple[str, str, str]</code> — параметры аренды строки.
+<code>_claim_due_jobs_sync(...) -&gt; List[Dict[str, Any]]</code> — атомарный захват созревших заданий.
+<code>_claim_job_by_id_sync(...) -&gt; Dict[str, Any] | None</code> — захват задания для ручного запуска.
+<code>async _run_job(self, bot, scope, job_id, *, manual=False) -&gt; None</code> — исполнение задания как хода агента.
+<code>async _finish_job(self, job) -&gt; None</code> — запись итогового состояния и снятие аренды.
+<code>_autonomous_capture_enabled() -&gt; bool</code> — проверка флага автономного захвата.
+<code>async _maybe_dispatch_autonomous_response_hook(...) -&gt; None</code> — публикация хода в наблюдательный хук.
+<code>_import_json_jobs_sync(self, db) -&gt; None</code> — идемпотентная миграция легаси-заданий.
+<code>async _create_job(self, ...) -&gt; Dict[str, Any]</code> — создание записи задания.
+<code>_advance_job(self, job) -&gt; None</code> — пересчёт <code>next_run_at</code> после выполнения.
+<code>_parse_schedule(self, schedule) -&gt; Dict[str, Any] | None</code> — разбор текстового расписания.
+<code>_unit_seconds(unit) -&gt; int | None</code> — перевод названия единицы времени в секунды.
+<code>_parse_exact_datetime(text) -&gt; datetime | None</code> — разбор точной даты и времени.
+<code>_parse_iso(value) -&gt; datetime | None</code> — разбор ISO-строки времени.
+<code>_daily_schedule(hour, minute, now) -&gt; Dict[str, Any] | None</code> — построение ежедневного расписания.
+<code>_weekly_schedule(weekday, hour, minute, now) -&gt; Dict[str, Any] | None</code> — построение еженедельного расписания.
+<code>_usage() -&gt; str</code> — текст справки по синтаксису расписаний и команды.
+<code>_format_created(job) -&gt; str</code> — сообщение о созданном задании.
+<code>async _format_jobs(self, chat_id, user_id) -&gt; str</code> — текстовый список заданий области видимости.</p>
+<hr />
+<p><code>initialize(self, openai=None, bot=None, storage_root: str | None = None, db=None, plugin_config=None) -&gt; None</code>
+Инициализирует плагин, сохраняет доступ к БД и однократно импортирует легаси-задания из JSON.
+Аргументы
+openai — helper агента, предоставляющий <code>get_chat_response</code>.
+bot — экземпляр Telegram-бота для доставки результатов.
+storage_root — корневой каталог данных; определяет путь к <code>agent_cron_jobs.json</code>.
+db — асинхронный обработчик БД; при наличии запускает синхронный импорт.
+plugin_config — конфигурация плагина (принимается для совместимости интерфейса).
+Возвращает
+None.</p>
+<hr />
+<p><code>get_background_tasks(self) -&gt; List[BackgroundTask]</code>
+Возвращает описание фоновой задачи проверки созревших заданий.
+Возвращает
+Список с одной <code>BackgroundTask</code> <code>check_due_jobs</code> с интервалом 60 секунд и фабрикой корутины <code>_check_due_jobs_tick</code>.</p>
+<hr />
+<p><code>async _check_due_jobs_tick(self, *, application) -&gt; None</code>
+Точка входа фонового тика: передаёт бота приложения в проверку заданий.
+Аргументы
+application — объект приложения Telegram, из которого берётся <code>bot</code>.
+Возвращает
+None.</p>
+<hr />
+<p><code>async close_async(self) -&gt; None</code>
+Отменяет незавершённые задачи исполнения и дожидается их завершения.
+Возвращает
+None.
+Исключения
+Исключения отменённых задач подавляются через <code>asyncio.gather(..., return_exceptions=True)</code>.</p>
+<hr />
+<p><code>register_schema(self) -&gt; List[str]</code>
+Предоставляет SQL-выражения для создания таблицы заданий и индексов.
+Возвращает
+Список DDL: таблица <code>agent_cron_jobs</code>, индекс по <code>(paused, next_run_at)</code> и индекс по <code>scope</code>.</p>
+<hr />
+<p><code>get_spec(self) -&gt; List[Dict]</code>
+Описывает доступный модели инструмент планирования.
+Возвращает
+Список с одной спецификацией <code>create_cron_job</code> с обязательными строковыми параметрами <code>schedule</code> и <code>prompt</code>.</p>
+<hr />
+<p><code>async execute(self, function_name: str, helper, **kwargs) -&gt; Dict</code>
+Создаёт cron-задание по вызову инструмента, разрешая адресацию из аргументов или контекста запроса.
+Аргументы
+function_name — имя вызываемой функции; поддерживается только <code>create_cron_job</code>.
+helper — helper агента (передаётся по интерфейсу плагина).
+kwargs — параметры вызова: <code>schedule</code>, <code>prompt</code>, <code>chat_id</code>, <code>user_id</code>, <code>reply_to_message_id</code>, <code>message_thread_id</code>, <code>message_id</code>, <code>request_context</code>.
+Возвращает
+Словарь с ключом <code>direct_result</code> (Markdown-текст о созданном задании) либо с ключом <code>error</code> при неизвестной функции, пустом промпте, неразобранном расписании или отсутствующих/некорректных идентификаторах.
+Исключения
+Не выбрасывает: ошибки валидации возвращаются в поле <code>error</code>; <code>ValueError</code>/<code>TypeError</code> при приведении идентификаторов перехватываются.</p>
+<hr />
+<p><code>async handle_cron_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE)</code>
+Обрабатывает команду <code>/cron</code>: вывод списка, добавление, пауза, возобновление, ручной запуск и удаление заданий.
+Аргументы
+update — обновление Telegram с сообщением или callback-запросом.
+context — контекст обработчика, предоставляющий <code>bot</code>.
+Возвращает
+None; результат отправляется ответным сообщением в чат.
+Исключения
+Не выбрасывает при некорректном вводе: в ответ отправляется справка <code>_usage()</code> или сообщение об отсутствии задания.</p>
+<hr />
+<p><code>async _handle_job_action(self, action: str, job_id: str, chat_id: int, user_id: int, bot, message) -&gt; None</code>
+Выполняет действие над заданием в пределах его scope: pause, resume, remove или ручной запуск.
+Аргументы
+action — имя действия (<code>pause</code>, <code>resume</code>, <code>remove</code>, <code>run</code>).
+job_id — идентификатор задания.
+chat_id — идентификатор чата для вычисления scope.
+user_id — идентификатор пользователя для вычисления scope.
+bot — Telegram-бот, передаваемый в задачу исполнения.
+message — сообщение, на которое отправляется ответ о результате.
+Возвращает
+None.
+Исключения
+Не выбрасывает: при отсутствии задания или уже выполняющемся задании отправляется информационное сообщение.</p>
+<hr />
+<p><code>_track_running_task(self, job_id: str, task: asyncio.Task) -&gt; None</code>
+Регистрирует задачу исполнения и автоматически удаляет её из реестра по завершении.
+Аргументы
+job_id — идентификатор задания.
+task — созданная <code>asyncio.Task</code> исполнения задания.
+Возвращает
+None.</p>
+<hr />
+<p><code>async _check_due_jobs(self, bot) -&gt; None</code>
+Заявляет созревшие задания в БД и запускает их исполнение, исключая уже отслеживаемые задачи.
+Аргументы
+bot — Telegram-бот для доставки результатов выполнения.
+Возвращает
+None; при отсутствии <code>db_handle</code> возвращается немедленно.</p>
+<hr />
+<p><code>_lease_params() -&gt; tuple[str, str, str]</code>
+Вычисляет параметры аренды: текущее время, границу протухания аренды и идентификатор воркера.
+Возвращает
+Кортеж <code>(now_iso, lease_cutoff_iso, worker_id)</code>, где время в ISO-формате с точностью до секунд, а <code>worker_id</code> — PID процесса.</p>
+<hr />
+<p><code>_claim_due_jobs_sync(self, db, now_iso: str, lease_cutoff_iso: str, worker_id: str, exclude_ids: frozenset[str] = frozenset()) -&gt; List[Dict[str, Any]]</code>
+Атомарно (BEGIN IMMEDIATE) выбирает и помечает как <code>running</code> все созревшие не приостановленные задания.
+Аргументы
+db — синхронный обработчик БД с <code>get_connection()</code>.
+now_iso — текущее время для сравнения с <code>next_run_at</code> и записи в <code>locked_at</code>/<code>last_started_at</code>.
+lease_cutoff_iso — граница, раньше которой аренда считается протухшей.
+worker_id — идентификатор воркера, записываемый в <code>locked_by</code>.
+exclude_ids — множество идентификаторов, уже отслеживаемых в <code>_running_tasks</code>.
+Возвращает
+Список словарей-строк заявленных заданий в порядке возрастания <code>next_run_at</code>; пустой список, если подходящих нет.</p>
+<hr />
+<p><code>_claim_job_by_id_sync(self, db, job_id: str, scope: str, now_iso: str, lease_cutoff_iso: str, worker_id: str) -&gt; Dict[str, Any] | None</code>
+Захватывает конкретное задание для ручного запуска, если оно не занято активной арендой.
+Аргументы
+db — синхронный обработчик БД.
+job_id — идентификатор задания.
+scope — ключ области видимости чата/пользователя.
+now_iso — текущее время для полей аренды и старта.
+lease_cutoff_iso — граница протухания аренды.
+worker_id — идентификатор воркера.
+Возвращает
+Словарь-строку захваченного задания либо None, если обновление не затронуло ни одной строки.</p>
+<hr />
+<p><code>async _run_job(self, bot, scope: str, job_id: str, *, manual: bool = False) -&gt; None</code>
+Исполняет задание как полный ход агента, обновляет состояние и доставляет результат или сообщение об ошибке.
+Аргументы
+bot — Telegram-бот для отправки ответа.
+scope — область видимости задания.
+job_id — идентификатор задания.
+manual — признак ручного запуска: требует захвата строки и не сдвигает расписание.
+Возвращает
+None; при удалении задания во время выполнения завершается без обновления.
+Исключения
+Все исключения (включая <code>RuntimeError</code> при отсутствии helper с <code>get_chat_response</code>) перехватываются, логируются, записываются в <code>last_error</code> со статусом <code>failed</code>; ошибки доставки ответа и уведомления также подавляются.</p>
+<hr />
+<p><code>async _finish_job(self, job: Dict[str, Any]) -&gt; None</code>
+Записывает итоговое состояние задания и снимает аренду.
+Аргументы
+job — словарь задания с полями <code>status</code>, <code>last_finished_at</code>, <code>last_error</code>, <code>last_tokens</code>, <code>paused</code>, <code>next_run_at</code>, <code>id</code>.
+Возвращает
+None.</p>
+<hr />
+<p><code>_autonomous_capture_enabled() -&gt; bool</code>
+Проверяет, включён ли автономный захват ответов через переменную окружения.
+Возвращает
+True, если <code>HINDSIGHT_AUTONOMOUS_CAPTURE_ENABLED</code> равна <code>"true"</code> (без учёта регистра), иначе False.</p>
+<hr />
+<p><code>async _maybe_dispatch_autonomous_response_hook(self, helper, job: Dict[str, Any], job_id: str, response: Any, total_tokens: int) -&gt; None</code>
+Публикует ход cron-задания в наблюдательный хук <code>on_assistant_response</code> с признаком <code>autonomous=True</code>, если это разрешено оператором.
+Аргументы
+helper — helper агента, у которого берётся <code>plugin_manager</code> и <code>config.model</code>.
+job — словарь задания с <code>chat_id</code> и <code>user_id</code>.
+job_id — идентификатор задания, формирующий <code>request_id</code>.
+response — текст ответа агента; нестроковые или пустые значения игнорируются.
+total_tokens — количество израсходованных токенов.
+Возвращает
+None; выход без действия при выключенном флаге, пустом ответе или отсутствии <code>plugin_manager</code>.
+Исключения
+Исключения диспетчеризации перехватываются и логируются, чтобы не превращать успешный запуск в неуспешный.</p>
+<hr />
+<p><code>_import_json_jobs_sync(self, db) -&gt; None</code>
+Идемпотентно переносит задания из легаси JSON-файла в таблицу и переименовывает файл в <code>.migrated</code>.
+Аргументы
+db — синхронный обработчик БД с <code>get_connection()</code>.
+Возвращает
+None; при непустой таблице импорт не повторяется, выполняется только переименование файла.
+Исключения
+Ошибки чтения и разбора JSON перехватываются и логируются; некорректные записи и не-словарные структуры пропускаются.</p>
+<hr />
+<p><code>async _create_job(self, *, chat_id: int, user_id: int, schedule: str, prompt: str, parsed: Dict[str, Any], reply_to_message_id: int | None = None, message_thread_id: int | None = None) -&gt; Dict[str, Any]</code>
+Создаёт запись задания с уникальным идентификатором и разобранными параметрами расписания.
+Аргументы
+chat_id — чат, в который доставляется результат.
+user_id — пользователь-владелец задания.
+schedule — исходный текст расписания.
+prompt — текст задачи для агента.
+parsed — результат разбора расписания (<code>schedule_type</code>, <code>next_run_at</code>, <code>interval_seconds</code>, <code>hour</code>, <code>minute</code>, <code>weekday</code>).
+reply_to_message_id — сообщение, на которое отвечает результат.
+message_thread_id — идентификатор треда в супергруппе.
+Возвращает
+Словарь созданного задания со статусом <code>active</code>, <code>paused=False</code> и меткой <code>created_at</code>.</p>
+<hr />
+<p><code>_advance_job(self, job: Dict[str, Any]) -&gt; None</code>
+Сдвигает время следующего запуска в соответствии с типом расписания после выполнения.
+Аргументы
+job — словарь задания, изменяемый на месте.
+Возвращает
+None; для типа <code>once</code> выставляет <code>paused=True</code> и <code>next_run_at=None</code>, для <code>interval</code> прибавляет интервал.
+Исключения
+Не выбрасывает: при некорректном <code>interval_seconds</code> (≤ 0) фиксирует ошибку в лог.</p>
+<hr />
+<p><code>_parse_schedule(self, schedule: str) -&gt; Dict[str, Any] | None</code>
+Разбирает текстовое описание расписания и строит его нормализованное представление.
+Аргументы
+schedule — пользовательская строка расписания; поддерживаются точная дата/время, «in/через N &lt;ед.&gt;», «every/каждые N &lt;ед.&gt;», «daily/ежедневно [at|в] HH[:MM]», «tomorrow/завтра [at|в] HH[:MM]», «weekly/еженедельно &lt;день&gt; [at|в] HH[:MM]».
+Возвращает
+Словарь расписания с полями <code>schedule_type</code> и <code>next_run_at</code> (и параметрами периодичности), либо <code>None</code>, если строка не распознана, интервал неположительный или время вне допустимых диапазонов.</p>
+<hr />
+<p><code>@staticmethod _unit_seconds(unit: str) -&gt; int | None</code>
+Преобразует название единицы времени в количество секунд.
+Аргументы
+unit — название единицы; распознаются префиксы <code>min</code>/<code>мин</code>, <code>hour</code>/<code>час</code>, <code>day</code>/<code>дн</code>/<code>ден</code> без учёта регистра.
+Возвращает
+60, 3600 или 86400 для распознанных единиц; <code>None</code> для неизвестной единицы.</p>
+<hr />
+<p><code>@staticmethod _parse_exact_datetime(text: str) -&gt; datetime | None</code>
+Пытается разобрать строку как точную дату и время.
+Аргументы
+text — строка в одном из форматов <code>%Y-%m-%d %H:%M</code>, <code>%Y-%m-%dT%H:%M</code>, <code>%d.%m.%Y %H:%M</code>.
+Возвращает
+Объект <code>datetime</code> при успешном разборе, иначе <code>None</code>; внутренние <code>ValueError</code> подавляются.</p>
+<hr />
+<p><code>@staticmethod _parse_iso(value: Any) -&gt; datetime | None</code>
+Разбирает ISO-строку времени следующего запуска (используется при возобновлении задания).
+Аргументы
+value — значение из поля <code>next_run_at</code>; пустые значения и <code>None</code> допустимы.
+Возвращает
+Объект <code>datetime</code> либо <code>None</code>, если значение пустое или не соответствует ISO-формату.</p>
+<hr />
+<p><code>@staticmethod _daily_schedule(hour: int, minute: int, now: datetime) -&gt; Dict[str, Any] | None</code>
+Строит ежедневное расписание и вычисляет ближайший запуск.
+Аргументы
+hour — час запуска в диапазоне 0..23.
+minute — минута запуска в диапазоне 0..59.
+now — текущий момент времени, относительно которого считается запуск.
+Возвращает
+Словарь с <code>schedule_type="daily"</code>, <code>hour</code>, <code>minute</code> и <code>next_run_at</code> (сегодня или завтра); <code>None</code> при недопустимых часе или минуте.</p>
+<hr />
+<p><code>@staticmethod _weekly_schedule(weekday: int, hour: int, minute: int, now: datetime) -&gt; Dict[str, Any] | None</code>
+Строит еженедельное расписание и вычисляет ближайший запуск.
+Аргументы
+weekday — индекс дня недели 0..6 (понедельник — 0).
+hour — час запуска в диапазоне 0..23.
+minute — минута запуска в диапазоне 0..59.
+now — текущий момент времени, относительно которого считается запуск.
+Возвращает
+Словарь с <code>schedule_type="weekly"</code>, <code>weekday</code>, <code>hour</code>, <code>minute</code> и <code>next_run_at</code> (в пределах ближайших 7 дней); <code>None</code> при недопустимых часе или минуте.</p>
+<hr />
+<p><code>@staticmethod _usage() -&gt; str</code>
+Возвращает справку по синтаксису команды <code>/cron</code> и расписаний.
+Возвращает
+Многострочную строку с примерами добавления, просмотра и управления заданиями.</p>
+<hr />
+<p><code>@staticmethod _format_created(job: Dict[str, Any]) -&gt; str</code>
+Формирует подтверждение создания задания с подсказками по управлению.
+Аргументы
+job — словарь созданного задания; должны присутствовать <code>id</code> и <code>next_run_at</code>.
+Возвращает
+Сообщение с идентификатором задания, временем следующего запуска и примерами команд <code>pause</code>, <code>resume</code>, <code>run</code>, <code>remove</code>.
+Исключения
+KeyError — если в словаре отсутствует ключ <code>id</code>.</p>
+<hr />
+<p><code>async _format_jobs(self, chat_id: int, user_id: int) -&gt; str</code>
+Формирует текстовый список cron-заданий текущей области видимости.
+Аргументы
+chat_id — идентификатор чата, используемый при вычислении ключа области видимости.
+user_id — идентификатор пользователя, используемый при вычислении ключа области видимости.
+Возвращает
+Многострочный список до 20 заданий с идентификатором, состоянием, временем следующего запуска и усечённым до 70 символов промптом; при отсутствии заданий — текст подсказки <code>_usage()</code>.
+Исключения
+Пробрасывает ошибки доступа к БД при выполнении <code>fetch_all</code>.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../../js/base.js"></script>
+        <script src="../../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

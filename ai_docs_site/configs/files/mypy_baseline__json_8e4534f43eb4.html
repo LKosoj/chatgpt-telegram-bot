@@ -1,0 +1,708 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>mypy_baseline.json - chatgpt-telegram-bot</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item active" aria-current="page">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../modules/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../modules/bot/ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../modules/bot/plugins/agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../modules/bot/plugins/hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../modules/bot/plugins/agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugins/wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../modules/bot/__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/bot/validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../modules/evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../modules/evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../modules/examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../modules/examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../modules/scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="environment__yml_9efd195f4e9b.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="pyproject__toml_50c86b7ed8ac.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#mypy_baselinejson" class="nav-link">mypy_baseline.json</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="mypy_baselinejson">mypy_baseline.json</h1>
+<p><em>Источник:</em> <code>mypy_baseline.json</code></p>
+<p>Конфигурационный файл содержит только пустой корневой объект JSON и не определяет ни одной настройки. Формат валиден, структура отсутствует, поэтому какие-либо пользовательские переопределения не применяются. Поведение системы в этом случае полностью определяется встроенными значениями по умолчанию и внешними источниками настроек. Файл подходит как стартовый шаблон, который заполняется по мере необходимости.</p>
+<p>Секции и ключи</p>
+<p>{} — корневой пустой объект; вложенные секции и ключи не объявлены, значения не переопределяются.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

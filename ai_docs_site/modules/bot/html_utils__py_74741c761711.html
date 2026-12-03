@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+
+<html data-bs-theme="light" lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta content="IE=edge" http-equiv="X-UA-Compatible"/>
+<meta content="width=device-width, initial-scale=1.0" name="viewport"/>
+<link href="../../img/favicon.ico" rel="shortcut icon"/>
+<title>html_utils.py - chatgpt-telegram-bot</title>
+<link href="../../css/bootstrap.min.css" rel="stylesheet"/>
+<link href="../../css/fontawesome.min.css" rel="stylesheet"/>
+<link href="../../css/brands.min.css" rel="stylesheet"/>
+<link href="../../css/solid.min.css" rel="stylesheet"/>
+<link href="../../css/v4-font-face.min.css" rel="stylesheet"/>
+<link href="../../css/base.css" rel="stylesheet"/>
+<link href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" id="hljs-light" rel="stylesheet"/>
+<link disabled="" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" id="hljs-dark" rel="stylesheet"/>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+<script>hljs.highlightAll();</script>
+</head>
+<body>
+<div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+<div class="container">
+<a class="navbar-brand" href="../../index.html">chatgpt-telegram-bot</a>
+<!-- Expander button -->
+<button aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation" class="navbar-toggler" data-bs-target="#navbar-collapse" data-bs-toggle="collapse" type="button">
+<span class="navbar-toggler-icon"></span>
+</button>
+<!-- Expanded navigation -->
+<div class="navbar-collapse collapse" id="navbar-collapse">
+<!-- Main navigation -->
+<ul class="nav navbar-nav">
+<li class="nav-item">
+<a class="nav-link" href="../../index.html">Главная</a>
+</li>
+<li class="nav-item dropdown">
+<a aria-expanded="false" class="nav-link dropdown-toggle" data-bs-toggle="dropdown" href="#" role="button">Обзор</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../../overview.html">Обзор проекта</a>
+</li>
+</ul>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../architecture.html">Архитектура</a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../runtime.html">Запуск</a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../dependencies.html">Зависимости</a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../testing.html">Тестирование</a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../conventions.html">Соглашения</a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../glossary.html">Глоссарий</a>
+</li>
+<li class="nav-item dropdown">
+<a aria-expanded="false" class="nav-link dropdown-toggle" data-bs-toggle="dropdown" href="#" role="button">Конфиги</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../../configs/docker.html">Docker</a>
+</li>
+<li>
+<a class="dropdown-item" href="../../configs/ci.html">CI/CD</a>
+</li>
+</ul>
+</li>
+<li class="nav-item dropdown">
+<a aria-expanded="false" class="nav-link dropdown-toggle" data-bs-toggle="dropdown" href="#" role="button">Конфигурация проекта</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../../configs/index.html">Обзор</a>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/.claude</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html">settings.local.json</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/bot</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/plugins</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html">agent_config.yml</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="../../configs/files/bot/chat_modes__yml_935ae368c999.html">chat_modes.yml</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/examples</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/skills</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/external-project-capability-extraction</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/agents</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html">openai.yaml</a>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="../../configs/files/environment__yml_9efd195f4e9b.html">environment.yml</a>
+</li>
+<li>
+<a class="dropdown-item" href="../../configs/files/mypy_baseline__json_8e4534f43eb4.html">mypy_baseline.json</a>
+</li>
+<li>
+<a class="dropdown-item" href="../../configs/files/pyproject__toml_50c86b7ed8ac.html">pyproject.toml</a>
+</li>
+<li>
+<a class="dropdown-item" href="../../configs/files/pytest__ini_fb6a686182f1.html">pytest.ini</a>
+</li>
+</ul>
+</li>
+<li class="nav-item dropdown">
+<a aria-current="page" aria-expanded="false" class="nav-link dropdown-toggle active" data-bs-toggle="dropdown" href="#" role="button">Модули</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../index.html">Обзор</a>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/bot</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/ai_providers</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="ai_providers/__init____py_e68f0028e4ce.html">__init__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="ai_providers/fake__py_7e4e6182d7ac.html">fake.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="ai_providers/openai_compatible__py_1a7ce8a24c38.html">openai_compatible.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/plugins</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/agent_tools</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="plugins/agent_tools/skills_installer__py_08051d5a6024.html">skills_installer.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/agent_tools/skills_mixin__py_84f6dea8716a.html">skills_mixin.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/agent_tools/skills_registry__py_b05dc45c367f.html">skills_registry.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/agent_tools/skills_runner__py_147b574cdcb1.html">skills_runner.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/agent_tools/skills_storage__py_4ca364cf2f59.html">skills_storage.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/hindsight_memory</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="plugins/hindsight_memory/__init____py_abc01eaa19de.html">__init__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/hindsight_memory/client__py_d4c2a7f4229a.html">client.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/hindsight_memory/consolidation__py_4c99cf2621c8.html">consolidation.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/hindsight_memory/storage__py_155120145886.html">storage.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/hindsight_memory/ui__py_147df8271d02.html">ui.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/hindsight_memory/workers__py_a28038b070a8.html">workers.py</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/agent_cron__py_30cfe929087f.html">agent_cron.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/auto_tts__py_e691a6815a7e.html">auto_tts.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/background__py_f791f6d75eeb.html">background.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/chief__py_f3429cb4af80.html">chief.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/codeinterpreter__py_b3b9e8f8bf7c.html">codeinterpreter.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/db_handle__py_07f08825258c.html">db_handle.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/ddg_image_search__py_47e163874617.html">ddg_image_search.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/ddg_web_search__py_7bd87646ee5d.html">ddg_web_search.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/hooks__py_2c272b7e655c.html">hooks.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/mcp_server__py_ef5cb0b2f5f5.html">mcp_server.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/movie_info__py_8f2d1bebfccb.html">movie_info.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/plugin__py_def5f1e77974.html">plugin.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/pravo_gov_ru_api__py_7fb46f7af1bc.html">pravo_gov_ru_api.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/reminders__py_67e065da524f.html">reminders.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/show_me_diagrams__py_f06a0146ec81.html">show_me_diagrams.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/stable_diffusion__py_8490f253c178.html">stable_diffusion.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/terminal__py_9b0b3c335b75.html">terminal.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/text_document_qa__py_335ff17f6fa1.html">text_document_qa.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/vkusvill__py_32f63d53c6b2.html">vkusvill.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/weather__py_b76aca99c516.html">weather.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/web_research__py_dbf4769949e4.html">web_research.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/webshot__py_6b8eff79d34e.html">webshot.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/website_content__py_5135747992a9.html">website_content.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugins/wolfram_alpha__py_bea93e855098.html">wolfram_alpha.py</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="__init____py_146f3e2bb4a4.html">__init__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="__main____py_55bb61c400e6.html">__main__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="agent_delivery__py_5d59f925fc37.html">agent_delivery.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="ai_events__py_5799e0af3a7e.html">ai_events.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="ai_provider__py_b252eaa91b14.html">ai_provider.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="artifact_paths__py_eb897070b42c.html">artifact_paths.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="chat_modes_registry__py_fd0750d782f9.html">chat_modes_registry.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="chat_response_utils__py_3bcddec8612d.html">chat_response_utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="chat_run__py_211ac2c01708.html">chat_run.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="command_policy__py_ff514665954d.html">command_policy.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="context_compaction__py_991776d65c4c.html">context_compaction.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="conversation_key__py_d0c2151504a5.html">conversation_key.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="conversation_state__py_8fe1fe16db6f.html">conversation_state.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="database__py_6c0d2de3955c.html">database.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="env_utils__py_0af64250978a.html">env_utils.py</a>
+</li>
+<li>
+<a aria-current="page" class="dropdown-item active" href="html_utils__py_74741c761711.html">html_utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="i18n__py_bb4a035baba9.html">i18n.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="instance_lock__py_43b5a1eb016b.html">instance_lock.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="llm_gateway_client__py_12eb9f16e4c6.html">llm_gateway_client.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="media_service__py_8414a9b24f25.html">media_service.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="model_constants__py_41f4e88d3d2a.html">model_constants.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="model_utilities__py_af07bda17820.html">model_utilities.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="net_safety__py_bfcd8813242a.html">net_safety.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="openai_tool_handler__py_4b8e9cb3ec9c.html">openai_tool_handler.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="plugin_manager__py_f69a2c5da2ab.html">plugin_manager.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="pricing__py_34b04080db60.html">pricing.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="request_context__py_314f99c0701b.html">request_context.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="runtime_paths__py_32bced7a7d48.html">runtime_paths.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="session_files__py_ace755accc0b.html">session_files.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="session_logger__py_c804c59c2827.html">session_logger.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="session_otel__py_fbdad45a12f5.html">session_otel.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="skill_script_routing__py_5b79a3095b96.html">skill_script_routing.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="steering__py_f7cabb51f0aa.html">steering.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="telegram_rich__py_6253ee0673b1.html">telegram_rich.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="telegram_stream__py_74e405a418bc.html">telegram_stream.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="tool_loop_policies__py_2ef88f3af777.html">tool_loop_policies.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="tool_result__py_6c68ed24bee4.html">tool_result.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="tool_router__py_ae0b5d6aac84.html">tool_router.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="usage_tracker__py_cc11d01287ca.html">usage_tracker.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="user_settings__py_b26d420a8905.html">user_settings.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="utils__py_dd45f3df183d.html">utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="validation__py_cbc74257260f.html">validation.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/evals</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/judge</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../evals/judge/__init____py_f9daacdd4145.html">__init__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="../evals/judge/judge_model__py_2fa0c7233be0.html">judge_model.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="../evals/judge/turn_runner__py_6a4bd915e743.html">turn_runner.py</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="../evals/conftest__py_a9cd610fac4e.html">conftest.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/examples</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../examples/mcp_server_example__py_97a7ec9c63ee.html">mcp_server_example.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="../examples/mcp_stdio_client__py_104b0533bb29.html">mcp_stdio_client.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="../examples/mcp_stdio_server__py_fed73637ff4a.html">mcp_stdio_server.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/scripts</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../scripts/mypy_baseline__py_c243dac76c5c.html">mypy_baseline.py</a>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="../../changes.html">Изменения</a>
+</li>
+</ul>
+<ul class="nav navbar-nav ms-md-auto">
+<li class="nav-item">
+<a class="nav-link" data-bs-target="#mkdocs_search_modal" data-bs-toggle="modal" href="#">
+<i class="fa fa-search"></i> Search
+                            </a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="env_utils__py_0af64250978a.html" rel="prev">
+<i class="fa fa-arrow-left"></i> Previous
+                                </a>
+</li>
+<li class="nav-item">
+<a class="nav-link" href="i18n__py_bb4a035baba9.html" rel="next">
+                                    Next <i class="fa fa-arrow-right"></i>
+</a>
+</li>
+</ul>
+</div>
+</div>
+</div>
+<div class="container">
+<div class="row">
+<div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+<div class="navbar-header">
+<button class="navbar-toggler collapsed" data-bs-target="#toc-collapse" data-bs-toggle="collapse" title="Table of Contents" type="button">
+<span class="fa fa-angle-down"></span>
+</button>
+</div>
+<div class="navbar-collapse collapse card bg-body-tertiary" id="toc-collapse">
+<ul class="nav flex-column">
+<li class="nav-item" data-bs-level="1"><a class="nav-link" href="#bothtml_utils">bot/html_utils</a>
+<ul class="nav flex-column">
+</ul>
+</li>
+</ul>
+</div>
+</div></div>
+<div class="col-md-9" role="main">
+<h1 id="bothtml_utils">bot/html_utils</h1>
+<p><em>Источник:</em> <code>bot/html_utils.py</code></p>
+<p>Генерация интерактивных HTML-отчётов из Markdown, Mermaid-диаграмм и PlantUML-схем. Модуль реализует полный цикл преобразования: от сырого Markdown до самодостаточного HTML-документа с встроенными изображениями, интерактивными диаграммами и сносками. Безопасность обеспечивается санитизацией HTML-фрагментов, проверкой URL-схем и экранированием значений. Управление жизненным циклом сессионных файлов осуществляется через методы очистки временных данных.</p>
+<p>Ключевые структуры данных</p>
+<p>_SAFE_HREF_SCHEMES — множество допустимых схем URL для атрибутов <code>href</code>: <code>http</code>, <code>https</code>, <code>mailto</code>, <code>tel</code>.
+_SAFE_SRC_SCHEMES — множество допустимых схем URL для атрибутов <code>src</code>: <code>http</code>, <code>https</code>.</p>
+<hr/>
+<p>_escape_html(value) -&gt; str</p>
+<p>Экранирует спецсимволы HTML, включая кавычки.</p>
+<p>Аргументы</p>
+<p>value — произвольное значение, приводимое к строке.</p>
+<p>Возвращает</p>
+<p>Экранированная строка, безопасная для вставки в HTML-атрибуты и текстовые узлы.</p>
+<hr/>
+<p>_is_safe_url(value, *, allowed_schemes, allow_data_image=False) -&gt; bool</p>
+<p>Проверяет, является ли URL безопасным для подстановки в HTML-атрибуты.</p>
+<p>Аргументы</p>
+<p>value — проверяемый URL.
+allowed_schemes — множество допустимых схем URL.
+allow_data_image — разрешить <code>data:image/</code>-схему; по умолчанию <code>False</code>.</p>
+<p>Возвращает</p>
+<p><code>True</code>, если URL безопасен, иначе <code>False</code>.</p>
+<hr/>
+<p>_sanitize_html_fragment(value) -&gt; str</p>
+<p>Очищает HTML-фрагмент: удаляет опасные теги, обработчики событий и небезопасные атрибуты.</p>
+<p>Аргументы</p>
+<p>value — строка с HTML-фрагментом.</p>
+<p>Возвращает</p>
+<p>Санитизированная HTML-строка.</p>
+<hr/>
+<p>_normalize_mermaid_code(value) -&gt; str</p>
+<p>Нормализует код Mermaid-диаграммы: заменяет HTML-сущности переносов строк и удаляет теги форматирования.</p>
+<p>Аргументы</p>
+<p>value — строка с кодом диаграммы.</p>
+<p>Возвращает</p>
+<p>Нормализованная строка кода диаграммы.</p>
+<hr/>
+<p>_sort_files_by_creation_time(files, directory) -&gt; list</p>
+<p>Сортирует список имён файлов по времени создания в заданной директории.</p>
+<p>Аргументы</p>
+<p>files — список имён файлов для сортировки.
+directory — путь к директории, в которой расположены файлы.</p>
+<p>Возвращает</p>
+<p>Список имён файлов, упорядоченный по возрастанию времени создания. Файлы, для которых время создания получить не удалось, помещаются в конец списка.</p>
+<hr/>
+<p>_create_mermaid_container(diagram_id, mermaid_data, index, title, creation_time_str) -&gt; str | None</p>
+<p>Формирует HTML-контейнер для одной Mermaid-диаграммы с полным набором элементов управления. Контейнер включает блок заголовка, элементы управления (выбор темы, показ кода, копирование, сохранение SVG/PNG), область отображения диаграммы с кнопками масштабирования и блок с исходным кодом.</p>
+<p>Аргументы</p>
+<p>diagram_id — уникальный идентификатор корневого <code>div</code>-элемента.
+mermaid_data — исходный код Mermaid-диаграммы.
+index — порядковый индекс диаграммы (начиная с 0); используется в именах файлов при экспорте.
+title — заголовок блока диаграммы; если не передан, подставляется <code>"Mermaid Диаграмма {index+1}"</code>.
+creation_time_str — строка с датой и временем создания файла; если не передана, используется текущее время.</p>
+<p>Возвращает</p>
+<p>Строку с HTML-разметкой контейнера или <code>None</code> при ошибке формирования. При возникновении исключения возвращает резервный <code>&lt;div class="mermaid"&gt;</code> с экранированным кодом.</p>
+<hr/>
+<p>class HTMLVisualizer</p>
+<p>Создаёт HTML-визуализацию из Markdown-текста с поддержкой Mermaid-диаграмм, PlantUML, кликабельных URL и сносок на источники. Управляет полным циклом преобразования: от сырого Markdown до готового HTML с восстановленными диаграммами и кликабельными ссылками. Поддерживает масштабирование, перетаскивание и смену темы диаграмм прямо в браузере.</p>
+<p>Поля</p>
+<p>output_dir — абсолютный путь к директории для HTML-вывода.
+data_dir — абсолютный путь к директории для данных.
+plots_dir — абсолютный путь к директории для графиков.
+diagrams_found — счётчик обнаруженных диаграмм.
+plantuml_jar — путь к JAR-файлу PlantUML, определяемый автоматически из нескольких кандидатов.
+openai_helper — экземпляр вспомогательного объекта OpenAI; инициализируется как <code>None</code>.
+mermaid_blocks — словарь вида <code>{placeholder: {code, index}}</code>, используемый внутри <code>_detect_and_save_mermaid</code> для хранения извлечённых блоков Mermaid до их замены на HTML-контейнеры.</p>
+<p>Методы</p>
+<p><strong>init</strong>(self, plots_dir=None, output_dir=None, data_dir=None) — инициализирует директории и определяет путь к PlantUML JAR.
+_convert_markdown(self, text) — преобразует Markdown-текст в HTML с обработкой диаграмм, ссылок и URL.
+clean_data(session_id) — удаляет временные файлы сессии из директорий <code>data_dir</code> и <code>plots_dir</code>.
+_generate_plantuml(session_id) — запускает PlantUML для генерации PNG-изображений из <code>.puml</code>-файлов текущей сессии.
+_detect_and_save_mermaid(result, session_id) — обнаруживает блоки Mermaid в тексте и заменяет их на HTML-контейнеры с диаграммами.
+advanced_visualization(self, result, session_id, show=False) — создаёт итоговый HTML-файл визуализации из всех артефактов сессии.</p>
+<hr/>
+<p>copyToClipboard(elementId)</p>
+<p>Копирует текстовое содержимое элемента по идентификатору в системный буфер обмена.</p>
+<p>Аргументы</p>
+<p>elementId — строковый идентификатор DOM-элемента с кодом диаграммы.</p>
+<hr/>
+<p>toggleCode(elementId)</p>
+<p>Переключает видимость блока с исходным кодом диаграммы и обновляет текст кнопки.</p>
+<p>Аргументы</p>
+<p>elementId — строковый идентификатор <code>pre</code>-элемента с кодом.</p>
+<hr/>
+<p>toggleMdContent(elementId)</p>
+<p>Переключает видимость области с Markdown-контентом внутри контейнера.</p>
+<p>Аргументы</p>
+<p>elementId — строковый идентификатор контейнера MD-блока.</p>
+<hr/>
+<p>showToast(message)</p>
+<p>Отображает кратковременное всплывающее уведомление с заданным текстом.</p>
+<p>Аргументы</p>
+<p>message — текст уведомления.</p>
+<hr/>
+<p>saveSvg(contentId, filename)</p>
+<p>Экспортирует SVG-диаграмму из указанного контейнера в файл с применением текущего масштаба и встроенных стилей.</p>
+<p>Аргументы</p>
+<p>contentId — идентификатор контейнера, содержащего SVG-элемент.
+filename — базовое имя выходного файла без расширения.</p>
+<hr/>
+<p>savePng(contentId, filename)</p>
+<p>Экспортирует диаграмму из SVG в растровый PNG-файл через промежуточный Canvas с учётом текущего масштаба.</p>
+<p>Аргументы</p>
+<p>contentId — идентификатор контейнера, содержащего SVG-элемент.
+filename — базовое имя выходного файла без расширения.</p>
+<hr/>
+<p>getScale(svgElement) -&gt; number</p>
+<p>Извлекает текущий коэффициент масштабирования SVG-элемента из его атрибута <code>transform</code> или <code>dataset</code>.</p>
+<p>Аргументы</p>
+<p>svgElement — DOM-элемент SVG, для которого определяется масштаб.</p>
+<p>Возвращает</p>
+<p>Числовое значение масштаба; возвращает <code>1</code>, если масштаб не задан.</p>
+<hr/>
+<p>changeTheme(theme, contentId, codeId)</p>
+<p>Перерисовывает Mermaid-диаграмму в контейнере с применением выбранной темы оформления.</p>
+<p>Аргументы</p>
+<p>theme — строковое название темы (<code>default</code>, <code>dark</code>, <code>forest</code>, <code>neutral</code>).
+contentId — идентификатор контейнера диаграммы.
+codeId — идентификатор элемента с исходным кодом диаграммы.</p>
+<hr/>
+<p>zoomIn(contentId)</p>
+<p>Увеличивает масштаб SVG-диаграммы в указанном контейнере на фиксированный шаг.</p>
+<p>Аргументы</p>
+<p>contentId — идентификатор контейнера с SVG-диаграммой.</p>
+<hr/>
+<p>zoomOut(contentId)</p>
+<p>Уменьшает масштаб SVG-диаграммы в указанном контейнере на фиксированный шаг.</p>
+<p>Аргументы</p>
+<p>contentId — идентификатор контейнера с SVG-диаграммой.</p>
+<hr/>
+<p>resetZoom(contentId)</p>
+<p>Сбрасывает масштаб SVG-диаграммы в указанном контейнере к исходному значению.</p>
+<p>Аргументы</p>
+<p>contentId — идентификатор контейнера с SVG-диаграммой.</p></div>
+</div>
+</div>
+<footer class="col-md-12">
+<hr/>
+<p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+</footer>
+<script src="../../js/bootstrap.bundle.min.js"></script>
+<script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+<script src="../../js/base.js"></script>
+<script src="../../search/main.js"></script>
+<div aria-hidden="true" aria-labelledby="searchModalLabel" class="modal" id="mkdocs_search_modal" role="dialog" tabindex="-1">
+<div class="modal-dialog modal-lg">
+<div class="modal-content">
+<div class="modal-header">
+<h4 class="modal-title" id="searchModalLabel">Search</h4>
+<button aria-label="Close" class="btn-close" data-bs-dismiss="modal" type="button"></button>
+</div>
+<div class="modal-body">
+<p>From here you can search these documents. Enter your search terms below.</p>
+<form>
+<div class="form-group">
+<input class="form-control" id="mkdocs-search-query" placeholder="Search..." title="Type search term here" type="search"/>
+</div>
+</form>
+<div data-no-results-text="No results found" id="mkdocs-search-results"></div>
+</div>
+<div class="modal-footer">
+</div>
+</div>
+</div>
+</div><div aria-hidden="true" aria-labelledby="keyboardModalLabel" class="modal" id="mkdocs_keyboard_modal" role="dialog" tabindex="-1">
+<div class="modal-dialog">
+<div class="modal-content">
+<div class="modal-header">
+<h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+<button aria-label="Close" class="btn-close" data-bs-dismiss="modal" type="button"></button>
+</div>
+<div class="modal-body">
+<table class="table">
+<thead>
+<tr>
+<th style="width: 20%;">Keys</th>
+<th>Action</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td class="help shortcut"><kbd>?</kbd></td>
+<td>Open this help</td>
+</tr>
+<tr>
+<td class="next shortcut"><kbd>n</kbd></td>
+<td>Next page</td>
+</tr>
+<tr>
+<td class="prev shortcut"><kbd>p</kbd></td>
+<td>Previous page</td>
+</tr>
+<tr>
+<td class="search shortcut"><kbd>s</kbd></td>
+<td>Search</td>
+</tr>
+</tbody>
+</table>
+</div>
+<div class="modal-footer">
+</div>
+</div>
+</div>
+</div>
+</body>
+</html>

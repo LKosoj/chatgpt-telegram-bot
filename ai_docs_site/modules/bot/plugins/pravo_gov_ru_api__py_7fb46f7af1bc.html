@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../../img/favicon.ico">
+        <title>pravo_gov_ru_api.py - chatgpt-telegram-bot</title>
+        <link href="../../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../../css/brands.min.css" rel="stylesheet">
+        <link href="../../../css/solid.min.css" rel="stylesheet">
+        <link href="../../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item active" aria-current="page">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="plugin__py_def5f1e77974.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="reminders__py_67e065da524f.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botpluginspravo_gov_ru_api" class="nav-link">bot/plugins/pravo_gov_ru_api</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botpluginspravo_gov_ru_api">bot/plugins/pravo_gov_ru_api</h1>
+<p><em>Источник:</em> <code>bot/plugins/pravo_gov_ru_api.py</code></p>
+<p>Модуль содержит реализацию плагина поиска правовых актов на официальном портале правовой информации publication.pravo.gov.ru. Класс <code>PravoGovRuAPIPlugin</code> наследует базовый <code>Plugin</code>, объявляет спецификацию функции <code>search_documents</code> и асинхронно выполняет HTTP-запросы к API через <code>httpx.AsyncClient</code>. Модуль отвечает за построение параметров запроса, разрешение имён справочников (виды документов, принявшие органы, категории, публичные блоки) в идентификаторы, кэширование справочников и форматирование результатов. Возвращаемые данные помечены как недоверенный контент (<code>returns_untrusted_content = True</code>).</p>
+<p>Ключевые структуры данных
+INTERNAL_ARGUMENTS — множество служебных ключей (<code>chat_id</code>, <code>user_id</code>, <code>message_id</code>, <code>request_context</code>), которые не пробрасываются в параметры API.
+KNOWN_ARGUMENTS — множество штатных аргументов функции <code>search_documents</code>; все прочие ключевые аргументы трактуются как сырые параметры API.
+_reference_cache — классовый кэш справочников вида «ключ → (момент времени, список элементов)» с ограничением по TTL и числу записей.</p>
+<hr />
+<p>class PravoGovRuAPIPlugin
+Плагин поиска и получения официальных правовых актов через API publication.pravo.gov.ru.
+Поля
+plugin_id — идентификатор плагина <code>"pravo_gov_ru_api"</code>.
+function_prefix — префикс имён экспортируемых функций <code>"pravo_gov_ru_api"</code>.
+returns_untrusted_content — признак того, что содержимое ответа получено из внешнего недоверенного источника.
+BASE_URL — базовый URL API <code>https://publication.pravo.gov.ru/api</code>.
+DOCUMENT_URL — шаблон ссылки на официальную публикацию документа по <code>eo_number</code>.
+REFERENCE_CACHE_TTL_SECONDS — время жизни записи кэша справочников в секундах (3600).
+REFERENCE_CACHE_MAX_ENTRIES — максимальное число записей в кэше справочников (64).
+MAX_RESPONSE_BYTES — предельный размер тела HTTP-ответа в байтах (2 МиБ).
+MAX_DOCUMENT_TEXT_CHARS — предельная длина текста документа в символах (20 000).
+_reference_cache — общий для класса кэш справочников с отметками времени заполнения.
+Методы
+get_source_name(self) -&gt; str — возвращает имя источника данных.
+get_spec(self) -&gt; List[Dict] — возвращает спецификацию функции <code>search_documents</code>.
+async execute(self, function_name: str, helper: Any, <em><em>kwargs: Any) -&gt; Dict — точка входа плагина: поиск документов или получение документа по <code>eo_number</code>.
+async _get_document(self, client, eo_number) -&gt; Dict — загружает и форматирует один документ по номеру электронной публикации.
+async _build_search_params(self, client, kwargs) -&gt; dict[str, Any] — собирает параметры запроса <code>/Documents</code>, разрешая справочные имена в идентификаторы.
+async _resolve_block(self, client, block) -&gt; tuple[str, bool] — сопоставляет название или код публичного блока со справочником <code>/PublicBlocks</code>.
+async _resolve_reference_id(self, client, endpoint, name, params=None, </em>, use_cache=True) -&gt; str | None — находит идентификатор справочной сущности по её названию.
+async _fetch_reference(self, client, endpoint, params=None, </em>, use_cache=True) -&gt; list[dict[str, Any]] — получает список элементов справочника с учётом кэша.
+_store_reference_cache(cls, cache_key, items, now) -&gt; None — сохраняет запись в кэше, удаляя просроченные и самые старые записи.
+async _get_json(self, client, endpoint, params=None) -&gt; Any — выполняет GET-запрос к API, проверяет размер ответа и разбирает JSON.
+_format_search_item(self, item) -&gt; dict[str, Any] — приводит элемент поисковой выдачи к нормализованному виду.
+_format_document(self, data, requested_eo_number) -&gt; dict[str, Any] — формирует карточку документа с обрезкой длинного текста.
+_find_reference_value(self, name, items, value_keys) -&gt; str | None — ищет значение идентификатора по точному или частичному совпадению названия.
+_extract_items(data) -&gt; list[dict[str, Any]] — извлекает список словарей из произвольной структуры ответа.
+_reference_params(block) -&gt; dict[str, Any] — формирует параметры фильтрации справочников по блоку.
+_add_extra_params(params, extra_params) -&gt; None — добавляет дополнительные сырые параметры API без перезаписи существующих.
+_bounded_int(value, <em>, default, minimum, maximum) -&gt; int — приводит значение к целому в заданных границах.
+_allowed_page_size(value) -&gt; int — выбирает допустимый размер страницы из набора (10, 30, 100, 200).
+_first(data, </em>keys) -&gt; Any — возвращает первое непустое значение по списку ключей.
+_clean(value) -&gt; str — приводит значение к строке без пробелов по краям.
+_current_date() -&gt; str — возвращает текущую дату в формате ДД.ММ.ГГГГ.</p>
+<hr />
+<p>get_source_name(self) -&gt; str
+Возвращает человекочитаемое имя источника данных.
+Возвращает
+Строку <code>"publication.pravo.gov.ru"</code>, используемую в поле <code>source</code> ответов.</p>
+<hr />
+<p>get_spec(self) -&gt; List[Dict]
+Возвращает описание доступной функции и её параметров для реестра инструментов.
+Возвращает
+Список из одной спецификации <code>search_documents</code> с JSON-схемой параметров: <code>query</code>, <code>number</code>, <code>document_type</code>, <code>signatory_authority</code>, <code>block</code>, <code>category</code>, <code>eo_number</code>, <code>page_size</code>, <code>page</code>, <code>extra_params</code>; обязательных параметров нет, дополнительные свойства допускаются скалярных типов.</p>
+<hr />
+<p>async execute(self, function_name: str, helper: Any, **kwargs: Any) -&gt; Dict
+Выполняет поиск документов или получение одного документа и возвращает нормализованный результат.
+Аргументы
+function_name — имя вызываемой функции; поддерживается только <code>search_documents</code>.
+helper — объект-помощник рантайма (в реализации не используется).
+kwargs — аргументы функции: <code>eo_number</code> переключает режим на получение документа, остальные используются для построения поискового запроса; неизвестные ключи пробрасываются в API.
+Возвращает
+Словарь с полями <code>source</code>, <code>as_of</code> и <code>result</code> (список нормализованных записей или карточка документа), при поиске дополнительно <code>search_params</code>; при пустой выдаче — <code>result: []</code> и текстовое <code>message</code>; при ошибке — словарь с единственным полем <code>error</code>.
+Исключения
+Наружу не пробрасываются: <code>json.JSONDecodeError</code>, <code>ValueError</code>, <code>httpx.TimeoutException</code>, <code>httpx.HTTPStatusError</code> и <code>httpx.RequestError</code> перехватываются и преобразуются в поле <code>error</code>.</p>
+<hr />
+<p>async _get_document(self, client: httpx.AsyncClient, eo_number: str) -&gt; Dict
+Загружает метаданные одного документа по номеру электронной публикации.
+Аргументы
+client — активный асинхронный HTTP-клиент.
+eo_number — номер электронной публикации документа.
+Возвращает
+Словарь с полями <code>source</code>, <code>as_of</code> и <code>result</code>, где <code>result</code> — карточка документа из <code>_format_document</code>.
+Исключения
+Пробрасывает ошибки HTTP-запроса и разбора JSON из <code>_get_json</code>.</p>
+<hr />
+<p>async _build_search_params(self, client: httpx.AsyncClient, kwargs: dict[str, Any]) -&gt; dict[str, Any]
+Формирует параметры запроса <code>/Documents</code> с разрешением справочных имён в идентификаторы.
+Аргументы
+client — активный асинхронный HTTP-клиент для обращения к справочникам.
+kwargs — аргументы вызова функции, включая пагинацию, фильтры и <code>extra_params</code>.
+Возвращает
+Словарь параметров API: <code>PageSize</code>, <code>Index</code>, <code>SortedBy=4</code>, <code>SortDestination="desc"</code>, а также <code>Name</code>, <code>Number</code>, <code>NumberSearchType</code>, <code>Block</code>, <code>DocumentTypeId</code>, <code>SignatoryAuthorityId</code>, <code>CategoryId</code> и дополнительные сырые параметры.
+Исключения
+ValueError — если вид документа, принявший орган или категория не найдены в справочнике, либо <code>extra_params</code> не является объектом.</p>
+<hr />
+<p>async _resolve_block(self, client: httpx.AsyncClient, block: str) -&gt; tuple[str, bool]
+Сопоставляет переданное название или код публичного блока со справочником <code>/PublicBlocks</code>.
+Аргументы
+client — активный асинхронный HTTP-клиент.
+block — код или название публичного блока.
+Возвращает
+Кортеж из значения блока и признака успешного разрешения; при отсутствии совпадения возвращает исходное значение и <code>False</code>, что отключает кэширование зависимых справочников.</p>
+<hr />
+<p>async _resolve_reference_id(self, client: httpx.AsyncClient, endpoint: str, name: str, params: dict[str, Any] | None = None, *, use_cache: bool = True) -&gt; str | None
+Находит идентификатор справочной сущности по её названию.
+Аргументы
+client — активный асинхронный HTTP-клиент.
+endpoint — путь справочника, например <code>/DocumentTypes</code>, <code>/SignatoryAuthorities</code>, <code>/Categories</code>.
+name — искомое название сущности.
+params — дополнительные параметры запроса справочника (например, фильтр по блоку).
+use_cache — разрешить использование и наполнение кэша справочников.
+Возвращает
+Строковый идентификатор (<code>id</code>, <code>guid</code> или <code>code</code>) либо <code>None</code>, если совпадение не найдено.</p>
+<hr />
+<p>async _fetch_reference(self, client: httpx.AsyncClient, endpoint: str, params: dict[str, Any] | None = None, *, use_cache: bool = True) -&gt; list[dict[str, Any]]
+Возвращает элементы справочника, используя кэш с ограниченным временем жизни.
+Аргументы
+client — активный асинхронный HTTP-клиент.
+endpoint — путь справочника относительно <code>BASE_URL</code>.
+params — параметры запроса, участвующие в формировании ключа кэша.
+use_cache — включать ли чтение и запись кэша.
+Возвращает
+Список словарей — элементов справочника; просроченная запись кэша удаляется и данные запрашиваются заново.
+Исключения
+Пробрасывает сетевые ошибки и ошибки разбора JSON из <code>_get_json</code>.</p>
+<hr />
+<p>@classmethod _store_reference_cache(cls, cache_key: str, items: list[dict[str, Any]], now: float) -&gt; None
+Сохраняет запись справочника в кэше с очисткой просроченных и вытеснением самых старых записей.
+Аргументы
+cache_key — ключ кэша вида «endpoint:сериализованные параметры».
+items — список элементов справочника для сохранения.
+now — текущее значение монотонного таймера для отметки времени.
+Возвращает
+Ничего не возвращает; изменяет классовый кэш <code>_reference_cache</code>.</p>
+<hr />
+<p>async _get_json(self, client: httpx.AsyncClient, endpoint: str, params: dict[str, Any] | None = None) -&gt; Any
+Выполняет GET-запрос к API, контролирует размер ответа и разбирает JSON.
+Аргументы
+client — активный асинхронный HTTP-клиент.
+endpoint — путь метода API относительно <code>BASE_URL</code>.
+params — параметры строки запроса.
+Возвращает
+Разобранное тело ответа (словарь, список или иное JSON-значение).
+Исключения
+ValueError — если заголовок <code>content-length</code> или фактический размер тела превышает <code>MAX_RESPONSE_BYTES</code>.
+httpx.HTTPStatusError — при HTTP-статусе ошибки (через <code>raise_for_status</code>).
+httpx.RequestError, httpx.TimeoutException — при сетевых сбоях и таймаутах.
+json.JSONDecodeError — если тело ответа не является корректным JSON.</p>
+<hr />
+<p>_format_search_item(self, item: dict[str, Any]) -&gt; dict[str, Any]
+Приводит элемент поисковой выдачи к нормализованной записи.
+Аргументы
+item — сырой элемент ответа API.
+Возвращает
+Словарь с полями <code>title</code>, <code>eo_number</code>, <code>number</code>, <code>document_type</code>, <code>signatory_authority</code>, <code>publish_date</code> и <code>link</code> (ссылка на официальную публикацию либо <code>None</code>).</p>
+<hr />
+<p>_format_document(self, data: Any, requested_eo_number: str) -&gt; dict[str, Any]
+Формирует карточку документа, при необходимости обрезая длинный текст.
+Аргументы
+data — сырой ответ метода <code>/Document</code>.
+requested_eo_number — номер электронной публикации, запрошенный пользователем.
+Возвращает
+Словарь с полями <code>title</code>, <code>eo_number</code>, <code>number</code>, <code>publish_date</code>, <code>sign_date</code>, <code>document_type</code>, <code>signatory_authority</code>, <code>link</code> и первым найденным текстовым полем (<code>text</code>, <code>content</code>, <code>body</code>, <code>html</code>, <code>documentText</code>); при обрезке добавляется <code>truncated: True</code>. Если ответ не является словарём, возвращает <code>eo_number</code>, <code>link</code> и исходные данные в поле <code>raw</code>.</p>
+<hr />
+<p>_find_reference_value(self, name: str, items: list[dict[str, Any]], value_keys: tuple[str, ...]) -&gt; str | None
+Ищет значение идентификатора в справочнике по точному, затем по частичному совпадению названия.
+Аргументы
+name — искомое название или код.
+items — элементы справочника.
+value_keys — кортеж ключей, из которых извлекается возвращаемое значение.
+Возвращает
+Первое подходящее непустое значение из <code>value_keys</code> либо <code>None</code>; сравнение выполняется без учёта регистра, частичное совпадение ищется по полям <code>name</code>, <code>title</code>, <code>caption</code>, <code>complexName</code>, <code>shortName</code>, <code>code</code>.</p>
+<hr />
+<p>@staticmethod _extract_items(data: Any) -&gt; list[dict[str, Any]]
+Извлекает список словарей из произвольной структуры ответа API.
+Аргументы
+data — ответ API: список, словарь или иное значение.
+Возвращает
+Список элементов-словарей; для словаря просматриваются ключи <code>items</code>, <code>data</code>, <code>results</code>, иначе возвращается пустой список.</p>
+<hr />
+<p>@staticmethod _reference_params(block: str | None) -&gt; dict[str, Any]
+Формирует параметры фильтрации справочников по публичному блоку.
+Аргументы
+block — код блока или <code>None</code>.
+Возвращает
+Словарь <code>{"block": block}</code> при непустом блоке, иначе пустой словарь.</p>
+<hr />
+<p>@staticmethod _add_extra_params(params: dict[str, Any], extra_params: Any) -&gt; None
+Дополняет параметры запроса сырыми параметрами API без перезаписи уже заданных ключей.
+Аргументы
+params — изменяемый словарь параметров запроса.
+extra_params — объект с дополнительными параметрами API либо <code>None</code>.
+Возвращает
+Ничего не возвращает; мутирует <code>params</code>, пропуская пустые ключи и значения <code>None</code>.
+Исключения
+ValueError — если <code>extra_params</code> не <code>None</code> и не является словарём.</p>
+<hr />
+<p>@staticmethod _bounded_int(value: Any, *, default: int, minimum: int, maximum: int) -&gt; int
+Приводит значение к целому числу в заданных границах.
+Аргументы
+value — исходное значение (может быть <code>None</code> или нечисловым).
+default — значение по умолчанию при отсутствии или ошибке приведения.
+minimum — нижняя граница результата.
+maximum — верхняя граница результата.
+Возвращает
+Целое число, ограниченное диапазоном <code>[minimum, maximum]</code>, либо <code>default</code>.</p>
+<hr />
+<p>@staticmethod _allowed_page_size(value: Any) -&gt; int
+Выбирает допустимый размер страницы поисковой выдачи.
+Аргументы
+value — запрошенный размер страницы.
+Возвращает
+Одно из значений 10, 30, 100, 200; при <code>None</code>, ошибке приведения или недопустимом значении — 10.</p>
+<hr />
+<p>@staticmethod _first(data: dict[str, Any], *keys: str) -&gt; Any
+Возвращает первое непустое значение по перечисленным ключам словаря.
+Аргументы
+data — словарь с данными ответа API.
+keys — ключи, просматриваемые в порядке приоритета.
+Возвращает
+Первое значение, не равное <code>None</code> и пустой строке, иначе <code>None</code>.</p>
+<hr />
+<p>@staticmethod _clean(value: Any) -&gt; str
+Нормализует значение в строку без пробелов по краям.
+Аргументы
+value — произвольное значение, возможно <code>None</code>.
+Возвращает
+Пустую строку для <code>None</code>, иначе результат <code>str(value).strip()</code>.</p>
+<hr />
+<p>@staticmethod _current_date() -&gt; str
+Возвращает текущую дату для поля <code>as_of</code> в ответах плагина.
+Возвращает
+Строку с локальной текущей датой в формате <code>ДД.ММ.ГГГГ</code>.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../../js/base.js"></script>
+        <script src="../../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

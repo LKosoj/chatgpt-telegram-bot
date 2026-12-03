@@ -1,0 +1,1017 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../../../img/favicon.ico">
+        <title>__init__.py - chatgpt-telegram-bot</title>
+        <link href="../../../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../../../css/brands.min.css" rel="stylesheet">
+        <link href="../../../../css/solid.min.css" rel="stylesheet">
+        <link href="../../../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="__init____py_abc01eaa19de.html" class="dropdown-item active" aria-current="page">__init__.py</a>
+</li>
+            
+<li>
+    <a href="client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="../auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="../background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="../chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="../codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="../db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="../ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="../ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="../hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="../mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="../movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="../plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="../pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="../reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="../show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="../stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="../terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="../text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="../vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="../weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="../web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="../webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="../website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="../wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../../agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../../artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../../command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../../context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../../conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../../conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../../database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../../env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../../instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../../llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../../media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../../model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../../model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../../net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../../openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../../plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../../pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../../request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../../runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../../session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../../session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../../skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../../steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../../telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../../telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../../usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../../user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../../utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../../validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="../agent_tools/skills_storage__py_4ca364cf2f59.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="client__py_d4c2a7f4229a.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botpluginshindsight_memoryinit" class="nav-link">bot/plugins/hindsight_memory/init</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botpluginshindsight_memoryinit">bot/plugins/hindsight_memory/<strong>init</strong></h1>
+<p><em>Источник:</em> <code>bot/plugins/hindsight_memory/__init__.py</code></p>
+<p>Плагин долговременной памяти Hindsight: интеграция внешнего банка воспоминаний в цикл обработки сообщений бота. Модуль определяет класс HindsightMemoryPlugin, наследующий миксины хранилища, воркеров и UI, шаблоны системных промптов и маркеры контекста памяти. Плагин владеет собственным срезом конфигурации с префиксом hindsight_, создаёт HTTP-клиент Hindsight, внедряет recall-контекст в сообщения и обслуживает жизненный цикл: инициализацию схемы БД, восстановление зависших задач, корректное закрытие. Помимо автоматического recall и автосохранения модуль описывает инструменты агента в формате JSON-схем и исполняет их через асинхронный метод execute, изолируя данные по банкам памяти, вычисляемым из user_id. Также экспортируются клиент HindsightClient, миксины HindsightStorageMixin, HindsightUIMixin, HindsightWorkersMixin, промпты извлечения, консолидации и контекста, набор служебных констант и текстовых утилит для сообщений Telegram.</p>
+<p>Ключевые структуры данных
+HINDSIGHT_MEMORY_MARKER — строковый маркер [HINDSIGHT_MEMORY_CONTEXT], по которому распознаётся базовое системное сообщение памяти.
+HINDSIGHT_DYNAMIC_MEMORY_MARKER — маркер [HINDSIGHT_DYNAMIC_MEMORY_CONTEXT] для дополнительного per-turn контекста.
+HINDSIGHT_CONTEXT_PROMPT — шаблон базового системного сообщения с подстановкой {memory} и правилами приоритета текущей реплики над памятью.
+HINDSIGHT_DYNAMIC_CONTEXT_PROMPT — шаблон низкоприоритетного динамического системного сообщения с подстановкой {memory}.
+HINDSIGHT_RETRIEVAL_GATE_PROMPT — промпт лёгкой модели, требующий JSON вида {"retrieve": bool, "query": str, "reason": str} для решения о необходимости recall.
+HINDSIGHT_EXTRACTOR_PROMPT — промпт извлечения фактов из диалога.
+HINDSIGHT_CONSOLIDATION_PROMPT — промпт консолидации записей памяти.
+HINDSIGHT_DREAM_PROMPT — промпт фонового режима консолидации «dream».
+AUTONOMOUS_EXTRACTION_ADDENDUM — добавка к промпту извлечения для автономного режима.
+ConsolidationAction — описание действия консолидации памяти, применяемого к записям банка.
+_TurnBuffer — внутренний буфер реплик диалога, накапливаемый перед извлечением фактов.
+DEFAULT_MEMORY_TYPES — набор типов памяти, используемый по умолчанию при поиске и извлечении.
+HINDSIGHT_SECRET_PATTERNS — регулярные шаблоны для обнаружения секретов.
+HINDSIGHT_SECRET_KEY_PATTERN — регулярный шаблон ключей секретов.
+HINDSIGHT_SECRET_CONTEXT_PATTERN — регулярный шаблон контекста, указывающего на секрет.
+HINDSIGHT_MEMORY_PATH_PATTERN — регулярный шаблон путей памяти.
+HINDSIGHT_DREAM_WORKER_INTERVAL_SECONDS — интервал запуска фонового «dream»-воркера.
+HINDSIGHT_DREAM_RETRY_SECONDS — задержка перед повторной попыткой dream-задачи.
+HINDSIGHT_DREAM_MAX_ATTEMPTS — максимальное число попыток dream-задачи.
+HINDSIGHT_DREAM_RUN_STALE_SECONDS — порог устаревания dream-запуска для восстановления.
+HINDSIGHT_BURST_SWEEP_INTERVAL_SECONDS — интервал сброса накопленных burst-буферов.
+HINDSIGHT_FINALIZE_WORKER_INTERVAL_SECONDS — интервал запуска воркера финализации заданий.
+HINDSIGHT_FINALIZE_JOB_LEASE_SECONDS — срок аренды задания финализации.
+HINDSIGHT_FINALIZE_JOB_LIMIT — лимит заданий, обрабатываемых за проход финализации.
+HINDSIGHT_FINALIZE_JOB_MAX_ATTEMPTS — максимальное число попыток задания финализации.
+HINDSIGHT_FINALIZE_JOB_RETRY_SECONDS — задержка перед повторной попыткой задания финализации.
+HINDSIGHT_GC_INTERVAL_SECONDS — интервал сборки устаревших записей памяти.
+HINDSIGHT_GC_TTL_DAYS — время жизни записей памяти до сборки мусора.
+HINDSIGHT_MEMORY_REPORT_KIND_ORDER — порядок kinds в отчёте о памяти.
+HINDSIGHT_MEMORY_REPORT_KIND_TITLES — заголовки kinds в отчёте о памяти.
+HINDSIGHT_MEMORY_REPORT_WITHHELD_TEXT — текст-заглушка для скрытых частей отчёта о памяти.
+LESSON_KIND — обозначение kind для записей-уроков.
+LESSON_TYPE_CANDIDATE — тип кандидатного урока.
+LESSON_TYPE_VERIFIED — тип проверенного урока.</p>
+<hr />
+<p>def _dynamic_insert_index(messages: List[Dict[str, Any]]) -&gt; int
+Вычисляет позицию вставки динамического системного сообщения памяти в список сообщений.
+Аргументы
+messages — текущий список сообщений запроса к модели.
+Возвращает
+Индекс перед завершающим сообщением пользователя либо длину списка, если после последней реплики пользователя уже идут сообщения assistant/tool.</p>
+<hr />
+<p>class HindsightMemoryPlugin
+Плагин долговременной памяти: recall контекста, автосохранение фактов, фоновые воркеры, обслуживание банка воспоминаний пользователя и исполнение инструментов агента поверх HindsightClient.
+Поля
+plugin_id — идентификатор плагина "hindsight_memory".
+function_prefix — префикс имён функций-инструментов "hindsight_memory".
+config — собственный срез конфигурации плагина, заполняемый из plugin_config и env через setdefault (бюджет поиска, лимиты токенов, флаги режимов и прочее).
+db_handle — асинхронный фасад БД, используемый хуками и finalize-воркером.
+client — экземпляр HindsightClient либо None, если плагин не сконфигурирован.
+_memory_user_locks — LRU-кеш per-user локов для сериализации операций с памятью.
+_memory_user_locks_max — максимальный размер кеша локов (2048).
+_turn_buffers — буферы реплик для burst-извлечения, изменяемые только под per-user локом.
+Методы
+def get_config_prefix(self) -&gt; str | None — возвращает префикс конфигурации плагина.
+def initialize(self, openai=None, bot=None, storage_root: str | None = None, db=None, plugin_config=None) -&gt; None — заполняет конфигурацию, создаёт клиент и выполняет миграции и восстановление задач.
+def is_active(self) -&gt; bool — признак работоспособности плагина.
+def auto_recall_enabled(self) -&gt; bool — включён ли автоматический recall памяти.
+def auto_save_enabled(self) -&gt; bool — включено ли автоматическое сохранение фактов.
+def dream_enabled(self) -&gt; bool — включён ли фоновой режим консолидации «dream».
+def memory_pipeline_enabled(self) -&gt; bool — доступен ли полный пайплайн памяти.
+def burst_enabled(self) -&gt; bool — включён ли burst-режим накопления реплик.
+def dynamic_recall_enabled(self) -&gt; bool — включён ли дополнительный динамический recall на каждый ход.
+def retrieval_gate_enabled(self) -&gt; bool — включён ли дешёвый гейт решения о recall.
+def gc_enabled(self) -&gt; bool — включена ли периодическая сборка мусора в SQLite.
+def memory_types(self) -&gt; list[str] — возвращает список типов памяти для recall.
+def _burst_active(self) -&gt; bool — проверяет доступность burst-пайплайна.
+def bank_id_for(self, user_id: int | str) -&gt; str — формирует идентификатор банка памяти пользователя.
+static def _filter_recall_data(data: Any) -&gt; dict[str, Any] — статический фильтр результатов recall.
+def _memory_user_lock(self, user_id: int) -&gt; asyncio.Lock — возвращает per-user лок с обслуживанием LRU.
+static def is_hindsight_memory_message(message: Dict[str, Any]) -&gt; bool — проверяет, является ли сообщение базовым системным контекстом памяти.
+def close(self) -&gt; None — синхронная заглушка закрытия без действий.
+async def close_async(self) -&gt; None — сбрасывает буферы реплик в очередь задач и закрывает HTTP-клиент.
+def on_before_chat_request(self, messages: List[Dict[str, Any]], payload: Any) -&gt; List[Dict[str, Any]] | None — внедряет контекст памяти в сообщения запроса.
+def _truncate_query_for_recall(self, query: str) -&gt; str — обрезает текст запроса до лимита токенов recall.
+async def _recall_memory_text(self, user_id: int, query: str, <em>, max_tokens: int) -&gt; str — выполняет recall и форматирует результат.
+async def _should_retrieve_memory(self, query: str, </em>, user_id: int | None = None) -&gt; bool — решает лёгкой моделью, нужен ли recall.
+def contribute_prompt_fragment(self, slot: str, payload: Any) -&gt; Any | None — отдаёт фрагменты для слотов промпта и UI.
+def get_source_name(self) -&gt; str — возвращает отображаемое имя источника.
+def get_spec(self) -&gt; List[Dict] — возвращает спецификацию инструментов в формате JSON-схем.
+async def execute(self, function_name: str, helper: Any, **kwargs) -&gt; Dict — выполняет указанный инструмент памяти для банка пользователя.
+def format_recall_results(data) — формирует короткую сводку по результатам семантического поиска.</p>
+<hr />
+<p>def get_config_prefix(self) -&gt; str | None
+Возвращает префикс конфигурации плагина.
+Возвращает
+Строка "hindsight_".</p>
+<hr />
+<p>def initialize(self, openai=None, bot=None, storage_root: str | None = None, db=None, plugin_config=None) -&gt; None
+Заполняет конфигурацию, создаёт клиент, инициализирует кеши и буферы, выполняет миграции колонок и восстановление зависших dream-запусков.
+Аргументы
+openai — необязательный клиент модели (используется retrieval gate).
+bot — необязательный экземпляр бота.
+storage_root — корень хранилища плагина либо None.
+db — асинхронный фасад БД либо None.
+plugin_config — срез конфигурации плагина либо None.
+Возвращает
+None.</p>
+<hr />
+<p>def is_active(self) -&gt; bool
+Признак работоспособности плагина.
+Возвращает
+True, если включён конфиг, есть токен и активный клиент.</p>
+<hr />
+<p>def auto_recall_enabled(self) -&gt; bool
+Включён ли автоматический recall памяти.
+Возвращает
+Признак включения авто-recall.</p>
+<hr />
+<p>def auto_save_enabled(self) -&gt; bool
+Включено ли автоматическое сохранение фактов.
+Возвращает
+Признак включения автосохранения.</p>
+<hr />
+<p>def dream_enabled(self) -&gt; bool
+Включён ли фоновой режим консолидации («dream»).
+Возвращает
+Признак включения dream-режима.</p>
+<hr />
+<p>def memory_pipeline_enabled(self) -&gt; bool
+Доступен ли полный пайплайн памяти.
+Возвращает
+True, если плагин активен, dream включён и есть БД.</p>
+<hr />
+<p>def burst_enabled(self) -&gt; bool
+Включён ли burst-режим накопления реплик.
+Возвращает
+Признак включения burst-режима.</p>
+<hr />
+<p>def dynamic_recall_enabled(self) -&gt; bool
+Включён ли дополнительный динамический recall на каждый ход.
+Возвращает
+Признак включения динамического recall.</p>
+<hr />
+<p>def retrieval_gate_enabled(self) -&gt; bool
+Включён ли дешёвый гейт решения о recall.
+Возвращает
+Признак включения retrieval gate.</p>
+<hr />
+<p>def gc_enabled(self) -&gt; bool
+Включена ли периодическая сборка мусора в SQLite.
+Возвращает
+Признак включения GC.</p>
+<hr />
+<p>def memory_types(self) -&gt; list[str]
+Возвращает список типов памяти для recall.
+Возвращает
+Список типов памяти, исключая кандидатные уроки.</p>
+<hr />
+<p>def _burst_active(self) -&gt; bool
+Проверяет доступность burst-пайплайна.
+Возвращает
+True, если плагин активен, включено автосохранение, установлен флаг burst и есть БД.</p>
+<hr />
+<p>def bank_id_for(self, user_id: int | str) -&gt; str
+Формирует идентификатор банка памяти пользователя.
+Аргументы
+user_id — идентификатор пользователя Telegram.
+Возвращает
+Идентификатор банка, собранный из префикса и user_id.</p>
+<hr />
+<p>static def _filter_recall_data(data: Any) -&gt; dict[str, Any]
+Статический фильтр результатов recall.
+Аргументы
+data — сырой ответ поиска произвольной формы.
+Возвращает
+Отфильтрованный словарь без элементов типа «кандидатный урок».</p>
+<hr />
+<p>def _memory_user_lock(self, user_id: int) -&gt; asyncio.Lock
+Возвращает per-user лок, обновляя LRU и вытесняя незаблокированные записи.
+Аргументы
+user_id — идентификатор пользователя.
+Возвращает
+asyncio.Lock, сериализующий операции с памятью пользователя.</p>
+<hr />
+<p>static def is_hindsight_memory_message(message: Dict[str, Any]) -&gt; bool
+Статически проверяет, является ли сообщение базовым системным контекстом памяти.
+Аргументы
+message — сообщение запроса к модели.
+Возвращает
+True, если сообщение помечено HINDSIGHT_MEMORY_MARKER.</p>
+<hr />
+<p>def close(self) -&gt; None
+Синхронная заглушка закрытия без действий.
+Возвращает
+None.</p>
+<hr />
+<p>async def close_async(self) -&gt; None
+Сбрасывает накопленные буферы реплик в очередь задач и закрывает HTTP-клиент Hindsight.
+Возвращает
+None.</p>
+<hr />
+<p>def on_before_chat_request(self, messages: List[Dict[str, Any]], payload: Any) -&gt; List[Dict[str, Any]] | None
+Внедряет базовый и/или динамический контекст памяти в сообщения запроса.
+Аргументы
+messages — текущий список сообщений запроса к модели.
+payload — полезная нагрузка хука (контекст запроса).
+Возвращает
+Изменённый список сообщений либо None при отсутствии изменений.</p>
+<hr />
+<p>def _truncate_query_for_recall(self, query: str) -&gt; str
+Обрезает текст запроса до лимита токенов recall.
+Аргументы
+query — исходный текст запроса.
+Возвращает
+Усечённый текст (tiktoken cl100k_base, при его отсутствии — оценка по символам).</p>
+<hr />
+<p>async def _recall_memory_text(self, user_id: int, query: str, *, max_tokens: int) -&gt; str
+Выполняет recall в банке пользователя и форматирует результат.
+Аргументы
+user_id — идентификатор пользователя.
+query — текст поискового запроса.
+max_tokens — максимальный бюджет токенов выдачи (keyword-only).
+Возвращает
+Отформатированный текст воспоминаний; при ошибке — пустая строка.</p>
+<hr />
+<p>async def _should_retrieve_memory(self, query: str, *, user_id: int | None = None) -&gt; bool
+Решает лёгкой моделью, нужен ли recall для запроса; пишет событие recall_gate в session logger.
+Аргументы
+query — текст запроса пользователя.
+user_id — идентификатор пользователя для логирования (keyword-only, необязательный).
+Возвращает
+Решение гейта; fail-open (True) на таймауте, ошибке или некорректном JSON.</p>
+<hr />
+<p>def contribute_prompt_fragment(self, slot: str, payload: Any) -&gt; Any | None
+Отдаёт фрагменты для слотов промпта и UI.
+Аргументы
+slot — имя слота: stats_block или settings_menu_buttons.
+payload — полезная нагрузка слота.
+Возвращает
+Фрагмент статистики памяти для stats_block, кнопка меню для settings_menu_buttons, иначе None.</p>
+<hr />
+<p>def get_source_name(self) -&gt; str
+Возвращает отображаемое имя источника.
+Возвращает
+Строка "Hindsight Memory".</p>
+<hr />
+<p>def get_spec(self) -&gt; List[Dict]
+Возвращает спецификацию инструментов плагина в формате JSON-схем.
+Возвращает
+Список описаний инструментов (в частности, recall, а также list_memories и stats).</p>
+<hr />
+<p>async def execute(self, function_name: str, helper: Any, **kwargs) -&gt; Dict
+Выполняет указанный инструмент памяти для банка текущего пользователя Telegram.
+Аргументы
+function_name — имя инструмента: "recall", "list_memories" или "stats".
+helper — вспомогательный объект вызывающей стороны (в теле метода не используется).
+kwargs — параметры вызова: обязательный user_id; для recall — query, budget ("low"/"mid"/"high"), max_tokens; для list_memories — limit, offset, query, memory_type.
+Возвращает
+Для recall — словарь с bank_id, summary (текстовая сводка) и results (список найденных фрагментов); для list_memories и stats — ответ клиента без изменений; при неактивной памяти, отсутствии user_id или неизвестном имени функции — словарь с ключом "error".
+Исключения
+AssertionError — если клиент не инициализирован (assert self.client is not None).
+KeyError — если для recall не передан обязательный параметр query.
+ValueError — при приведении budget, max_tokens, limit, offset к ожидаемым типам.
+TypeError — при приведении budget, max_tokens, limit, offset к ожидаемым типам.</p>
+<hr />
+<p>def format_recall_results(data)
+Формирует короткую текстовую сводку по результатам семантического поиска.
+Аргументы
+data — ответ поиска, содержащий ключ "results" со списком фрагментов памяти.
+Возвращает
+Строка-сводка, пригодная для передачи модели вместе с ранжированными фрагментами.</p>
+<hr />
+<p>class HindsightClient
+Асинхронный клиент банка памяти Hindsight.
+Методы
+async def recall(bank_id, query, budget, max_tokens, memory_types) — семантический поиск по банку памяти.
+async def list_memories(bank_id, limit, offset, query, memory_type) — постраничная выдача записей банка памяти.
+async def stats(bank_id) — агрегированная статистика банка памяти.</p>
+<hr />
+<p>async def recall(bank_id, query, budget, max_tokens, memory_types)
+Семантический поиск по банку памяти.
+Аргументы
+bank_id — идентификатор банка памяти.
+query — текст поискового запроса.
+budget — бюджет поиска ("low"/"mid"/"high").
+max_tokens — ограничение объёма выдачи в токенах.
+memory_types — типы памяти, участвующие в поиске.
+Возвращает
+Ответ поиска со списком найденных фрагментов.</p>
+<hr />
+<p>async def list_memories(bank_id, limit, offset, query, memory_type)
+Постраничная выдача записей банка памяти.
+Аргументы
+bank_id — идентификатор банка памяти.
+limit — размер страницы.
+offset — смещение выборки.
+query — фильтр по тексту записи.
+memory_type — фильтр по типу памяти.
+Возвращает
+Записи в обратно-хронологическом порядке с учётом фильтров.</p>
+<hr />
+<p>async def stats(bank_id)
+Агрегированная статистика банка памяти.
+Аргументы
+bank_id — идентификатор банка памяти.
+Возвращает
+Словарь статистики банка.</p>
+<hr />
+<p>class HindsightError
+Ошибка обращения к подсистеме памяти Hindsight.</p>
+<hr />
+<p>class HindsightStorageMixin
+Миксин операций хранения и обслуживания записей памяти.</p>
+<hr />
+<p>class HindsightUIMixin
+Миксин пользовательского интерфейса: отображение памяти и отчётов в Telegram.</p>
+<hr />
+<p>class HindsightWorkersMixin
+Миксин фоновых воркеров (dream, финализация, сборка мусора) для банка памяти.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../../../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../../../js/base.js"></script>
+        <script src="../../../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

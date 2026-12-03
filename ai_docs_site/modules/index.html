@@ -66,7 +66,7 @@
 <a class="dropdown-item" href="../configs/docker.html">Docker</a>
 </li>
 <li>
-<a class="dropdown-item" href="../configs/service_mesh.html">service_mesh</a>
+<a class="dropdown-item" href="../configs/ci.html">CI/CD</a>
 </li>
 </ul>
 </li>
@@ -77,34 +77,63 @@
 <a class="dropdown-item" href="../configs/index.html">Обзор</a>
 </li>
 <li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/.claude</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html">settings.local.json</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
 <a class="dropdown-item" href="#">/bot</a>
 <ul class="dropdown-menu">
 <li class="dropdown-submenu">
 <a class="dropdown-item" href="#">/plugins</a>
 <ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html">agent_config.yml</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="../configs/files/bot/chat_modes__yml_935ae368c999.html">chat_modes.yml</a>
+</li>
+</ul>
+</li>
 <li class="dropdown-submenu">
-<a class="dropdown-item" href="#">/pdf_cache</a>
+<a class="dropdown-item" href="#">/examples</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/skills</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/external-project-capability-extraction</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/agents</a>
 <ul class="dropdown-menu">
 <li>
-<a class="dropdown-item" href="../configs/files/bot/plugins/pdf_cache/cache_metadata__json.html">cache_metadata.json</a>
+<a class="dropdown-item" href="../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html">openai.yaml</a>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
 </li>
 </ul>
 </li>
 <li>
-<a class="dropdown-item" href="../configs/files/bot/plugins/agent_config__yml.html">agent_config.yml</a>
-</li>
-</ul>
+<a class="dropdown-item" href="../configs/files/environment__yml_9efd195f4e9b.html">environment.yml</a>
 </li>
 <li>
-<a class="dropdown-item" href="../configs/files/bot/chat_modes__yml.html">chat_modes.yml</a>
-</li>
-</ul>
+<a class="dropdown-item" href="../configs/files/mypy_baseline__json_8e4534f43eb4.html">mypy_baseline.json</a>
 </li>
 <li>
-<a class="dropdown-item" href="../configs/files/environment__yml.html">environment.yml</a>
+<a class="dropdown-item" href="../configs/files/pyproject__toml_50c86b7ed8ac.html">pyproject.toml</a>
 </li>
 <li>
-<a class="dropdown-item" href="../configs/files/pytest__ini.html">pytest.ini</a>
+<a class="dropdown-item" href="../configs/files/pytest__ini_fb6a686182f1.html">pytest.ini</a>
 </li>
 </ul>
 </li>
@@ -118,198 +147,286 @@
 <a class="dropdown-item" href="#">/bot</a>
 <ul class="dropdown-menu">
 <li class="dropdown-submenu">
-<a class="dropdown-item" href="#">/plugins</a>
+<a class="dropdown-item" href="#">/ai_providers</a>
 <ul class="dropdown-menu">
 <li>
-<a class="dropdown-item" href="bot/plugins/agent_tools__py.html">agent_tools.py</a>
+<a class="dropdown-item" href="bot/ai_providers/__init____py_e68f0028e4ce.html">__init__.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/ask_your_pdf__py.html">ask_your_pdf.py</a>
+<a class="dropdown-item" href="bot/ai_providers/fake__py_7e4e6182d7ac.html">fake.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/auto_tts__py.html">auto_tts.py</a>
+<a class="dropdown-item" href="bot/ai_providers/openai_compatible__py_1a7ce8a24c38.html">openai_compatible.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/plugins</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/agent_tools</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="bot/plugins/agent_tools/skills_installer__py_08051d5a6024.html">skills_installer.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/chief__py.html">chief.py</a>
+<a class="dropdown-item" href="bot/plugins/agent_tools/skills_mixin__py_84f6dea8716a.html">skills_mixin.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/codeinterpreter__py.html">codeinterpreter.py</a>
+<a class="dropdown-item" href="bot/plugins/agent_tools/skills_registry__py_b05dc45c367f.html">skills_registry.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/conversation_analytics__py.html">conversation_analytics.py</a>
+<a class="dropdown-item" href="bot/plugins/agent_tools/skills_runner__py_147b574cdcb1.html">skills_runner.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/crypto__py.html">crypto.py</a>
+<a class="dropdown-item" href="bot/plugins/agent_tools/skills_storage__py_4ca364cf2f59.html">skills_storage.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/hindsight_memory</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="bot/plugins/hindsight_memory/__init____py_abc01eaa19de.html">__init__.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/ddg_image_search__py.html">ddg_image_search.py</a>
+<a class="dropdown-item" href="bot/plugins/hindsight_memory/client__py_d4c2a7f4229a.html">client.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/ddg_translate__py.html">ddg_translate.py</a>
+<a class="dropdown-item" href="bot/plugins/hindsight_memory/consolidation__py_4c99cf2621c8.html">consolidation.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/ddg_web_search__py.html">ddg_web_search.py</a>
+<a class="dropdown-item" href="bot/plugins/hindsight_memory/storage__py_155120145886.html">storage.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/deepl__py.html">deepl.py</a>
+<a class="dropdown-item" href="bot/plugins/hindsight_memory/ui__py_147df8271d02.html">ui.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugins/dice__py.html">dice.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/github_analysis__py.html">github_analysis.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/google_web_search__py.html">google_web_search.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/gtts_text_to_speech__py.html">gtts_text_to_speech.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/haiper_image_to_video__py.html">haiper_image_to_video.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/hindsight_memory__py.html">hindsight_memory.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/iplocation__py.html">iplocation.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/jina_web_search__py.html">jina_web_search.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/language_learning__py.html">language_learning.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/mcp_server__py.html">mcp_server.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/movie_info__py.html">movie_info.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/plugin__py.html">plugin.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/prompt_perfect__py.html">prompt_perfect.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/reaction__py.html">reaction.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/reminders__py.html">reminders.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/show_me_diagrams__py.html">show_me_diagrams.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/skills__py.html">skills.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/spotify__py.html">spotify.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/stable_diffusion__py.html">stable_diffusion.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/task_management__py.html">task_management.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/terminal__py.html">terminal.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/text_document_qa__py.html">text_document_qa.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/text_summarizer__py.html">text_summarizer.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/vkusvill__py.html">vkusvill.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/weather__py.html">weather.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/web_research__py.html">web_research.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/webshot__py.html">webshot.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/website_content__py.html">website_content.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/whois___py.html">whois_.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/wolfram_alpha__py.html">wolfram_alpha.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/worldtimeapi__py.html">worldtimeapi.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/youtube_audio_extractor__py.html">youtube_audio_extractor.py</a>
-</li>
-<li>
-<a class="dropdown-item" href="bot/plugins/youtube_transcript__py.html">youtube_transcript.py</a>
+<a class="dropdown-item" href="bot/plugins/hindsight_memory/workers__py_a28038b070a8.html">workers.py</a>
 </li>
 </ul>
 </li>
 <li>
-<a class="dropdown-item" href="bot/__init____py.html">__init__.py</a>
+<a class="dropdown-item" href="bot/plugins/agent_cron__py_30cfe929087f.html">agent_cron.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/__main____py.html">__main__.py</a>
+<a class="dropdown-item" href="bot/plugins/auto_tts__py_e691a6815a7e.html">auto_tts.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/chat_modes_registry__py.html">chat_modes_registry.py</a>
+<a class="dropdown-item" href="bot/plugins/background__py_f791f6d75eeb.html">background.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/conversation_key__py.html">conversation_key.py</a>
+<a class="dropdown-item" href="bot/plugins/chief__py_f3429cb4af80.html">chief.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/database__py.html">database.py</a>
+<a class="dropdown-item" href="bot/plugins/codeinterpreter__py_b3b9e8f8bf7c.html">codeinterpreter.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/hindsight_client__py.html">hindsight_client.py</a>
+<a class="dropdown-item" href="bot/plugins/db_handle__py_07f08825258c.html">db_handle.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/html_utils__py.html">html_utils.py</a>
+<a class="dropdown-item" href="bot/plugins/ddg_image_search__py_47e163874617.html">ddg_image_search.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/i18n__py.html">i18n.py</a>
+<a class="dropdown-item" href="bot/plugins/ddg_web_search__py_7bd87646ee5d.html">ddg_web_search.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/model_constants__py.html">model_constants.py</a>
+<a class="dropdown-item" href="bot/plugins/hooks__py_2c272b7e655c.html">hooks.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/openai_helper__py.html">openai_helper.py</a>
+<a class="dropdown-item" href="bot/plugins/mcp_server__py_ef5cb0b2f5f5.html">mcp_server.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/openai_tool_handler__py.html">openai_tool_handler.py</a>
+<a class="dropdown-item" href="bot/plugins/movie_info__py_8f2d1bebfccb.html">movie_info.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/plugin_manager__py.html">plugin_manager.py</a>
+<a class="dropdown-item" href="bot/plugins/plugin__py_def5f1e77974.html">plugin.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/request_context__py.html">request_context.py</a>
+<a class="dropdown-item" href="bot/plugins/pravo_gov_ru_api__py_7fb46f7af1bc.html">pravo_gov_ru_api.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/skill_script_routing__py.html">skill_script_routing.py</a>
+<a class="dropdown-item" href="bot/plugins/reminders__py_67e065da524f.html">reminders.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/telegram_bot__py.html">telegram_bot.py</a>
+<a class="dropdown-item" href="bot/plugins/show_me_diagrams__py_f06a0146ec81.html">show_me_diagrams.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/usage_tracker__py.html">usage_tracker.py</a>
+<a class="dropdown-item" href="bot/plugins/stable_diffusion__py_8490f253c178.html">stable_diffusion.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/user_settings__py.html">user_settings.py</a>
+<a class="dropdown-item" href="bot/plugins/terminal__py_9b0b3c335b75.html">terminal.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/utils__py.html">utils.py</a>
+<a class="dropdown-item" href="bot/plugins/text_document_qa__py_335ff17f6fa1.html">text_document_qa.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="bot/validation__py.html">validation.py</a>
+<a class="dropdown-item" href="bot/plugins/vkusvill__py_32f63d53c6b2.html">vkusvill.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/plugins/weather__py_b76aca99c516.html">weather.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/plugins/web_research__py_dbf4769949e4.html">web_research.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/plugins/webshot__py_6b8eff79d34e.html">webshot.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/plugins/website_content__py_5135747992a9.html">website_content.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/plugins/wolfram_alpha__py_bea93e855098.html">wolfram_alpha.py</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="bot/__init____py_146f3e2bb4a4.html">__init__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/__main____py_55bb61c400e6.html">__main__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/agent_delivery__py_5d59f925fc37.html">agent_delivery.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/ai_events__py_5799e0af3a7e.html">ai_events.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/ai_provider__py_b252eaa91b14.html">ai_provider.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/artifact_paths__py_eb897070b42c.html">artifact_paths.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/chat_modes_registry__py_fd0750d782f9.html">chat_modes_registry.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/chat_response_utils__py_3bcddec8612d.html">chat_response_utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/chat_run__py_211ac2c01708.html">chat_run.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/command_policy__py_ff514665954d.html">command_policy.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/context_compaction__py_991776d65c4c.html">context_compaction.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/conversation_key__py_d0c2151504a5.html">conversation_key.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/conversation_state__py_8fe1fe16db6f.html">conversation_state.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/database__py_6c0d2de3955c.html">database.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/env_utils__py_0af64250978a.html">env_utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/html_utils__py_74741c761711.html">html_utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/i18n__py_bb4a035baba9.html">i18n.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/instance_lock__py_43b5a1eb016b.html">instance_lock.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/llm_gateway_client__py_12eb9f16e4c6.html">llm_gateway_client.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/media_service__py_8414a9b24f25.html">media_service.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/model_constants__py_41f4e88d3d2a.html">model_constants.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/model_utilities__py_af07bda17820.html">model_utilities.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/net_safety__py_bfcd8813242a.html">net_safety.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/openai_tool_handler__py_4b8e9cb3ec9c.html">openai_tool_handler.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/plugin_manager__py_f69a2c5da2ab.html">plugin_manager.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/pricing__py_34b04080db60.html">pricing.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/request_context__py_314f99c0701b.html">request_context.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/runtime_paths__py_32bced7a7d48.html">runtime_paths.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/session_files__py_ace755accc0b.html">session_files.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/session_logger__py_c804c59c2827.html">session_logger.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/session_otel__py_fbdad45a12f5.html">session_otel.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/skill_script_routing__py_5b79a3095b96.html">skill_script_routing.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/steering__py_f7cabb51f0aa.html">steering.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/telegram_rich__py_6253ee0673b1.html">telegram_rich.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/telegram_stream__py_74e405a418bc.html">telegram_stream.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/tool_loop_policies__py_2ef88f3af777.html">tool_loop_policies.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/tool_result__py_6c68ed24bee4.html">tool_result.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/tool_router__py_ae0b5d6aac84.html">tool_router.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/usage_tracker__py_cc11d01287ca.html">usage_tracker.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/user_settings__py_b26d420a8905.html">user_settings.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/utils__py_dd45f3df183d.html">utils.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="bot/validation__py_cbc74257260f.html">validation.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/evals</a>
+<ul class="dropdown-menu">
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/judge</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="evals/judge/__init____py_f9daacdd4145.html">__init__.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="evals/judge/judge_model__py_2fa0c7233be0.html">judge_model.py</a>
+</li>
+<li>
+<a class="dropdown-item" href="evals/judge/turn_runner__py_6a4bd915e743.html">turn_runner.py</a>
+</li>
+</ul>
+</li>
+<li>
+<a class="dropdown-item" href="evals/conftest__py_a9cd610fac4e.html">conftest.py</a>
 </li>
 </ul>
 </li>
@@ -317,13 +434,21 @@
 <a class="dropdown-item" href="#">/examples</a>
 <ul class="dropdown-menu">
 <li>
-<a class="dropdown-item" href="examples/mcp_server_example__py.html">mcp_server_example.py</a>
+<a class="dropdown-item" href="examples/mcp_server_example__py_97a7ec9c63ee.html">mcp_server_example.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="examples/mcp_stdio_client__py.html">mcp_stdio_client.py</a>
+<a class="dropdown-item" href="examples/mcp_stdio_client__py_104b0533bb29.html">mcp_stdio_client.py</a>
 </li>
 <li>
-<a class="dropdown-item" href="examples/mcp_stdio_server__py.html">mcp_stdio_server.py</a>
+<a class="dropdown-item" href="examples/mcp_stdio_server__py_fed73637ff4a.html">mcp_stdio_server.py</a>
+</li>
+</ul>
+</li>
+<li class="dropdown-submenu">
+<a class="dropdown-item" href="#">/scripts</a>
+<ul class="dropdown-menu">
+<li>
+<a class="dropdown-item" href="scripts/mypy_baseline__py_c243dac76c5c.html">mypy_baseline.py</a>
 </li>
 </ul>
 </li>
@@ -340,12 +465,12 @@
                             </a>
 </li>
 <li class="nav-item">
-<a class="nav-link" href="../configs/files/pytest__ini.html" rel="prev">
+<a class="nav-link" href="../configs/files/pytest__ini_fb6a686182f1.html" rel="prev">
 <i class="fa fa-arrow-left"></i> Previous
                                 </a>
 </li>
 <li class="nav-item">
-<a class="nav-link" href="bot/plugins/agent_tools__py.html" rel="next">
+<a class="nav-link" href="bot/ai_providers/__init____py_e68f0028e4ce.html" rel="next">
                                     Next <i class="fa fa-arrow-right"></i>
 </a>
 </li>
@@ -385,7 +510,7 @@
 <ul class="nav flex-column">
 </ul>
 </li>
-<li class="nav-item" data-bs-level="2"><a class="nav-link" href="#html_utils">html_utils</a>
+<li class="nav-item" data-bs-level="2"><a class="nav-link" href="#html_visualizer">html_visualizer</a>
 <ul class="nav flex-column">
 </ul>
 </li>
@@ -652,7 +777,7 @@
 </table>
 <hr/>
 <h2 id="usage_tracker"><code>usage_tracker</code></h2>
-<p>Учёт потребления ресурсов с сохранением в SQLite и импортом legacy JSON.</p>
+<p>Учёт потребления ресурсов с сохранением в JSON.</p>
 <h3 id="year_monthdate_str"><code>year_month(date_str)</code></h3>
 <p>Извлекает <code>'YYYY-MM'</code> из даты (первые 7 символов).</p>
 <h3 id="usagetracker"><code>UsageTracker</code></h3>
@@ -678,12 +803,12 @@
 <tr>
 <td><code>user_file</code></td>
 <td><code>str</code></td>
-<td>Путь к legacy JSON-файлу пользователя для импорта/восстановления</td>
+<td>Путь к JSON-файлу пользователя</td>
 </tr>
 <tr>
 <td><code>usage</code></td>
 <td><code>dict</code></td>
-<td>Read-compatible snapshot данных из SQLite</td>
+<td>Данные использования в формате JSON</td>
 </tr>
 </tbody>
 </table>
@@ -701,7 +826,7 @@
 <td><code>__init__</code></td>
 <td><code>user_id, user_name, logs_dir="usage_logs"</code></td>
 <td>—</td>
-<td>Открывает SQLite store и импортирует legacy JSON при наличии</td>
+<td>Загружает или создаёт файл</td>
 </tr>
 <tr>
 <td><code>add_chat_tokens</code></td>
@@ -873,7 +998,7 @@
 </tbody>
 </table>
 <hr/>
-<h2 id="html_utils"><code>html_utils</code></h2>
+<h2 id="html_visualizer"><code>html_visualizer</code></h2>
 <p>Расширенная HTML-визуализация с Mermaid, PlantUML, библиографическими ссылками.</p>
 <h3 id="htmlvisualizer"><code>HTMLVisualizer</code></h3>
 <table>
@@ -968,12 +1093,48 @@
 <td></td>
 </tr>
 <tr>
+<td><code>_enhance_mermaid_code(code)</code></td>
+<td>Отступы и форматирование</td>
+</tr>
+<tr>
+<td><code>_enhance_flowchart(code)</code></td>
+<td>Цветовые стили узлов</td>
+</tr>
+<tr>
+<td><code>_enhance_sequence_diagram(code)</code></td>
+<td>Стили и цвета</td>
+</tr>
+<tr>
+<td><code>_enhance_class_diagram(code)</code></td>
+<td>Цвета и стили</td>
+</tr>
+<tr>
+<td><code>_enhance_gantt(code)</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>_enhance_state_diagram(code)</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>_enhance_pie_chart(code)</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>_get_state_color(state_name)</code></td>
+<td>Hex-код цвета</td>
+</tr>
+<tr>
 <td><code>clean_data(session_id)</code></td>
 <td>Очистка данных сессии</td>
 </tr>
 <tr>
 <td><code>generate_puml_image(puml_code, output_dir, output_file, max_attempts=3)</code></td>
 <td>PNG из PlantUML с автоматическим исправлением ошибок</td>
+</tr>
+<tr>
+<td><code>visualize_agent_execution(agent, output_file="agent_execution.html")</code></td>
+<td>HTML-визуализация выполнения агента</td>
 </tr>
 </tbody>
 </table>
@@ -1013,6 +1174,10 @@
 <tr>
 <td><code>fix_encoded_url(match)</code></td>
 <td>Сохранение URL-encoded символов</td>
+</tr>
+<tr>
+<td><code>json_to_readable_text(data, indent=0)</code></td>
+<td>Рекурсивное форматирование JSON</td>
 </tr>
 <tr>
 <td><code>zoomIn(content_id)</code>, <code>zoomOut(content_id)</code>, <code>resetZoom(content_id)</code></td>
@@ -1620,6 +1785,11 @@
 <td><code>conversations</code></td>
 <td><code>dict[int, list]</code></td>
 <td>История сообщений</td>
+</tr>
+<tr>
+<td><code>conversations_vision</code></td>
+<td><code>dict[int, bool]</code></td>
+<td>Флаги vision-режима</td>
 </tr>
 <tr>
 <td><code>loaded_conversation_sessions</code></td>
@@ -2779,6 +2949,11 @@
 <tr>
 <td><code>decode_image</code></td>
 <td><code>(imgbase64) -&gt; bytes</code></td>
+<td></td>
+</tr>
+<tr>
+<td><code>markdown_to_html</code></td>
+<td><code>(text) -&gt; str</code></td>
 <td></td>
 </tr>
 <tr>
@@ -5396,72 +5571,94 @@
 </table>
 <h2 id="_3">Список модулей</h2>
 <ul>
-<li><a href="bot/__init____py.html">modules/bot/__init____py</a></li>
-<li><a href="bot/__main____py.html">modules/bot/__main____py</a></li>
-<li><a href="bot/chat_modes_registry__py.html">modules/bot/chat_modes_registry__py</a></li>
-<li><a href="bot/conversation_key__py.html">modules/bot/conversation_key__py</a></li>
-<li><a href="bot/database__py.html">modules/bot/database__py</a></li>
-<li><a href="bot/hindsight_client__py.html">modules/bot/hindsight_client__py</a></li>
-<li><a href="bot/html_utils__py.html">modules/bot/html_utils__py</a></li>
-<li><a href="bot/i18n__py.html">modules/bot/i18n__py</a></li>
-<li><a href="bot/model_constants__py.html">modules/bot/model_constants__py</a></li>
-<li><a href="bot/openai_helper__py.html">modules/bot/openai_helper__py</a></li>
-<li><a href="bot/openai_tool_handler__py.html">modules/bot/openai_tool_handler__py</a></li>
-<li><a href="bot/plugin_manager__py.html">modules/bot/plugin_manager__py</a></li>
-<li><a href="bot/plugins/agent_tools__py.html">modules/bot/plugins/agent_tools__py</a></li>
-<li><a href="bot/plugins/ask_your_pdf__py.html">modules/bot/plugins/ask_your_pdf__py</a></li>
-<li><a href="bot/plugins/auto_tts__py.html">modules/bot/plugins/auto_tts__py</a></li>
-<li><a href="bot/plugins/chief__py.html">modules/bot/plugins/chief__py</a></li>
-<li><a href="bot/plugins/codeinterpreter__py.html">modules/bot/plugins/codeinterpreter__py</a></li>
-<li><a href="bot/plugins/conversation_analytics__py.html">modules/bot/plugins/conversation_analytics__py</a></li>
-<li><a href="bot/plugins/crypto__py.html">modules/bot/plugins/crypto__py</a></li>
-<li><a href="bot/plugins/ddg_image_search__py.html">modules/bot/plugins/ddg_image_search__py</a></li>
-<li><a href="bot/plugins/ddg_translate__py.html">modules/bot/plugins/ddg_translate__py</a></li>
-<li><a href="bot/plugins/ddg_web_search__py.html">modules/bot/plugins/ddg_web_search__py</a></li>
-<li><a href="bot/plugins/deepl__py.html">modules/bot/plugins/deepl__py</a></li>
-<li><a href="bot/plugins/dice__py.html">modules/bot/plugins/dice__py</a></li>
-<li><a href="bot/plugins/github_analysis__py.html">modules/bot/plugins/github_analysis__py</a></li>
-<li><a href="bot/plugins/google_web_search__py.html">modules/bot/plugins/google_web_search__py</a></li>
-<li><a href="bot/plugins/gtts_text_to_speech__py.html">modules/bot/plugins/gtts_text_to_speech__py</a></li>
-<li><a href="bot/plugins/haiper_image_to_video__py.html">modules/bot/plugins/haiper_image_to_video__py</a></li>
-<li><a href="bot/plugins/hindsight_memory__py.html">modules/bot/plugins/hindsight_memory__py</a></li>
-<li><a href="bot/plugins/iplocation__py.html">modules/bot/plugins/iplocation__py</a></li>
-<li><a href="bot/plugins/jina_web_search__py.html">modules/bot/plugins/jina_web_search__py</a></li>
-<li><a href="bot/plugins/language_learning__py.html">modules/bot/plugins/language_learning__py</a></li>
-<li><a href="bot/plugins/mcp_server__py.html">modules/bot/plugins/mcp_server__py</a></li>
-<li><a href="bot/plugins/movie_info__py.html">modules/bot/plugins/movie_info__py</a></li>
-<li><a href="bot/plugins/plugin__py.html">modules/bot/plugins/plugin__py</a></li>
-<li><a href="bot/plugins/prompt_perfect__py.html">modules/bot/plugins/prompt_perfect__py</a></li>
-<li><a href="bot/plugins/reaction__py.html">modules/bot/plugins/reaction__py</a></li>
-<li><a href="bot/plugins/reminders__py.html">modules/bot/plugins/reminders__py</a></li>
-<li><a href="bot/plugins/show_me_diagrams__py.html">modules/bot/plugins/show_me_diagrams__py</a></li>
-<li><a href="bot/plugins/skills__py.html">modules/bot/plugins/skills__py</a></li>
-<li><a href="bot/plugins/spotify__py.html">modules/bot/plugins/spotify__py</a></li>
-<li><a href="bot/plugins/stable_diffusion__py.html">modules/bot/plugins/stable_diffusion__py</a></li>
-<li><a href="bot/plugins/task_management__py.html">modules/bot/plugins/task_management__py</a></li>
-<li><a href="bot/plugins/terminal__py.html">modules/bot/plugins/terminal__py</a></li>
-<li><a href="bot/plugins/text_document_qa__py.html">modules/bot/plugins/text_document_qa__py</a></li>
-<li><a href="bot/plugins/text_summarizer__py.html">modules/bot/plugins/text_summarizer__py</a></li>
-<li><a href="bot/plugins/vkusvill__py.html">modules/bot/plugins/vkusvill__py</a></li>
-<li><a href="bot/plugins/weather__py.html">modules/bot/plugins/weather__py</a></li>
-<li><a href="bot/plugins/web_research__py.html">modules/bot/plugins/web_research__py</a></li>
-<li><a href="bot/plugins/webshot__py.html">modules/bot/plugins/webshot__py</a></li>
-<li><a href="bot/plugins/website_content__py.html">modules/bot/plugins/website_content__py</a></li>
-<li><a href="bot/plugins/whois___py.html">modules/bot/plugins/whois___py</a></li>
-<li><a href="bot/plugins/wolfram_alpha__py.html">modules/bot/plugins/wolfram_alpha__py</a></li>
-<li><a href="bot/plugins/worldtimeapi__py.html">modules/bot/plugins/worldtimeapi__py</a></li>
-<li><a href="bot/plugins/youtube_audio_extractor__py.html">modules/bot/plugins/youtube_audio_extractor__py</a></li>
-<li><a href="bot/plugins/youtube_transcript__py.html">modules/bot/plugins/youtube_transcript__py</a></li>
-<li><a href="bot/request_context__py.html">modules/bot/request_context__py</a></li>
-<li><a href="bot/skill_script_routing__py.html">modules/bot/skill_script_routing__py</a></li>
-<li><a href="bot/telegram_bot__py.html">modules/bot/telegram_bot__py</a></li>
-<li><a href="bot/usage_tracker__py.html">modules/bot/usage_tracker__py</a></li>
-<li><a href="bot/user_settings__py.html">modules/bot/user_settings__py</a></li>
-<li><a href="bot/utils__py.html">modules/bot/utils__py</a></li>
-<li><a href="bot/validation__py.html">modules/bot/validation__py</a></li>
-<li><a href="examples/mcp_server_example__py.html">modules/examples/mcp_server_example__py</a></li>
-<li><a href="examples/mcp_stdio_client__py.html">modules/examples/mcp_stdio_client__py</a></li>
-<li><a href="examples/mcp_stdio_server__py.html">modules/examples/mcp_stdio_server__py</a></li>
+<li><a href="bot/__init____py_146f3e2bb4a4.html">bot/<strong>init</strong>.py</a></li>
+<li><a href="bot/__main____py_55bb61c400e6.html">bot/<strong>main</strong>.py</a></li>
+<li><a href="bot/agent_delivery__py_5d59f925fc37.html">bot/agent_delivery.py</a></li>
+<li><a href="bot/ai_events__py_5799e0af3a7e.html">bot/ai_events.py</a></li>
+<li><a href="bot/ai_provider__py_b252eaa91b14.html">bot/ai_provider.py</a></li>
+<li><a href="bot/ai_providers/__init____py_e68f0028e4ce.html">bot/ai_providers/<strong>init</strong>.py</a></li>
+<li><a href="bot/ai_providers/fake__py_7e4e6182d7ac.html">bot/ai_providers/fake.py</a></li>
+<li><a href="bot/ai_providers/openai_compatible__py_1a7ce8a24c38.html">bot/ai_providers/openai_compatible.py</a></li>
+<li><a href="bot/artifact_paths__py_eb897070b42c.html">bot/artifact_paths.py</a></li>
+<li><a href="bot/chat_modes_registry__py_fd0750d782f9.html">bot/chat_modes_registry.py</a></li>
+<li><a href="bot/chat_response_utils__py_3bcddec8612d.html">bot/chat_response_utils.py</a></li>
+<li><a href="bot/chat_run__py_211ac2c01708.html">bot/chat_run.py</a></li>
+<li><a href="bot/command_policy__py_ff514665954d.html">bot/command_policy.py</a></li>
+<li><a href="bot/context_compaction__py_991776d65c4c.html">bot/context_compaction.py</a></li>
+<li><a href="bot/conversation_key__py_d0c2151504a5.html">bot/conversation_key.py</a></li>
+<li><a href="bot/conversation_state__py_8fe1fe16db6f.html">bot/conversation_state.py</a></li>
+<li><a href="bot/database__py_6c0d2de3955c.html">bot/database.py</a></li>
+<li><a href="bot/env_utils__py_0af64250978a.html">bot/env_utils.py</a></li>
+<li><a href="bot/html_utils__py_74741c761711.html">bot/html_utils.py</a></li>
+<li><a href="bot/i18n__py_bb4a035baba9.html">bot/i18n.py</a></li>
+<li><a href="bot/instance_lock__py_43b5a1eb016b.html">bot/instance_lock.py</a></li>
+<li><a href="bot/llm_gateway_client__py_12eb9f16e4c6.html">bot/llm_gateway_client.py</a></li>
+<li><a href="bot/media_service__py_8414a9b24f25.html">bot/media_service.py</a></li>
+<li><a href="bot/model_constants__py_41f4e88d3d2a.html">bot/model_constants.py</a></li>
+<li><a href="bot/model_utilities__py_af07bda17820.html">bot/model_utilities.py</a></li>
+<li><a href="bot/net_safety__py_bfcd8813242a.html">bot/net_safety.py</a></li>
+<li><a href="bot/openai_tool_handler__py_4b8e9cb3ec9c.html">bot/openai_tool_handler.py</a></li>
+<li><a href="bot/plugin_manager__py_f69a2c5da2ab.html">bot/plugin_manager.py</a></li>
+<li><a href="bot/plugins/agent_cron__py_30cfe929087f.html">bot/plugins/agent_cron.py</a></li>
+<li><a href="bot/plugins/agent_tools/skills_installer__py_08051d5a6024.html">bot/plugins/agent_tools/skills_installer.py</a></li>
+<li><a href="bot/plugins/agent_tools/skills_mixin__py_84f6dea8716a.html">bot/plugins/agent_tools/skills_mixin.py</a></li>
+<li><a href="bot/plugins/agent_tools/skills_registry__py_b05dc45c367f.html">bot/plugins/agent_tools/skills_registry.py</a></li>
+<li><a href="bot/plugins/agent_tools/skills_runner__py_147b574cdcb1.html">bot/plugins/agent_tools/skills_runner.py</a></li>
+<li><a href="bot/plugins/agent_tools/skills_storage__py_4ca364cf2f59.html">bot/plugins/agent_tools/skills_storage.py</a></li>
+<li><a href="bot/plugins/auto_tts__py_e691a6815a7e.html">bot/plugins/auto_tts.py</a></li>
+<li><a href="bot/plugins/background__py_f791f6d75eeb.html">bot/plugins/background.py</a></li>
+<li><a href="bot/plugins/chief__py_f3429cb4af80.html">bot/plugins/chief.py</a></li>
+<li><a href="bot/plugins/codeinterpreter__py_b3b9e8f8bf7c.html">bot/plugins/codeinterpreter.py</a></li>
+<li><a href="bot/plugins/db_handle__py_07f08825258c.html">bot/plugins/db_handle.py</a></li>
+<li><a href="bot/plugins/ddg_image_search__py_47e163874617.html">bot/plugins/ddg_image_search.py</a></li>
+<li><a href="bot/plugins/ddg_web_search__py_7bd87646ee5d.html">bot/plugins/ddg_web_search.py</a></li>
+<li><a href="bot/plugins/hindsight_memory/__init____py_abc01eaa19de.html">bot/plugins/hindsight_memory/<strong>init</strong>.py</a></li>
+<li><a href="bot/plugins/hindsight_memory/client__py_d4c2a7f4229a.html">bot/plugins/hindsight_memory/client.py</a></li>
+<li><a href="bot/plugins/hindsight_memory/consolidation__py_4c99cf2621c8.html">bot/plugins/hindsight_memory/consolidation.py</a></li>
+<li><a href="bot/plugins/hindsight_memory/storage__py_155120145886.html">bot/plugins/hindsight_memory/storage.py</a></li>
+<li><a href="bot/plugins/hindsight_memory/ui__py_147df8271d02.html">bot/plugins/hindsight_memory/ui.py</a></li>
+<li><a href="bot/plugins/hindsight_memory/workers__py_a28038b070a8.html">bot/plugins/hindsight_memory/workers.py</a></li>
+<li><a href="bot/plugins/hooks__py_2c272b7e655c.html">bot/plugins/hooks.py</a></li>
+<li><a href="bot/plugins/mcp_server__py_ef5cb0b2f5f5.html">bot/plugins/mcp_server.py</a></li>
+<li><a href="bot/plugins/movie_info__py_8f2d1bebfccb.html">bot/plugins/movie_info.py</a></li>
+<li><a href="bot/plugins/plugin__py_def5f1e77974.html">bot/plugins/plugin.py</a></li>
+<li><a href="bot/plugins/pravo_gov_ru_api__py_7fb46f7af1bc.html">bot/plugins/pravo_gov_ru_api.py</a></li>
+<li><a href="bot/plugins/reminders__py_67e065da524f.html">bot/plugins/reminders.py</a></li>
+<li><a href="bot/plugins/show_me_diagrams__py_f06a0146ec81.html">bot/plugins/show_me_diagrams.py</a></li>
+<li><a href="bot/plugins/stable_diffusion__py_8490f253c178.html">bot/plugins/stable_diffusion.py</a></li>
+<li><a href="bot/plugins/terminal__py_9b0b3c335b75.html">bot/plugins/terminal.py</a></li>
+<li><a href="bot/plugins/text_document_qa__py_335ff17f6fa1.html">bot/plugins/text_document_qa.py</a></li>
+<li><a href="bot/plugins/vkusvill__py_32f63d53c6b2.html">bot/plugins/vkusvill.py</a></li>
+<li><a href="bot/plugins/weather__py_b76aca99c516.html">bot/plugins/weather.py</a></li>
+<li><a href="bot/plugins/web_research__py_dbf4769949e4.html">bot/plugins/web_research.py</a></li>
+<li><a href="bot/plugins/webshot__py_6b8eff79d34e.html">bot/plugins/webshot.py</a></li>
+<li><a href="bot/plugins/website_content__py_5135747992a9.html">bot/plugins/website_content.py</a></li>
+<li><a href="bot/plugins/wolfram_alpha__py_bea93e855098.html">bot/plugins/wolfram_alpha.py</a></li>
+<li><a href="bot/pricing__py_34b04080db60.html">bot/pricing.py</a></li>
+<li><a href="bot/request_context__py_314f99c0701b.html">bot/request_context.py</a></li>
+<li><a href="bot/runtime_paths__py_32bced7a7d48.html">bot/runtime_paths.py</a></li>
+<li><a href="bot/session_files__py_ace755accc0b.html">bot/session_files.py</a></li>
+<li><a href="bot/session_logger__py_c804c59c2827.html">bot/session_logger.py</a></li>
+<li><a href="bot/session_otel__py_fbdad45a12f5.html">bot/session_otel.py</a></li>
+<li><a href="bot/skill_script_routing__py_5b79a3095b96.html">bot/skill_script_routing.py</a></li>
+<li><a href="bot/steering__py_f7cabb51f0aa.html">bot/steering.py</a></li>
+<li><a href="bot/telegram_rich__py_6253ee0673b1.html">bot/telegram_rich.py</a></li>
+<li><a href="bot/telegram_stream__py_74e405a418bc.html">bot/telegram_stream.py</a></li>
+<li><a href="bot/tool_loop_policies__py_2ef88f3af777.html">bot/tool_loop_policies.py</a></li>
+<li><a href="bot/tool_result__py_6c68ed24bee4.html">bot/tool_result.py</a></li>
+<li><a href="bot/tool_router__py_ae0b5d6aac84.html">bot/tool_router.py</a></li>
+<li><a href="bot/usage_tracker__py_cc11d01287ca.html">bot/usage_tracker.py</a></li>
+<li><a href="bot/user_settings__py_b26d420a8905.html">bot/user_settings.py</a></li>
+<li><a href="bot/utils__py_dd45f3df183d.html">bot/utils.py</a></li>
+<li><a href="bot/validation__py_cbc74257260f.html">bot/validation.py</a></li>
+<li><a href="evals/conftest__py_a9cd610fac4e.html">evals/conftest.py</a></li>
+<li><a href="evals/judge/__init____py_f9daacdd4145.html">evals/judge/<strong>init</strong>.py</a></li>
+<li><a href="evals/judge/judge_model__py_2fa0c7233be0.html">evals/judge/judge_model.py</a></li>
+<li><a href="evals/judge/turn_runner__py_6a4bd915e743.html">evals/judge/turn_runner.py</a></li>
+<li><a href="examples/mcp_server_example__py_97a7ec9c63ee.html">examples/mcp_server_example.py</a></li>
+<li><a href="examples/mcp_stdio_client__py_104b0533bb29.html">examples/mcp_stdio_client.py</a></li>
+<li><a href="examples/mcp_stdio_server__py_fed73637ff4a.html">examples/mcp_stdio_server.py</a></li>
+<li><a href="scripts/mypy_baseline__py_c243dac76c5c.html">scripts/mypy_baseline.py</a></li>
 </ul></div>
 </div>
 </div>

@@ -1,0 +1,788 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../../img/favicon.ico">
+        <title>mcp_server.py - chatgpt-telegram-bot</title>
+        <link href="../../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../../css/brands.min.css" rel="stylesheet">
+        <link href="../../../css/solid.min.css" rel="stylesheet">
+        <link href="../../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item active" aria-current="page">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="hooks__py_2c272b7e655c.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="movie_info__py_8f2d1bebfccb.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botpluginsmcp_server" class="nav-link">bot/plugins/mcp_server</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botpluginsmcp_server">bot/plugins/mcp_server</h1>
+<p><em>Источник:</em> <code>bot/plugins/mcp_server.py</code></p>
+<p>Модуль предоставляет плагин для подключения MCP-серверов (HTTP и stdio) и преобразования их инструментов в функции, доступные языковой модели. Включает управление жизненным циклом сессий, контроль доступа пользователей, фоновое обновление спецификаций инструментов и преобразование форматов данных между MCP и OpenAI function calling. Регистрация и удаление серверов требуют прав администратора; список серверов и вызов инструментов дополнительно проверяют список разрешённых пользователей.</p>
+<p><strong>Ключевые структуры данных</strong></p>
+<p><code>servers</code> — словарь конфигураций зарегистрированных MCP-серверов (имя → config dict с полями <code>base_url</code>/<code>command</code>/<code>args</code>/<code>env</code>/<code>transport</code>/<code>description</code>/<code>tools</code>).</p>
+<p><code>sessions</code> — активные клиентские сессии для stdio-серверов (имя → <code>ClientSession</code>).</p>
+<p><code>_session_owners</code> — owner-задачи и события закрытия для каждой stdio-сессии (имя → <code>(Task, Event)</code>).</p>
+<p><code>_refresh_tasks</code> — словарь фоновых задач обновления списка инструментов.</p>
+<p><code>_connect_locks</code> — словарь <code>asyncio.Lock</code> для сериализации подключений к серверам.</p>
+<hr />
+<p><code>_mcp_input_schema_to_openai_parameters(input_schema: Optional[Dict[str, Any]]) -&gt; Dict[str, Any]</code></p>
+<p>Преобразует MCP <code>inputSchema</code> (JSON Schema) в формат параметров OpenAI function calling.</p>
+<p><strong>Аргументы</strong></p>
+<p><code>input_schema</code> — JSON Schema из <code>tool.input_schema</code>; <code>None</code> или пустой dict интерпретируются как отсутствие параметров.</p>
+<p><strong>Возвращает</strong></p>
+<p>Словарь с полями <code>type</code>/<code>properties</code>/<code>required</code>, совместимый с OpenAI <code>parameters</code>.</p>
+<hr />
+<p><code>_mcp_call_result_to_dict(result: Any) -&gt; Dict[str, Any]</code></p>
+<p>Конвертирует <code>CallToolResult</code> (pydantic-модель MCP) в словарь для безопасной JSON-сериализации.</p>
+<p><strong>Аргументы</strong></p>
+<p><code>result</code> — объект <code>CallToolResult</code> с полями <code>is_error</code>, <code>content</code>, <code>structured_content</code>.</p>
+<p><strong>Возвращает</strong></p>
+<p>Словарь с ключами <code>result</code>/<code>error</code>/<code>omitted_content</code>; текстовые блоки собираются в <code>result</code>, нетекстовые (image/audio) перечисляются в <code>omitted_content</code>.</p>
+<hr />
+<p><code>_escape_md_legacy(text: str) -&gt; str</code></p>
+<p>Экранирует спецсимволы Telegram legacy Markdown (<code>_</code>, <code>*</code>, <code>`</code>, <code>[</code>).</p>
+<p><strong>Аргументы</strong></p>
+<p><code>text</code> — исходная строка.</p>
+<p><strong>Возвращает</strong></p>
+<p>Строка с экранированными символами.</p>
+<hr />
+<p><code>_escape_md_inline_code(text: str) -&gt; str</code></p>
+<p>Заменяет обратный апостроф на одинарную кавычку для использования внутри inline-кода Telegram.</p>
+<p><strong>Аргументы</strong></p>
+<p><code>text</code> — строка для обработки.</p>
+<p><strong>Возвращает</strong></p>
+<p>Строка с заменёнными апострофами.</p>
+<hr />
+<p><strong>class <code>MCPServerPlugin</code></strong></p>
+<p>Плагин для регистрации и взаимодействия с MCP-серверами через HTTP или stdio транспорты.</p>
+<p><strong>Поля</strong></p>
+<p><code>returns_untrusted_content</code> — флаг (<code>True</code>), указывающий, что контент от MCP-серверов не доверенный.</p>
+<p><code>dangerous_tools</code> — <code>frozenset</code> с именем функции <code>register_mcp_server</code>, требующей проверки прав администратора.</p>
+<p><code>has_dynamic_specs</code> — флаг (<code>True</code>), означающий, что спецификации функций динамически обновляются.</p>
+<p><code>servers</code> — словарь конфигураций зарегистрированных серверов.</p>
+<p><code>config_path</code> — путь к файлу конфигурации серверов (<code>Path | None</code>).</p>
+<p><code>admin_ids</code> — список Telegram ID администраторов.</p>
+<p><code>allowed_users</code> — список разрешённых пользователей (<code>None</code> = все, <code>[]</code> = только админы).</p>
+<p><code>allow_private_hosts</code> — разрешает подключение к частным IP-адресам (<code>bool</code>).</p>
+<p><code>max_response_bytes</code> — максимальный размер ответа MCP-сервера в байтах.</p>
+<p><code>sessions</code> — словарь активных <code>ClientSession</code> для stdio-серверов.</p>
+<p><code>_session_owners</code> — словарь owner-задач и событий закрытия для stdio-сессий.</p>
+<p><code>_refresh_tasks</code> — словарь фоновых задач обновления списка инструментов.</p>
+<p><code>_connect_locks</code> — словарь <code>asyncio.Lock</code> для сериализации подключений к серверам.</p>
+<p><strong>Методы</strong></p>
+<p><code>__init__() -&gt; None</code> — инициализирует пустой плагин, загружает <code>admin_ids</code> и <code>allowed_users</code> из env.</p>
+<p><code>initialize(openai=None, bot=None, storage_root: str | None = None, invalidate_function_index=None) -&gt; None</code> — устанавливает <code>config_path</code>, загружает конфигурацию серверов, сохраняет callback для инвалидации индекса функций.</p>
+<p><code>_ensure_config_path() -&gt; Path</code> — возвращает <code>config_path</code>, инициализируя его при необходимости через <code>_get_config_path</code>.</p>
+<p><code>_get_config_path() -&gt; Path</code> — определяет путь к <code>mcp_servers.json</code> из <code>MCP_SERVERS_CONFIG_PATH</code> или <code>data/mcp_servers.json</code>.</p>
+<p><code>_get_admin_ids() -&gt; List[int]</code> — парсит <code>ADMIN_USER_IDS</code>, возвращает список <code>int</code> или <code>[]</code> при ошибке.</p>
+<p><code>_get_allowed_users() -&gt; Optional[List[int]]</code> — парсит <code>MCP_SERVERS_ALLOWED_USERS</code>; возвращает <code>None</code> для <code>"*"</code>, <code>[]</code> для пустой строки, список <code>int</code> иначе.</p>
+<p><code>_get_request_timeout() -&gt; float</code> — парсит <code>MCP_REQUEST_TIMEOUT</code>, возвращает <code>float</code>; при ошибке логирует и возвращает <code>30.0</code>.</p>
+<p><code>is_user_allowed(user_id: int) -&gt; bool</code> — проверяет, разрешён ли доступ пользователю (админы всегда разрешены, иначе проверка по <code>allowed_users</code>).</p>
+<p><code>load_servers_config() -&gt; None</code> — загружает <code>servers</code> из JSON-файла; при отсутствии вызывает <code>_load_default_servers</code> из <code>DEFAULT_MCP_SERVERS</code> env.</p>
+<p><code>_load_default_servers(default_servers_str: str) -&gt; None</code> — парсит строку вида <code>"name1:url1,name2:url2"</code>, добавляет серверы в <code>self.servers</code> с пустым списком <code>tools</code>.</p>
+<p><code>save_servers_config() -&gt; None</code> — атомарно записывает <code>servers</code> в JSON через <code>tempfile</code> и <code>os.replace</code>.</p>
+<p><code>is_admin(user_id: int) -&gt; bool</code> — проверяет наличие <code>user_id</code> в <code>admin_ids</code>.</p>
+<p><code>get_source_name() -&gt; str</code> — возвращает <code>"MCP Server"</code>.</p>
+<p><code>get_spec() -&gt; List[Dict]</code> — собирает спецификации функций: <code>register</code>/<code>list</code>/<code>remove_mcp_server</code> + инструменты всех серверов с префиксом <code>server_name_</code>.</p>
+<p><code>_schedule_tools_refresh(server_name: str) -&gt; None</code> — создаёт фоновую задачу <code>_refresh_server_tools</code>, если event loop запущен и задача ещё не выполняется.</p>
+<p><code>_refresh_server_tools(server_name: str) -&gt; None</code> — асинхронно обновляет список <code>tools</code> для сервера (HTTP или stdio), сохраняет конфигурацию, инвалидирует индекс.</p>
+<p><code>_fetch_server_tools(base_url: str, api_key: Optional[str] = None) -&gt; List[Dict]</code> — получает список инструментов от MCP-сервера через HTTP GET <code>/tools</code>; возвращает пустой список при ошибке.</p>
+<p><code>_fetch_stdio_tools(session: ClientSession) -&gt; List[Dict]</code> — вызывает <code>session.list_tools()</code>, преобразует результат в список OpenAI-совместимых спецификаций.</p>
+<p><code>_get_or_create_session(server_name: str) -&gt; Optional[ClientSession]</code> — возвращает существующую сессию или создаёт новую для stdio-сервера; проверяет здоровье через <code>send_ping</code>.</p>
+<p><code>_close_session(server_name: str) -&gt; None</code> — устанавливает <code>close_event</code>, ожидает завершения owner-задачи, удаляет сессию из <code>sessions</code> и <code>_session_owners</code>.</p>
+<p><code>close_async() -&gt; None</code> — отменяет все refresh-задачи, закрывает все stdio-сессии через <code>_close_session</code>.</p>
+<p><code>_connect_to_server(server_name: str) -&gt; Optional[ClientSession]</code> — маршрутизирует подключение к <code>_connect_to_server_stdio</code> или возвращает <code>None</code> для HTTP.</p>
+<p><code>_connect_to_server_stdio(server_name: str) -&gt; Optional[ClientSession]</code> — создаёт owner-задачу, запускает <code>stdio_client</code> + <code>ClientSession</code>, дожидается <code>initialize</code>, сохраняет в <code>sessions</code> и <code>_session_owners</code>.</p>
+<p><code>async register_server(server_name: str, user_id: int, **kwargs) -&gt; Dict</code> — регистрирует новый MCP-сервер, подключается к нему и получает список инструментов; принимает параметры <code>transport</code>, <code>base_url</code>, <code>api_key</code>, <code>command</code>, <code>args</code>, <code>env</code>, <code>description</code>; возвращает dict с ключами <code>success</code>, <code>message</code>, <code>transport</code>, <code>tools_count</code>, <code>tools</code> или <code>error</code>.</p>
+<p><code>async list_servers() -&gt; Dict</code> — возвращает список всех зарегистрированных серверов с метаданными и инструментами в ключе <code>"servers"</code>.</p>
+<p><code>async remove_server(server_name: str, user_id: int, **_kwargs) -&gt; Dict</code> — удаляет зарегистрированный сервер, отменяет фоновые задачи обновления и закрывает активную сессию.</p>
+<p><code>async call_mcp_function(server_name: str, function_name: str, **kwargs) -&gt; Dict</code> — вызывает инструмент на указанном сервере через соответствующий транспорт; все исключения перехватываются и возвращаются как <code>{"error": str(e)}</code>.</p>
+<p><code>async handle_mcp_servers_command(update, context)</code> — обработчик Telegram-команды <code>/mcp_servers</code>; формирует текстовый список серверов и инструкции для администратора; возвращает dict с <code>text</code> и <code>parse_mode</code>.</p>
+<p><code>async execute(function_name: str, helper: Any, **kwargs) -&gt; Dict</code> — единая точка входа плагина: маршрутизирует вызов к функциям управления (<code>register_mcp_server</code>, <code>list_mcp_servers</code>, <code>remove_mcp_server</code>) или к инструменту конкретного сервера по формату <code>&lt;server_name&gt;_&lt;tool_name&gt;</code>; служебные ключи <code>user_id</code>, <code>chat_id</code>, <code>message_id</code>, <code>request_context</code> фильтруются перед передачей инструменту.</p>
+<p><code>def get_commands() -&gt; List[Dict]</code> — возвращает список команд, регистрируемых плагином; содержит одну команду <code>mcp_servers</code> с обработчиком <code>handle_mcp_servers_command</code>.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../../js/base.js"></script>
+        <script src="../../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

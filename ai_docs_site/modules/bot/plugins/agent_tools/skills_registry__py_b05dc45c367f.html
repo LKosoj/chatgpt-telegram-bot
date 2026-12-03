@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../../../img/favicon.ico">
+        <title>skills_registry.py - chatgpt-telegram-bot</title>
+        <link href="../../../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../../../css/brands.min.css" rel="stylesheet">
+        <link href="../../../../css/solid.min.css" rel="stylesheet">
+        <link href="../../../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="skills_registry__py_b05dc45c367f.html" class="dropdown-item active" aria-current="page">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="../hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="../hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="../hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="../hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="../auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="../background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="../chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="../codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="../db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="../ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="../ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="../hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="../mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="../movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="../plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="../pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="../reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="../show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="../stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="../terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="../text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="../vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="../weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="../web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="../webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="../website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="../wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../../agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../../artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../../command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../../context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../../conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../../conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../../database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../../env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../../instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../../llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../../media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../../model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../../model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../../net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../../openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../../plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../../pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../../request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../../runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../../session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../../session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../../skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../../steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../../telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../../telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../../usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../../user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../../utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../../validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="skills_mixin__py_84f6dea8716a.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="skills_runner__py_147b574cdcb1.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botpluginsagent_toolsskills_registry" class="nav-link">bot/plugins/agent_tools/skills_registry</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botpluginsagent_toolsskills_registry">bot/plugins/agent_tools/skills_registry</h1>
+<p><em>Источник:</em> <code>bot/plugins/agent_tools/skills_registry.py</code></p>
+<p>Модуль содержит примесь <code>_SkillsRegistryMixin</code>, инкапсулирующую обнаружение, разбор и выдачу навыков агента из файловой системы. Он строит словарь доступных навыков по файлам <code>SKILL.md</code>, извлекает frontmatter (YAML либо упрощённый «плоский» формат), перечисляет скрипты, агентов, ссылки и ресурсы, а также рекурсивно обходит связанные markdown‑файлы. Отдельный слой методов отвечает за валидацию относительных путей (запрет абсолютных путей, выхода за пределы каталога навыков и скрытых каталогов) и за подготовку публичных ответов инструментов <code>list_skills</code>, <code>get_skill</code>, <code>get_skill_reference</code>, <code>get_skill_resource</code>. Ошибки ввода‑вывода и разбора не пробрасываются наружу: они логируются либо возвращаются в виде поля <code>error</code> в результирующем словаре.</p>
+<p>Ключевые структуры данных
+logger — логгер с именем <code>bot.plugins.agent_tools</code> для предупреждений о разборе и информационных сообщений о найденных навыках.
+TRUE_VALUES — множество строковых значений (<code>1</code>, <code>true</code>, <code>yes</code>, <code>on</code>), трактуемых как <code>True</code> при разборе плоского frontmatter.
+SCRIPT_SUFFIXES — расширения файлов (<code>.py</code>, <code>.js</code>, <code>.mjs</code>, <code>.cjs</code>, <code>.sh</code>), считающихся исполняемыми скриптами.
+AGENT_SUFFIXES — расширения описаний агентов (<code>.yaml</code>, <code>.yml</code>).
+MARKDOWN_SUFFIX — расширение <code>.md</code>, отделяющее ссылки (references) от прочих ресурсов.
+TEXT_RESOURCE_SUFFIXES — расширения текстовых ресурсов, читаемых в кодировке utf‑8; остальные файлы кодируются в base64.
+RESOURCE_REFERENCE_RE — регулярное выражение для поиска упоминаний относительных путей к файлам в тексте.
+MARKDOWN_LINK_RE — регулярное выражение для извлечения целей markdown‑ссылок вида <code>[текст](путь)</code>.
+Запись навыка (dict) — словарь с ключами <code>id</code>, <code>name</code>, <code>description</code>, <code>metadata</code>, <code>body</code>, <code>scripts</code>, <code>agents</code>, <code>references</code>, <code>resources</code>, <code>path</code>, формируемый при сканировании.
+Запись агента (dict) — словарь с ключами <code>id</code>, <code>file</code>, <code>display_name</code>, <code>short_description</code>, <code>default_prompt</code>.
+Запись ресурса (dict) — словарь с ключами <code>resource_path</code>, <code>path</code>, <code>size</code>, <code>encoding</code>.
+_scan_cache — кортеж <code>(сигнатура, словарь навыков)</code>, используемый как кэш результатов сканирования.</p>
+<hr />
+<p>class _SkillsRegistryMixin
+Примесь, реализующая реестр навыков: сканирование, кэширование, разрешение путей и выдачу содержимого навыков.
+Поля
+skills_dir — базовый каталог навыков (объект <code>Path</code> или <code>None</code>), задаётся владельцем примеси.
+available_skills — словарь «идентификатор навыка → запись навыка», заполняется при сканировании.
+allow_scripts — глобальный флаг разрешения запуска скриптов навыков.
+script_admin_all — флаг, определяющий, ограничено ли управление скриптами администраторами.
+_scan_cache — кэш результатов сканирования в виде кортежа <code>(сигнатура, skills)</code>.
+Методы
+_scan_skills(self) -&gt; Dict[str, Dict[str, Any]] — сканирует каталог навыков с использованием кэша по сигнатуре.
+_scan_signature(self) -&gt; tuple — вычисляет сигнатуру состояния файлов навыков для проверки актуальности кэша.
+_iter_skill_paths(self) -&gt; List[Path] — возвращает отсортированные каталоги, содержащие <code>SKILL.md</code>.
+_skill_id_for_path(self, skill_path: Path) -&gt; str — вычисляет идентификатор навыка по его каталогу.
+_parse_skill_markdown(self, content: str) -&gt; tuple[Dict[str, Any], str] — разделяет содержимое <code>SKILL.md</code> на метаданные и тело.
+_parse_flat_frontmatter(self, frontmatter: str) -&gt; Dict[str, Any] — разбирает упрощённый построчный frontmatter.
+_parse_flat_scalar(self, value: str) -&gt; Any — преобразует скалярное значение frontmatter в строку или булево.
+_list_skill_scripts(self, skill_path: Path, metadata: Dict[str, Any] | None = None) -&gt; List[str] — перечисляет исполняемые скрипты навыка.
+_list_skill_agents(self, skill_path: Path) -&gt; List[Dict[str, Any]] — собирает описания агентов из каталога <code>agents</code>.
+_list_skill_files(self, skill_path: Path, body: str) -&gt; tuple[List[Dict[str, Any]], List[Dict[str, Any]]] — собирает ссылки и ресурсы с рекурсивным обходом markdown.
+_collect_skill_file_references(self, base_path, content, references, resources, seen_references, seen_resources, markdown_queue) -&gt; None — классифицирует найденные пути и пополняет накопители.
+_referenced_file_paths(self, content: str) -&gt; List[str] — извлекает уникальные относительные пути из текста.
+_markdown_link_paths(self, content: str) -&gt; List[str] — извлекает цели markdown‑ссылок.
+_normalize_referenced_file_path(self, file_path: str) -&gt; str — нормализует и отбраковывает внешние/якорные ссылки.
+_resolve_skill_reference_path(self, skill_path: Path, reference_path: str) -&gt; tuple — разрешает путь к markdown‑ссылке.
+_resolve_skill_resource_path(self, skill_path: Path, resource_path: str) -&gt; tuple — разрешает путь к не‑markdown ресурсу.
+_resolve_skill_file_path(self, base_path: Path, file_path: str, <em>, required_suffix: str | None = None) -&gt; tuple — безопасно разрешает относительный путь внутри каталога навыков.
+_resource_metadata(self, resource_path: str, path: Path, relative_path: str) -&gt; Dict[str, Any] — формирует метаданные ресурса.
+_resource_encoding(self, path: Path) -&gt; str — определяет способ кодирования содержимого ресурса.
+_resolve_explicit_entrypoints(self, metadata: Dict[str, Any], scripts_dir: Path) -&gt; List[str] | None — обрабатывает явное объявление <code>entrypoints</code> во frontmatter.
+_is_script_entrypoint(self, path: Path, scripts_dir: Path) -&gt; bool — эвристически определяет, является ли файл точкой входа.
+_list_skills(self, </em>, refresh: bool = False, disabled_skills: set[str] | None = None) -&gt; Dict[str, Any] — формирует публичный список доступных навыков.
+_skill_scripts_allowed(self, info: Dict[str, Any]) -&gt; bool — проверяет, разрешён ли запуск скриптов конкретного навыка.
+_script_tool_calls(self, skill_id: str) -&gt; List[Dict[str, Any]] — строит вызовы инструмента запуска для всех скриптов навыка.
+_active_script_tool_calls(self, scope_state, disabled_skills=None) -&gt; List[Dict[str, Any]] — агрегирует вызовы инструментов по активным навыкам области.
+_log_available_skills(self) -&gt; None — логирует сводку найденных навыков.
+_get_skill(self, skill_name: str) -&gt; Dict[str, Any] — возвращает полное описание навыка.
+_get_skill_reference(self, skill_name: str, reference_path: str) -&gt; Dict[str, Any] — читает содержимое markdown‑ссылки навыка.
+_get_skill_resource(self, skill_name: str, resource_path: str) -&gt; Dict[str, Any] — читает содержимое ресурса навыка в utf‑8 или base64.
+_listed_skill_file(files, requested_path, *, original_key) -&gt; Dict[str, Any] | None — ищет запрошенный путь среди перечисленных файлов навыка.
+_resolve_skill_id(self, skill_name: str) -&gt; str | None — сопоставляет имя или идентификатор навыка с ключом реестра.</p>
+<hr />
+<p>_scan_skills(self) -&gt; Dict[str, Dict[str, Any]]
+Сканирует каталог навыков и возвращает словарь записей, переиспользуя кэш при неизменной сигнатуре файлов.
+Возвращает
+Словарь «идентификатор навыка → запись навыка» с метаданными, телом, скриптами, агентами, ссылками и ресурсами.
+Исключения
+Ошибки чтения и разбора отдельных навыков перехватываются и логируются как предупреждения; проблемные навыки пропускаются.</p>
+<hr />
+<p>_scan_signature(self) -&gt; tuple
+Строит сигнатуру состояния каталога навыков по временам модификации <code>SKILL.md</code>, скриптов, агентов и всех прочих файлов.
+Возвращает
+Кортеж из двух кортежей: записи по навыкам и записи по всем файлам; пустой кортеж, если каталог отсутствует или недоступен.
+Исключения
+<code>OSError</code> перехватывается как на уровне отдельных файлов, так и на уровне обхода каталога.</p>
+<hr />
+<p>_iter_skill_paths(self) -&gt; List[Path]
+Возвращает каталоги навыков, содержащие <code>SKILL.md</code>, исключая служебные и скрытые каталоги.
+Возвращает
+Список путей, отсортированный по глубине вложенности и лексикографически по относительному пути в нижнем регистре; пустой список, если каталог навыков не задан.</p>
+<hr />
+<p>_skill_id_for_path(self, skill_path: Path) -&gt; str
+Вычисляет идентификатор навыка как относительный POSIX‑путь от каталога навыков.
+Аргументы
+skill_path — каталог навыка.
+Возвращает
+Относительный путь в формате POSIX либо имя каталога, если путь не удаётся сделать относительным.</p>
+<hr />
+<p>_parse_skill_markdown(self, content: str) -&gt; tuple[Dict[str, Any], str]
+Отделяет YAML‑frontmatter от тела документа <code>SKILL.md</code>, удаляя BOM и обрамляющие разделители <code>---</code>.
+Аргументы
+content — полное текстовое содержимое файла <code>SKILL.md</code>.
+Возвращает
+Кортеж «словарь метаданных, тело документа»; при отсутствии frontmatter возвращается пустой словарь и исходный текст.
+Исключения
+<code>yaml.YAMLError</code> перехватывается с переходом на разбор плоского frontmatter.</p>
+<hr />
+<p>_parse_flat_frontmatter(self, frontmatter: str) -&gt; Dict[str, Any]
+Разбирает упрощённый frontmatter вида <code>ключ: значение</code> с поддержкой многострочных продолжений и комментариев.
+Аргументы
+frontmatter — текст блока метаданных без разделителей <code>---</code>.
+Возвращает
+Словарь метаданных; строки без разделителя <code>:</code> и с пустым ключом игнорируются.</p>
+<hr />
+<p>_parse_flat_scalar(self, value: str) -&gt; Any
+Преобразует строковое скалярное значение в снятое от кавычек значение или булев литерал.
+Аргументы
+value — строковое значение из плоского frontmatter.
+Возвращает
+<code>True</code>/<code>False</code> для известных булевых слов, строку без обрамляющих кавычек либо исходную строку.</p>
+<hr />
+<p>_list_skill_scripts(self, skill_path: Path, metadata: Dict[str, Any] | None = None) -&gt; List[str]
+Перечисляет исполняемые скрипты навыка, отдавая приоритет явному списку <code>entrypoints</code> из метаданных.
+Аргументы
+skill_path — каталог навыка.
+metadata — метаданные frontmatter; могут отсутствовать.
+Возвращает
+Отсортированный список относительных POSIX‑путей скриптов; пустой список, если каталог <code>scripts</code> отсутствует.</p>
+<hr />
+<p>_list_skill_agents(self, skill_path: Path) -&gt; List[Dict[str, Any]]
+Собирает описания агентов из YAML‑файлов каталога <code>agents</code>, учитывая секцию <code>interface</code> и корневые поля.
+Аргументы
+skill_path — каталог навыка.
+Возвращает
+Список словарей с полями <code>id</code>, <code>file</code>, <code>display_name</code>, <code>short_description</code>, <code>default_prompt</code>, упорядоченный по относительному пути.
+Исключения
+<code>OSError</code> и <code>yaml.YAMLError</code> при чтении отдельного файла перехватываются и логируются; файл пропускается.</p>
+<hr />
+<p>_list_skill_files(self, skill_path: Path, body: str) -&gt; tuple[List[Dict[str, Any]], List[Dict[str, Any]]]
+Собирает markdown‑ссылки и прочие ресурсы навыка, рекурсивно обходя найденные markdown‑файлы без повторного сканирования.
+Аргументы
+skill_path — каталог навыка, служащий базой разрешения путей.
+body — тело документа <code>SKILL.md</code>.
+Возвращает
+Кортеж из списка ссылок (<code>reference_path</code>, <code>path</code>) и списка метаданных ресурсов.
+Исключения
+<code>OSError</code> при чтении связанного markdown‑файла логируется, обход продолжается.</p>
+<hr />
+<p>_collect_skill_file_references(self, base_path: Path, content: str, references: List[Dict[str, Any]], resources: List[Dict[str, Any]], seen_references: set[str], seen_resources: set[str], markdown_queue: List[Path]) -&gt; None
+Извлекает пути из текста, разрешает их и распределяет по накопителям ссылок и ресурсов с дедупликацией.
+Аргументы
+base_path — базовый каталог для разрешения относительных путей.
+content — анализируемый текст.
+references — накопитель найденных markdown‑ссылок (изменяется на месте).
+resources — накопитель метаданных ресурсов (изменяется на месте).
+seen_references — множество уже учтённых относительных путей ссылок.
+seen_resources — множество уже учтённых относительных путей ресурсов.
+markdown_queue — очередь markdown‑файлов для последующего обхода (пополняется).
+Возвращает
+Ничего не возвращает; результат передаётся через изменяемые аргументы.</p>
+<hr />
+<p>_referenced_file_paths(self, content: str) -&gt; List[str]
+Возвращает уникальные относительные пути файлов, сначала из markdown‑ссылок, затем из свободных упоминаний в тексте.
+Аргументы
+content — анализируемый текст; пустое значение допускается.
+Возвращает
+Список нормализованных путей в порядке первого появления.</p>
+<hr />
+<p>_markdown_link_paths(self, content: str) -&gt; List[str]
+Извлекает цели markdown‑ссылок вида <code>[текст](путь "заголовок")</code>.
+Аргументы
+content — анализируемый текст.
+Возвращает
+Список нормализованных непустых путей (возможны повторы).</p>
+<hr />
+<p>_normalize_referenced_file_path(self, file_path: str) -&gt; str
+Нормализует ссылку, удаляя пробелы, угловые скобки, фрагмент и query‑строку, и отбраковывает внешние адреса.
+Аргументы
+file_path — исходная строка ссылки.
+Возвращает
+Нормализованный относительный путь либо пустую строку для якорей, URL и путей с двоеточием.</p>
+<hr />
+<p>_resolve_skill_reference_path(self, skill_path: Path, reference_path: str) -&gt; tuple[Path | None, str | None, str | None]
+Разрешает путь к markdown‑ссылке, требуя расширения <code>.md</code>.
+Аргументы
+skill_path — каталог навыка.
+reference_path — запрошенный относительный путь ссылки.
+Возвращает
+Кортеж «абсолютный путь, относительный POSIX‑путь, текст ошибки»; при успехе ошибка равна <code>None</code>.</p>
+<hr />
+<p>_resolve_skill_resource_path(self, skill_path: Path, resource_path: str) -&gt; tuple[Path | None, str | None, str | None]
+Разрешает путь к ресурсу, запрещая markdown‑файлы (для них предназначен отдельный инструмент).
+Аргументы
+skill_path — каталог навыка.
+resource_path — запрошенный относительный путь ресурса.
+Возвращает
+Кортеж «абсолютный путь, относительный POSIX‑путь, текст ошибки» с сообщением о недопустимости <code>.md</code> при нарушении.</p>
+<hr />
+<p>_resolve_skill_file_path(self, base_path: Path, file_path: str, *, required_suffix: str | None = None) -&gt; tuple[Path | None, str | None, str | None]
+Безопасно разрешает относительный путь файла, ограничивая поиск каталогом навыков и исключая скрытые элементы.
+Аргументы
+base_path — основной базовый каталог разрешения (дополнительно пробуется корень навыков).
+file_path — запрошенный путь; обратные слэши и обрамляющие обратные кавычки нормализуются.
+required_suffix — обязательное расширение файла в нижнем регистре либо <code>None</code>.
+Возвращает
+Кортеж «абсолютный путь, относительный POSIX‑путь, ошибка»; при отказе первые два элемента равны <code>None</code>.
+Исключения
+<code>OSError</code> при разрешении путей перехватывается; возвращается сообщение о том, что файл не найден.</p>
+<hr />
+<p>_resource_metadata(self, resource_path: str, path: Path, relative_path: str) -&gt; Dict[str, Any]
+Формирует описание ресурса с размером файла и способом кодирования содержимого.
+Аргументы
+resource_path — путь в том виде, в котором он указан в документе.
+path — абсолютный путь к файлу.
+relative_path — относительный POSIX‑путь от корня навыков.
+Возвращает
+Словарь с ключами <code>resource_path</code>, <code>path</code>, <code>size</code>, <code>encoding</code>; при недоступности файла размер равен 0.</p>
+<hr />
+<p>_resource_encoding(self, path: Path) -&gt; str
+Определяет кодировку представления содержимого ресурса по его расширению.
+Аргументы
+path — путь к файлу ресурса.
+Возвращает
+<code>utf-8</code> для известных текстовых расширений, иначе <code>base64</code>.</p>
+<hr />
+<p>_resolve_explicit_entrypoints(self, metadata: Dict[str, Any], scripts_dir: Path) -&gt; List[str] | None
+Обрабатывает объявленный во frontmatter список <code>entrypoints</code> как авторитетный перечень запускаемых скриптов.
+Аргументы
+metadata — метаданные навыка; отсутствие ключа <code>entrypoints</code> означает переход к эвристике.
+scripts_dir — каталог <code>scripts</code> навыка, за пределы которого выход запрещён.
+Возвращает
+Список относительных POSIX‑путей существующих скриптов без дубликатов либо <code>None</code>, если явного объявления нет или его тип некорректен.
+Исключения
+<code>OSError</code> при разрешении каталога перехватывается и приводит к пустому списку; некорректные элементы логируются и пропускаются.</p>
+<hr />
+<p>_is_script_entrypoint(self, path: Path, scripts_dir: Path) -&gt; bool
+Эвристически определяет, является ли файл точкой входа: по расширению или признаку исполняемости.
+Аргументы
+path — проверяемый файл внутри каталога скриптов.
+scripts_dir — каталог <code>scripts</code>, относительно которого вычисляется путь.
+Возвращает
+<code>True</code> для допустимых скриптов; <code>False</code> для скрытых путей, <code>__pycache__</code>, <code>__init__.py</code> и <code>.pyc</code>.
+Исключения
+<code>ValueError</code> возможно, если путь не находится внутри <code>scripts_dir</code> (в вызывающем коде такие случаи отфильтрованы).</p>
+<hr />
+<p>_list_skills(self, *, refresh: bool = False, disabled_skills: set[str] | None = None) -&gt; Dict[str, Any]
+Формирует публичный ответ со списком навыков, их скриптами, агентами, ссылками и признаками доступности запуска.
+Аргументы
+refresh — принудительное пересканирование каталога навыков перед формированием ответа.
+disabled_skills — множество идентификаторов навыков, исключаемых из выдачи.
+Возвращает
+Словарь с <code>success</code>, списком <code>skills</code>, флагами <code>scripts_enabled</code> и <code>scripts_admin_restricted</code>.</p>
+<hr />
+<p>_skill_scripts_allowed(self, info: Dict[str, Any]) -&gt; bool
+Проверяет, разрешён ли запуск скриптов навыка с учётом глобального флага, наличия скриптов и метаданных.
+Аргументы
+info — запись навыка из реестра.
+Возвращает
+<code>True</code>, если запуск разрешён глобально, скрипты есть и <code>metadata.allow_scripts</code> не равен <code>False</code>.</p>
+<hr />
+<p>_script_tool_calls(self, skill_id: str) -&gt; List[Dict[str, Any]]
+Строит описания вызовов инструмента <code>agent_tools.run_skill_script</code> для каждого скрипта навыка.
+Аргументы
+skill_id — идентификатор навыка в реестре.
+Возвращает
+Список словарей с <code>tool_name</code> и <code>arguments</code>; пустой список для неизвестного навыка.</p>
+<hr />
+<p>_active_script_tool_calls(self, scope_state: Dict[str, Dict[str, Any]], disabled_skills: set[str] | None = None) -&gt; List[Dict[str, Any]]
+Агрегирует вызовы инструментов запуска скриптов по активным навыкам области в отсортированном порядке.
+Аргументы
+scope_state — состояние области видимости, ключи которого — идентификаторы активных навыков.
+disabled_skills — множество отключённых навыков, исключаемых из агрегации.
+Возвращает
+Объединённый список описаний вызовов инструментов.</p>
+<hr />
+<p>_log_available_skills(self) -&gt; None
+Логирует количество и сводку доступных навыков либо сообщение об их отсутствии.
+Возвращает
+Ничего не возвращает; эффект — запись в лог уровня INFO.</p>
+<hr />
+<p>_get_skill(self, skill_name: str) -&gt; Dict[str, Any]
+Возвращает полное описание навыка, включая метаданные, тело документа и связанные файлы.
+Аргументы
+skill_name — идентификатор или отображаемое имя навыка.
+Возвращает
+Словарь с <code>success</code> и вложенным <code>skill</code>; при неизвестном навыке — <code>success=False</code> и текст <code>error</code>.</p>
+<hr />
+<p>_get_skill_reference(self, skill_name: str, reference_path: str) -&gt; Dict[str, Any]
+Читает содержимое markdown‑ссылки, предварительно проверяя, что она объявлена навыком.
+Аргументы
+skill_name — идентификатор или имя навыка.
+reference_path — путь ссылки в исходном или нормализованном виде.
+Возвращает
+Словарь с <code>success</code>, <code>skill</code>, <code>reference_path</code>, <code>path</code>, <code>content</code> либо описание ошибки.
+Исключения
+<code>OSError</code> при чтении файла перехватывается и возвращается как текст ошибки.</p>
+<hr />
+<p>_get_skill_resource(self, skill_name: str, resource_path: str) -&gt; Dict[str, Any]
+Читает содержимое ресурса навыка, выбирая текстовое представление или base64 по расширению файла.
+Аргументы
+skill_name — идентификатор или имя навыка.
+resource_path — путь ресурса, объявленный навыком.
+Возвращает
+Словарь с <code>success</code>, <code>skill</code>, <code>resource_path</code>, <code>path</code>, <code>encoding</code>, <code>content</code> либо описание ошибки.
+Исключения
+<code>OSError</code> при чтении файла перехватывается и возвращается как текст ошибки.</p>
+<hr />
+<p>_listed_skill_file(files: List[Dict[str, Any]], requested_path: str, *, original_key: str) -&gt; Dict[str, Any] | None
+Статический метод поиска записи файла среди объявленных навыком по исходному или нормализованному пути.
+Аргументы
+files — список записей ссылок или ресурсов навыка.
+requested_path — запрошенный пользователем путь.
+original_key — ключ исходного пути (<code>reference_path</code> или <code>resource_path</code>).
+Возвращает
+Найденную запись файла либо <code>None</code>, если путь не объявлен навыком.</p>
+<hr />
+<p>_resolve_skill_id(self, skill_name: str) -&gt; str | None
+Сопоставляет переданное имя с идентификатором навыка: сначала точным совпадением ключа, затем регистронезависимым сравнением имени.
+Аргументы
+skill_name — идентификатор или отображаемое имя навыка.
+Возвращает
+Идентификатор навыка либо <code>None</code>, если имя пустое или навык не найден.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../../../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../../../js/base.js"></script>
+        <script src="../../../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

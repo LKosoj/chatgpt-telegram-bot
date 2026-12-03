@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../../../img/favicon.ico">
+        <title>storage.py - chatgpt-telegram-bot</title>
+        <link href="../../../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../../../css/brands.min.css" rel="stylesheet">
+        <link href="../../../../css/solid.min.css" rel="stylesheet">
+        <link href="../../../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="../agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="storage__py_155120145886.html" class="dropdown-item active" aria-current="page">storage.py</a>
+</li>
+            
+<li>
+    <a href="ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="../auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="../background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="../chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="../codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="../db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="../ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="../ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="../hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="../mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="../movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="../plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="../pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="../reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="../show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="../stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="../terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="../text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="../vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="../weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="../web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="../webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="../website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="../wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="../../agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="../../ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="../../artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="../../command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="../../context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="../../conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="../../conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="../../database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="../../env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="../../i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="../../instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="../../llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="../../media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="../../model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="../../model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="../../net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="../../openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="../../plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="../../pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="../../request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="../../runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="../../session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="../../session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="../../session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="../../skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="../../steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="../../telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="../../telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="../../tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="../../usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="../../user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="../../utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="../../validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../../../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../../../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../../../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../../../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="consolidation__py_4c99cf2621c8.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="ui__py_147df8271d02.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botpluginshindsight_memorystorage" class="nav-link">bot/plugins/hindsight_memory/storage</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botpluginshindsight_memorystorage">bot/plugins/hindsight_memory/storage</h1>
+<p><em>Источник:</em> <code>bot/plugins/hindsight_memory/storage.py</code></p>
+<p>\file
+\brief Персистентность и фоновая обработка конвейера долговременной памяти Hindsight в SQLite.</p>
+<p>\details
+Модуль обеспечивает регистрацию схемы, идемпотентные миграции колонок, постановку и захват задач финализации сессий, append-only журнал событий памяти, планирование и выполнение «dream»-прогонов, управление версиями документов памяти и их статусами (<code>candidate</code>, <code>approved</code>, <code>superseded</code>, <code>discarded</code>), а также периодическую очистку устаревших данных.</p>
+<p>Все операции с БД выполняются через обработчик <code>db_handle</code>: асинхронные методы используют <code>run_sync</code>/<code>fetch_one</code>/<code>fetch_all</code>, блокирующие — <code>run_sync_blocking</code>; синхронные <code>*_sync</code>-методы работают напрямую с переданным объектом БД (<code>get_connection()</code>) и предназначены для запуска в отдельном потоке. Изменения состояния задач, событий, прогонов и документов защищены транзакциями <code>BEGIN IMMEDIATE</code>.</p>
+<p>Состояние обработки хранится в <code>hindsight_dream_state</code> (водяной знак <code>last_event_id</code>, счётчик ошибок <code>fail_count</code>, время повтора <code>retry_after</code>), сами прогоны — в <code>hindsight_dream_runs</code>. Модуль также содержит политики редактирования чувствительных данных (секретов) в текстах и структурах событий и правила отсечения данных, созданных до последней очистки памяти (<code>clear_generation</code>).</p>
+<p>\section hindsight_structs Ключевые структуры данных
+\var HINDSIGHT_FINALIZE_JOB_LIMIT
+\brief Максимальное число задач финализации, захватываемых за один проход воркера.
+\var HINDSIGHT_FINALIZE_JOB_MAX_ATTEMPTS
+\brief Предельное число попыток обработки задачи до перевода в статус <code>failed</code>.
+\var HINDSIGHT_FINALIZE_JOB_RETRY_SECONDS
+\brief Задержка перед следующей попыткой после ошибки.
+\var HINDSIGHT_FINALIZE_JOB_LEASE_SECONDS
+\brief Срок аренды задачи в статусе <code>processing</code>, по истечении которого она может быть перехвачена повторно.
+\var HINDSIGHT_DREAM_MAX_ATTEMPTS
+\brief Лимит попыток «dream»-обработки пользователя.
+\var HINDSIGHT_DREAM_RETRY_SECONDS
+\brief Интервал повтора «dream»-обработки после ошибки.
+\var HINDSIGHT_GC_INTERVAL_SECONDS
+\brief Периодичность сборки мусора.
+\var HINDSIGHT_GC_TTL_DAYS
+\brief Время жизни устаревших записей памяти в днях.
+\var HINDSIGHT_DREAM_RUN_STALE_SECONDS
+\brief Порог «зависания» запуска dream в статусе <code>processing</code>.
+\var HINDSIGHT_SECRET_PATTERNS
+\brief Кортеж скомпилированных регулярных выражений для поиска секретов в тексте (Bearer-токены, <code>key=value</code>, многострочные значения, префиксы <code>sk-</code>, <code>ai-serv-</code>).
+\var HINDSIGHT_SECRET_KEY_PATTERN
+\brief Шаблон имён ключей словаря, значения которых подлежат полному маскированию.
+\var HINDSIGHT_SECRET_CONTEXT_PATTERN
+\brief Шаблон выделения фрагмента текста (предложения/строки), содержащего упоминание секрета.
+\var HINDSIGHT_MEMORY_PATH_PATTERN
+\brief Допустимый формат пути документа памяти: <code>&lt;profile|project|tools|mistakes|general&gt;/&lt;имя&gt;.md</code>.</p>
+<p>\par Строка пользователя dream-очереди
+Словарь с полями <code>user_id</code>, <code>last_event_id</code>, <code>fail_count</code>, <code>max_event_id</code>, определяющий пользователя с новыми событиями и его текущий водяной знак.
+\par Строка события памяти
+Словарь с полями <code>id</code>, <code>event_type</code>, <code>role</code>, <code>text_preview</code>, <code>payload_json</code>, <code>request_id</code>, <code>session_id</code>, <code>created_at</code>.
+\par Документ памяти
+Словарь с полями <code>path</code>, <code>kind</code>, <code>content</code>, <code>version</code>, опционально <code>lesson_type</code>, <code>created_at</code>, <code>approved_at</code>, <code>status</code>, <code>id</code>; используется как при выборке, так и при вставке новых версий.
+\par Состояние dream
+Запись таблицы <code>hindsight_dream_state</code> (<code>user_id</code>, <code>last_event_id</code>, <code>fail_count</code>, <code>retry_after</code>, <code>updated_at</code>), управляющая повторами и прогрессом обработки.</p>
+<hr />
+<p>\fn _pkg_attr(name: str, default: Any) -&gt; Any
+\brief Читает атрибут родительского пакета модуля, позволяя переопределять настройки во время выполнения.
+\param name Имя атрибута пакета.
+\param default Значение, возвращаемое при отсутствии пакета или атрибута.
+\return Значение атрибута пакета либо \p default.</p>
+<hr />
+<p>\class HindsightStorageMixin
+\brief Примесь, добавляющая хост-классу операции хранения и обслуживания подсистемы памяти Hindsight.</p>
+<p>\var db_handle
+\brief Обработчик базы данных с методами <code>run_sync</code>, <code>run_sync_blocking</code>, <code>fetch_one</code>, <code>fetch_all</code>; ожидается от хост-класса.
+\var config
+\brief Словарь настроек плагина (<code>hindsight_dream_run_stale_seconds</code>, <code>hindsight_dream_max_event_chars</code>, <code>hindsight_dream_max_events</code>, <code>hindsight_dream_max_documents</code> и др.).
+\var memory_pipeline_enabled
+\brief Флаг включения конвейера памяти; при <code>False</code> события не записываются.</p>
+<p>\par Методы
+async _db_run_sync(self, func, <em>args, </em><em>kwargs) — асинхронно выполняет функцию в БД-потоке.\n
+_db_run_sync_blocking(self, func, </em>args, <em><em>kwargs) — блокирующий вариант выполнения функции в БД-потоке.\n
+_ensure_memory_document_columns(self) -&gt; None — запускает миграцию колонок документов памяти.\n
+_ensure_memory_document_columns_sync(self, db) -&gt; None — добавляет <code>lesson_type</code> и <code>verified_at</code>.\n
+_ensure_dream_state_columns(self) -&gt; None — запускает миграцию состояния dream.\n
+_ensure_dream_state_columns_sync(self, db) -&gt; None — добавляет <code>fail_count</code> и <code>retry_after</code>.\n
+_ensure_finalize_job_columns(self) -&gt; None — запускает миграцию очереди финализации.\n
+_ensure_finalize_job_columns_sync(self, db) -&gt; None — добавляет <code>kind</code> и <code>autonomous</code>.\n
+_recover_stale_dream_runs(self) -&gt; None — восстанавливает зависшие запуски dream при старте.\n
+_recover_stale_dream_runs_sync(self, db, stale_dream_seconds) -&gt; int — переводит зависшие запуски в <code>failed</code>.\n
+_run_gc_sync(self, db, ttl_days, stale_dream_seconds) -&gt; dict[str, int] — сборка мусора по всем таблицам памяти.\n
+register_schema(self) -&gt; List[str] — возвращает DDL-Statements схемы Hindsight.\n
+_enqueue_finalize_job_sync(self, db, user_id, session_id, messages, kind="session_close", autonomous=False) -&gt; bool — ставит задачу финализации в очередь.\n
+_clear_generation_from_conn(cursor, user_id) -&gt; int — читает текущее поколение очистки.\n
+_cleared_julianday_from_conn(cursor, user_id) -&gt; float | None — читает момент очистки в юлианских днях.\n
+_claim_finalize_jobs_sync(self, db) -&gt; List[Dict[str, Any]] — захватывает пачку задач для обработки.\n
+_mark_finalize_job_done_sync(self, db, job_id, saved_count) -&gt; None — помечает задачу успешно выполненной.\n
+_mark_finalize_job_failed_sync(self, db, job_id, error) -&gt; None — фиксирует ошибку и планирует повтор.\n
+_current_clear_generation_sync(self, db, user_id) -&gt; int — возвращает поколение очистки отдельным запросом.\n
+async _active_session_id_for_burst(self, user_id) -&gt; str | None — находит активную сессию пользователя.\n
+async _append_memory_event(self, event_type, </em>, user_id, chat_id=None, session_id=None, request_id=None, role=None, text=None, payload=None) -&gt; None — редактирует и сохраняет событие памяти.\n
+_append_memory_event_sync(self, db, event_type, </em>, user_id, chat_id, session_id, request_id, role, text_preview, payload_json, redaction_count, event_ts) -&gt; None — вставляет событие с проверкой поколения очистки.\n
+_redacted_preview(self, text) -&gt; tuple[str | None, int] — маскирует и усекает превью текста.\n
+_event_julianday_from_conn(cursor, event_ts) -&gt; float | None — переводит unix-время события в юлианские дни.\n
+_redact_event_value(self, value) -&gt; tuple[Any, int] — рекурсивно маскирует секреты в структуре события.\n
+_redact_text(text) -&gt; tuple[str, int] — маскирует секреты в строке по набору шаблонов.\n
+_looks_sensitive_memory(self, content) -&gt; bool — эвристика наличия чувствительных данных.\n
+async _users_with_dream_events(self) -&gt; list[dict[str, Any]] — выбирает пользователей с необработанными событиями.\n
+async _fetch_dream_events(self, user_id, last_event_id) -&gt; list[dict[str, Any]] — загружает порцию новых событий.\n
+async _fetch_approved_memory_documents(self, user_id) -&gt; list[dict[str, Any]] — выбирает одобренные документы для контекста прогона.\n
+async _fetch_export_documents(self, user_id) -&gt; list[dict[str, Any]] — выгружает документы для отчёта <code>/memory report</code>.\n
+_create_dream_run_sync(self, db, user_id, start_event_id, end_event_id, input_summary) -&gt; int — создаёт запись прогона.\n
+_complete_dream_run_sync(self, db, run_id, user_id, end_event_id, documents, output_json) -&gt; None — завершает прогон и сдвигает водяной знак.\n
+_mark_dream_run_failed_sync(self, db, run_id, error) -&gt; None — помечает прогон неуспешным.\n
+_record_dream_failure_sync(self, db, user_id, end_event_id) -&gt; None — учитывает неудачную попытку обработки.\n
+async _candidate_count(self, user_id) -&gt; int — число документов-кандидатов.\n
+async _candidate_documents(self, user_id, limit=10) -&gt; list[dict[str, Any]] — список кандидатов.\n
+async _candidate_document(self, user_id, document_id) -&gt; dict[str, Any] | None — конкретный кандидат.\n
+_load_candidate_for_approval_sync(self, db, user_id, document_id) -&gt; dict[str, Any] | None — читает кандидата перед подтверждением.\n
+_finalize_candidate_approval_sync(self, db, user_id, document_id, path) -&gt; bool — подтверждает кандидата и вытесняет прежние версии.\n
+_discard_candidate_sync(self, db, user_id, document_id) -&gt; bool — отклоняет кандидата.\n
+_clear_local_memory_sync(self, db, user_id) -&gt; None — полностью очищает локальную память пользователя.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._db_run_sync(self, func, <em>args, </em>*kwargs)
+\brief Выполняет синхронную функцию работы с БД через асинхронный обработчик <code>db_handle.run_sync</code>.
+\param func Вызываемый объект, получающий handle БД первым аргументом.
+\param args Позиционные аргументы для \p func.
+\param kwargs Именованные аргументы для \p func.
+\return Результат выполнения \p func.
+\throws RuntimeError Если <code>db_handle</code> отсутствует или не предоставляет вызываемый <code>run_sync</code>.</p>
+<hr />
+<p>\fn HindsightStorageMixin._db_run_sync_blocking(self, func, <em>args, </em>*kwargs)
+\brief Блокирующий аналог <code>_db_run_sync</code> для использования вне цикла событий.
+\param func Вызываемый объект работы с БД.
+\param args Позиционные аргументы.
+\param kwargs Именованные аргументы.
+\return Результат \p func либо <code>None</code>, если блокирующий исполнитель недоступен.</p>
+<hr />
+<p>\fn HindsightStorageMixin._ensure_memory_document_columns(self) -&gt; None
+\brief Инициирует идемпотентную миграцию таблицы документов памяти, подавляя ошибки.
+\return Ничего; при сбое пишет исключение в лог.</p>
+<hr />
+<p>\fn HindsightStorageMixin._ensure_memory_document_columns_sync(self, db) -&gt; None
+\brief Добавляет в <code>hindsight_memory_documents</code> отсутствующие колонки <code>lesson_type</code> и <code>verified_at</code>.
+\param db Обработчик БД с методом <code>get_connection</code>.
+\return Ничего; выходит без действий, если таблица не существует.</p>
+<hr />
+<p>\fn HindsightStorageMixin._ensure_dream_state_columns(self) -&gt; None
+\brief Инициирует миграцию таблицы <code>hindsight_dream_state</code> с логированием ошибок.
+\return Ничего.</p>
+<hr />
+<p>\fn HindsightStorageMixin._ensure_dream_state_columns_sync(self, db) -&gt; None
+\brief Добавляет колонки <code>fail_count</code> и <code>retry_after</code> в <code>hindsight_dream_state</code>.
+\param db Обработчик БД.
+\return Ничего; no-op при отсутствии таблицы.</p>
+<hr />
+<p>\fn HindsightStorageMixin._ensure_finalize_job_columns(self) -&gt; None
+\brief Инициирует миграцию очереди задач финализации.
+\return Ничего; ошибки фиксируются в логе.</p>
+<hr />
+<p>\fn HindsightStorageMixin._ensure_finalize_job_columns_sync(self, db) -&gt; None
+\brief Добавляет колонки <code>kind</code> (по умолчанию <code>session_close</code>) и <code>autonomous</code> (по умолчанию 0) в <code>hindsight_finalize_jobs</code>.
+\param db Обработчик БД.
+\return Ничего; no-op при отсутствии таблицы.</p>
+<hr />
+<p>\fn HindsightStorageMixin._recover_stale_dream_runs(self) -&gt; None
+\brief Восстанавливает зависшие запуски dream при старте, используя порог из конфигурации или пакета.
+\return Ничего; количество восстановленных записей логируется.</p>
+<hr />
+<p>\fn HindsightStorageMixin._recover_stale_dream_runs_sync(self, db, stale_dream_seconds: int) -&gt; int
+\brief Переводит давно висящие в статусе <code>processing</code> записи <code>hindsight_dream_runs</code> в <code>failed</code> с отметкой ошибки.
+\param db Обработчик БД.
+\param stale_dream_seconds Порог давности в секундах (минимум 1).
+\return Число обновлённых записей; 0, если таблица отсутствует.</p>
+<hr />
+<p>\fn HindsightStorageMixin._run_gc_sync(self, db, ttl_days: int, stale_dream_seconds: int) -&gt; dict[str, int]
+\brief Выполняет сборку мусора: восстановление зависших dream-запусков и удаление устаревших задач, событий, запусков и отброшенных документов.
+\param db Обработчик БД.
+\param ttl_days Время жизни записей в днях (минимум 1).
+\param stale_dream_seconds Порог зависания запуска dream в секундах.
+\return Словарь счётчиков: <code>recovered_dream_runs</code>, <code>deleted_finalize_jobs</code>, <code>deleted_memory_events</code>, <code>deleted_dream_runs</code>, <code>deleted_memory_documents</code>.</p>
+<hr />
+<p>\fn HindsightStorageMixin.register_schema(self) -&gt; List[str]
+\brief Возвращает набор DDL-инструкций для создания таблиц и индексов подсистемы Hindsight.
+\return Список SQL-строк <code>CREATE TABLE/INDEX IF NOT EXISTS</code> для очереди финализации, событий, состояния dream, состояния очистки, запусков dream и документов памяти.</p>
+<hr />
+<p>\fn HindsightStorageMixin._enqueue_finalize_job_sync(self, db, user_id: int, session_id: str, messages: list[dict[str, Any]], kind: str = "session_close", autonomous: bool = False) -&gt; bool
+\brief Ставит задачу финализации сессии в очередь, отбрасывая сессии, созданные до последней очистки памяти.
+\param db Обработчик БД.
+\param user_id Идентификатор пользователя.
+\param session_id Идентификатор сессии.
+\param messages Список сообщений сессии, сериализуемых вместе с поколением очистки.
+\param kind Тип задачи (по умолчанию <code>session_close</code>).
+\param autonomous Признак автономного запуска; для <code>session_close</code> всегда остаётся <code>False</code>.
+\retval True Задача поставлена в очередь.
+\retval False Сессия отсутствует или предшествует очистке памяти.</p>
+<hr />
+<p>\fn HindsightStorageMixin._clear_generation_from_conn(cursor, user_id: int) -&gt; int
+\brief Статический помощник: читает текущее поколение очистки памяти внутри открытого соединения.
+\param cursor Курсор SQLite.
+\param user_id Идентификатор пользователя.
+\return Значение <code>clear_generation</code> либо 0, если запись отсутствует.
+\static</p>
+<hr />
+<p>\fn HindsightStorageMixin._cleared_julianday_from_conn(cursor, user_id: int) -&gt; float | None
+\brief Статический помощник: возвращает момент последней очистки памяти в юлианских днях.
+\param cursor Курсор SQLite.
+\param user_id Идентификатор пользователя.
+\return Юлианский день очистки либо <code>None</code>, если очисток не было.
+\static</p>
+<hr />
+<p>\fn HindsightStorageMixin._claim_finalize_jobs_sync(self, db) -&gt; List[Dict[str, Any]]
+\brief Захватывает пачку готовых или просроченных задач финализации, переводя их в статус <code>processing</code>.
+\param db Обработчик БД.
+\return Список словарей задач с полями <code>id</code>, <code>user_id</code>, <code>session_id</code>, <code>messages</code>, <code>attempts</code>, <code>clear_generation</code>, <code>kind</code>, <code>autonomous</code>, упорядоченный по <code>created_at</code>.
+\note Некорректный JSON-payload не пробрасывается: задача помечается ошибкой и исключается из выборки с предупреждением в логе.</p>
+<hr />
+<p>\fn HindsightStorageMixin._mark_finalize_job_done_sync(self, db, job_id: int, saved_count: int) -&gt; None
+\brief Помечает задачу финализации выполненной и сбрасывает блокировку и ошибку.
+\param db Обработчик БД.
+\param job_id Идентификатор задачи.
+\param saved_count Количество сохранённых документов памяти.
+\return Ничего.</p>
+<hr />
+<p>\fn HindsightStorageMixin._mark_finalize_job_failed_sync(self, db, job_id: int, error: str) -&gt; None
+\brief Увеличивает счётчик попыток и переводит задачу в <code>pending</code> с отложенным повтором либо в <code>failed</code> при исчерпании лимита.
+\param db Обработчик БД.
+\param job_id Идентификатор задачи.
+\param error Текст ошибки для поля <code>last_error</code>.
+\return Ничего; no-op, если задача не найдена.</p>
+<hr />
+<p>\fn HindsightStorageMixin._current_clear_generation_sync(self, db, user_id: int) -&gt; int
+\brief Возвращает текущее поколение очистки памяти отдельным соединением.
+\param db Обработчик БД.
+\param user_id Идентификатор пользователя.
+\return Значение <code>clear_generation</code> либо 0.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._active_session_id_for_burst(self, user_id: int) -&gt; str | None
+\brief Определяет наиболее свежую активную сессию пользователя для привязки всплеска событий.
+\param user_id Идентификатор пользователя.
+\return Идентификатор активной сессии либо <code>None</code>, если БД недоступна или сессий нет.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._append_memory_event(self, event_type: str, *, user_id: int | None, chat_id: int | str | None = None, session_id: str | None = None, request_id: str | None = None, role: str | None = None, text: str | None = None, payload: dict[str, Any] | None = None) -&gt; None
+\brief Формирует безопасную запись события памяти: маскирует секреты, сериализует payload и сохраняет его в журнал.
+\param event_type Тип события.
+\param user_id Идентификатор пользователя; при <code>None</code> запись пропускается.
+\param chat_id Идентификатор чата, приводится к строке.
+\param session_id Идентификатор сессии.
+\param request_id Идентификатор запроса для связывания реплик user/assistant.
+\param role Роль автора сообщения.
+\param text Исходный текст для редактированного превью.
+\param payload Произвольные данные события; из поля <code>ts</code> извлекается время события.
+\return Ничего; при выключенном конвейере памяти выходит сразу.
+\note Все ошибки записи подавляются и логируются через <code>logger.exception</code>.</p>
+<hr />
+<p>\fn HindsightStorageMixin._append_memory_event_sync(self, db, event_type: str, *, user_id: int, chat_id: str | None, session_id: str | None, request_id: str | None, role: str | None, text_preview: str | None, payload_json: str, redaction_count: int, event_ts: Any) -&gt; None
+\brief Вставляет событие в <code>hindsight_memory_events</code> с проверкой поколения очистки и парности реплик.
+\param db Обработчик БД.
+\param event_type Тип события.
+\param user_id Идентификатор пользователя.
+\param chat_id Строковый идентификатор чата.
+\param session_id Идентификатор сессии.
+\param request_id Идентификатор запроса.
+\param role Роль автора сообщения.
+\param text_preview Уже отредактированное превью текста.
+\param payload_json Сериализованный безопасный payload.
+\param redaction_count Суммарное число выполненных маскирований.
+\param event_ts Время события (unix timestamp) для сравнения с моментом очистки.
+\return Ничего; запись пропускается, если событие старше очистки или для ответа ассистента нет актуального пользовательского запроса.</p>
+<hr />
+<p>\fn HindsightStorageMixin._redacted_preview(self, text: str | None) -&gt; tuple[str | None, int]
+\brief Маскирует секреты в тексте и обрезает его до настроенного лимита символов.
+\param text Исходный текст либо <code>None</code>.
+\return Кортеж (превью или <code>None</code>, число маскирований); при усечении добавляется суффикс с количеством отброшенных символов.</p>
+<hr />
+<p>\fn HindsightStorageMixin._event_julianday_from_conn(cursor, event_ts: Any) -&gt; float | None
+\brief Статический помощник: конвертирует unix-время события в юлианский день средствами SQLite.
+\param cursor Курсор SQLite.
+\param event_ts Время события; обрабатываются только <code>int</code> и <code>float</code>.
+\return Юлианский день либо <code>None</code> для неподдерживаемого типа.
+\static</p>
+<hr />
+<p>\fn HindsightStorageMixin._redact_event_value(self, value: Any) -&gt; tuple[Any, int]
+\brief Рекурсивно обходит структуру события и маскирует секреты в строках и в значениях «чувствительных» ключей, суммируя число замен.
+\param value Строка, словарь, список или иное значение payload, подлежащее проверке и редактированию.
+\return Кортеж (безопасная копия значения, число выполненных маскирований); значения ключей, совпавших с <code>HINDSIGHT_SECRET_KEY_PATTERN</code>, заменяются на <code>[REDACTED]</code>, для необрабатываемых типов возвращается исходное значение и 0.
+\note Явных исключений не выбрасывает; возможны ошибки типов при некорректной структуре входных данных.</p>
+<hr />
+<p>\fn HindsightStorageMixin._redact_text(text: str) -&gt; tuple[str, int]
+\brief Заменяет найденные секреты в тексте на маркер <code>[REDACTED]</code> по наборам шаблонов.
+\param text Исходная строка, в которой выполняется поиск секретов.
+\return Кортеж из отредактированного текста и суммарного числа замен по <code>HINDSIGHT_SECRET_PATTERNS</code> и <code>HINDSIGHT_SECRET_CONTEXT_PATTERN</code>.
+\note Явных исключений не выбрасывает; ошибки применения регулярных выражений пробрасываются из <code>re</code>.
+\static</p>
+<hr />
+<p>\fn HindsightStorageMixin._looks_sensitive_memory(self, content: str) -&gt; bool
+\brief Эвристически определяет, содержит ли текст памяти признаки чувствительных данных.
+\param content Содержимое памяти, проверяемое по маркерам в нижнем регистре (например, <code>password</code>, <code>token</code>, <code>пароль</code>, <code>sk-</code>).
+\retval True Найден хотя бы один маркер чувствительности.
+\retval False Маркеры не найдены.
+\throws AttributeError Если \p content не является строкой.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._users_with_dream_events(self) -&gt; list[dict[str, Any]]
+\brief Возвращает пользователей, у которых есть необработанные события памяти и истёк срок ожидания повтора.
+\return Список словарей с <code>user_id</code>, <code>last_event_id</code>, <code>fail_count</code>, <code>max_event_id</code>, упорядоченный по возрастанию максимального идентификатора события.
+\throws AttributeError При отсутствии <code>db_handle</code>.
+\note Ошибки обращения к БД пробрасываются из <code>db_handle.fetch_all</code>.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._fetch_dream_events(self, user_id: int, last_event_id: int) -&gt; list[dict[str, Any]]
+\brief Загружает порцию новых событий памяти пользователя после указанного водяного знака.
+\param user_id Идентификатор пользователя.
+\param last_event_id Идентификатор последнего обработанного события; выбираются события строго больше него.
+\return Список событий по возрастанию <code>id</code>, ограниченный значением конфигурации <code>hindsight_dream_max_events</code> (минимум 1, по умолчанию 50).
+\throws ValueError При некорректном значении конфигурации.
+\note Ошибки БД пробрасываются из <code>fetch_all</code>.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._fetch_approved_memory_documents(self, user_id: int) -&gt; list[dict[str, Any]]
+\brief Выбирает последние одобренные версии документов памяти для формирования входного контекста dream-прогона.
+\param user_id Идентификатор пользователя.
+\return Список словарей <code>path</code>, <code>kind</code>, <code>content</code>, <code>version</code>, отсортированный по <code>path</code> и ограниченный четырёхкратным значением <code>hindsight_dream_max_documents</code> (минимум 5).
+\throws ValueError При некорректной конфигурации.
+\note Ошибки БД пробрасываются из <code>fetch_all</code>.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._fetch_export_documents(self, user_id: int) -&gt; list[dict[str, Any]]
+\brief Выгружает последние одобренные версии документов с датами для человекочитаемого отчёта <code>/memory report</code>.
+\param user_id Идентификатор пользователя.
+\return Список словарей <code>path</code>, <code>kind</code>, <code>content</code>, <code>version</code>, <code>created_at</code>, <code>approved_at</code>, <code>lesson_type</code>, отсортированный по <code>kind</code> и <code>path</code>; пустой список, если <code>db_handle</code> не инициализирован.
+\note Ошибки БД пробрасываются из <code>db_handle.fetch_all</code>.</p>
+<hr />
+<p>\fn HindsightStorageMixin._create_dream_run_sync(self, db, user_id: int, start_event_id: int, end_event_id: int, input_summary: str) -&gt; int
+\brief Создаёт запись dream-прогона в статусе <code>processing</code>.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param user_id Идентификатор пользователя.
+\param start_event_id Начальный идентификатор диапазона исходных событий.
+\param end_event_id Конечный идентификатор диапазона исходных событий.
+\param input_summary Краткое описание входных данных прогона.
+\return Идентификатор созданной записи <code>hindsight_dream_runs</code>.
+\throws sqlite3.Error При вставке или открытии соединения.</p>
+<hr />
+<p>\fn HindsightStorageMixin._complete_dream_run_sync(self, db, run_id: int, user_id: int, end_event_id: int, documents: list[dict[str, Any]], output_json: str) -&gt; None
+\brief Завершает прогон: сохраняет новые версии документов-кандидатов, помечает прогон выполненным и сдвигает водяной знак обработки.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param run_id Идентификатор прогона, ожидаемого в статусе <code>processing</code>.
+\param user_id Идентификатор пользователя.
+\param end_event_id Идентификатор события, до которого продвигается <code>last_event_id</code>.
+\param documents Список документов с обязательными ключами <code>path</code>, <code>kind</code>, <code>content</code> и опциональным <code>lesson_type</code>.
+\param output_json Сериализованный результат прогона, сохраняемый в <code>output_json</code>.
+\return Ничего; при отсутствии прогона в статусе <code>processing</code> метод завершается без изменений.
+\throws KeyError При отсутствии обязательных ключей документа.
+\note Ошибки БД и кодирования UTF-8 возможны при вычислении хеша содержимого.</p>
+<hr />
+<p>\fn HindsightStorageMixin._mark_dream_run_failed_sync(self, db, run_id: int, error: str) -&gt; None
+\brief Помечает dream-прогон как неуспешный с сохранением текста ошибки и времени завершения.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param run_id Идентификатор прогона.
+\param error Текст ошибки для поля <code>error</code>.
+\return Ничего.
+\note Ошибки БД пробрасываются при выполнении UPDATE.</p>
+<hr />
+<p>\fn HindsightStorageMixin._record_dream_failure_sync(self, db, user_id: int, end_event_id: int) -&gt; None
+\brief Учитывает неудачную попытку обработки: увеличивает счётчик ошибок и назначает повтор либо, при исчерпании попыток, сдвигает водяной знак и сбрасывает счётчики.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param user_id Идентификатор пользователя.
+\param end_event_id Идентификатор события, до которого продвигается водяной знак при исчерпании попыток.
+\return Ничего; при достижении <code>HINDSIGHT_DREAM_MAX_ATTEMPTS</code> пишет предупреждение в лог и разблокирует обработку новых событий.
+\throws ValueError При некорректных значениях <code>HINDSIGHT_DREAM_MAX_ATTEMPTS</code> / <code>HINDSIGHT_DREAM_RETRY_SECONDS</code>.
+\note Ошибки БД пробрасываются.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._candidate_count(self, user_id: int) -&gt; int
+\brief Подсчитывает количество документов-кандидатов пользователя.
+\param user_id Идентификатор пользователя.
+\return Число записей со статусом <code>candidate</code>; 0, если <code>db_handle</code> не инициализирован или результат пуст.
+\note Ошибки БД пробрасываются из <code>db_handle.fetch_one</code>.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._candidate_documents(self, user_id: int, limit: int = 10) -&gt; list[dict[str, Any]]
+\brief Возвращает список документов-кандидатов в порядке их создания.
+\param user_id Идентификатор пользователя.
+\param limit Максимальное число возвращаемых записей (по умолчанию 10).
+\return Список словарей <code>id</code>, <code>path</code>, <code>kind</code>, <code>content</code>, <code>version</code>, <code>created_at</code>; пустой список при отсутствии <code>db_handle</code>.
+\note Ошибки БД пробрасываются из <code>db_handle.fetch_all</code>.</p>
+<hr />
+<p>\fn async HindsightStorageMixin._candidate_document(self, user_id: int, document_id: int | None) -&gt; dict[str, Any] | None
+\brief Загружает конкретный документ-кандидат по идентификатору.
+\param user_id Идентификатор пользователя.
+\param document_id Идентификатор документа или <code>None</code>.
+\return Словарь <code>id</code>, <code>path</code>, <code>kind</code>, <code>status</code>, <code>content</code>, <code>version</code>, <code>created_at</code> либо <code>None</code>, если документ не найден, \p document_id не задан или <code>db_handle</code> отсутствует.
+\note Ошибки БД пробрасываются из <code>db_handle.fetch_one</code>.</p>
+<hr />
+<p>\fn HindsightStorageMixin._load_candidate_for_approval_sync(self, db, user_id: int, document_id: int) -&gt; dict[str, Any] | None
+\brief Синхронно читает документ-кандидат перед подтверждением.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param user_id Идентификатор пользователя.
+\param document_id Идентификатор документа.
+\return Словарь с полями <code>id</code>, <code>path</code>, <code>kind</code>, <code>content</code>, <code>version</code>, <code>lesson_type</code>, <code>created_at</code> либо <code>None</code>, если кандидат не найден.
+\note Ошибки БД пробрасываются при выполнении SELECT.</p>
+<hr />
+<p>\fn HindsightStorageMixin._finalize_candidate_approval_sync(self, db, user_id: int, document_id: int, path: str) -&gt; bool
+\brief В транзакции переводит кандидата в статус <code>approved</code> и помечает прежние одобренные версии того же пути как <code>superseded</code>.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param user_id Идентификатор пользователя.
+\param document_id Идентификатор подтверждаемого документа.
+\param path Путь документа, по которому вытесняются предыдущие одобренные версии.
+\retval True Успешно подтверждена ровно одна запись; для документов вида <code>LESSON_KIND</code> дополнительно проставляются <code>lesson_type = LESSON_TYPE_VERIFIED</code> и <code>verified_at</code>.
+\retval False Подтверждение не выполнено.
+\note Ошибки БД и ошибки управления транзакцией <code>BEGIN IMMEDIATE</code> (например, при блокировке базы) пробрасываются.</p>
+<hr />
+<p>\fn HindsightStorageMixin._discard_candidate_sync(self, db, user_id: int, document_id: int) -&gt; bool
+\brief Отклоняет документ-кандидат, переводя его в статус <code>discarded</code> с фиксацией времени.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param user_id Идентификатор пользователя.
+\param document_id Идентификатор отклоняемого документа.
+\retval True Обновлена ровно одна запись.
+\retval False Запись не найдена или не обновлена.
+\note Ошибки БД пробрасываются при выполнении UPDATE.</p>
+<hr />
+<p>\fn HindsightStorageMixin._clear_local_memory_sync(self, db, user_id: int) -&gt; None
+\brief Полностью очищает локальную память пользователя: увеличивает поколение очистки и удаляет связанные записи во всех таблицах памяти.
+\param db Объект доступа к БД с методом <code>get_connection()</code>.
+\param user_id Идентификатор пользователя.
+\return Ничего; изменения выполняются в транзакции <code>BEGIN IMMEDIATE</code>, запись <code>hindsight_memory_clear_state</code> создаётся или обновляется с новой меткой времени.
+\note Ошибки БД пробрасываются при вставке/обновлении состояния очистки и удалении из таблиц <code>hindsight_finalize_jobs</code>, <code>hindsight_memory_events</code>, <code>hindsight_dream_runs</code>, <code>hindsight_dream_state</code>, <code>hindsight_memory_documents</code>.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../../../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../../../js/base.js"></script>
+        <script src="../../../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

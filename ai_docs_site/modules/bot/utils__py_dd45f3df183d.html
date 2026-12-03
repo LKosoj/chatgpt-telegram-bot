@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>utils.py - chatgpt-telegram-bot</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="plugins/agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="plugins/hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="plugins/agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="plugins/auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="plugins/background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="plugins/chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="plugins/codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="plugins/db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="plugins/ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="plugins/ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="plugins/mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="plugins/movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="plugins/plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="plugins/pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="plugins/reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="plugins/show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="plugins/stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="plugins/terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="plugins/text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="plugins/vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="plugins/weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="plugins/web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="plugins/webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="plugins/website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="plugins/wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="session_files__py_ace755accc0b.html" class="dropdown-item">session_files.py</a>
+</li>
+            
+<li>
+    <a href="session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="utils__py_dd45f3df183d.html" class="dropdown-item active" aria-current="page">utils.py</a>
+</li>
+            
+<li>
+    <a href="validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="user_settings__py_b26d420a8905.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="validation__py_cbc74257260f.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botutils" class="nav-link">bot/utils</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botutils">bot/utils</h1>
+<p><em>Источник:</em> <code>bot/utils.py</code></p>
+<p>Вспомогательный модуль Telegram-бота, предоставляющий утилиты для контроля доступа, форматирования и доставки сообщений, управления бюджетами пользователей, записи использования ресурсов и обработки результатов плагинов. Включает кэшированную проверку членства в группе, разбивку текста на чанки с сохранением Markdown-разметки, управление временными статусными сообщениями, синхронные и асинхронные операции списания стоимости запросов, а также доставку прямых результатов плагинов через Telegram API.</p>
+<p>Ключевые структуры данных</p>
+<p>_GROUP_MEMBERSHIP_CACHE — словарь dict[tuple[int, str], tuple[float, bool]]; кэш результатов проверки членства пользователя в чате с временем истечения записи.</p>
+<p>_PLAN_STATUS_ICONS — словарь соответствия строкового статуса шага плана и Unicode-иконки для отображения в статусном сообщении.</p>
+<p>_BUDGET_COST_MAP — словарь соответствия периодов бюджета (monthly, weekly, daily, all-time, total) полям стоимости в трекере использования.</p>
+<p>_LEGACY_TOKEN_PRICE_FALLBACK_WARNED_MODELS — множество моделей, для которых уже выведено предупреждение об отсутствии per-model цены; предотвращает повторный спам в логах.</p>
+<hr />
+<p>message_text(message: Message) -&gt; str</p>
+<p>Возвращает текст сообщения с вырезанными командами бота.</p>
+<p>Аргументы</p>
+<p>message — объект сообщения Telegram.</p>
+<p>Возвращает</p>
+<p>Строку текста без команд; пустую строку, если текста нет.</p>
+<hr />
+<p>get_thread_id(update: Update) -&gt; int | None</p>
+<p>Возвращает идентификатор топика сообщения, если применимо.</p>
+<p>Аргументы</p>
+<p>update — объект обновления Telegram.</p>
+<p>Возвращает</p>
+<p>Идентификатор треда или None.</p>
+<hr />
+<p>get_stream_cutoff_values(update: Update, content: str) -&gt; int</p>
+<p>Вычисляет порог длины контента для потоковой передачи с учётом типа чата.</p>
+<p>Аргументы</p>
+<p>update — объект обновления Telegram.</p>
+<p>content — текущий накопленный текст ответа.</p>
+<p>Возвращает</p>
+<p>Целое число — порог в символах, при превышении которого обновление сообщения откладывается.</p>
+<hr />
+<p>is_group_chat(update: Update) -&gt; bool</p>
+<p>Проверяет, является ли чат групповым или супергрупповым.</p>
+<p>Аргументы</p>
+<p>update — объект обновления Telegram.</p>
+<p>Возвращает</p>
+<p>True для группового и супергруппового чата.</p>
+<hr />
+<p>split_into_chunks(text: str, chunk_size: int = 4096) -&gt; list[str]</p>
+<p>Разбивает текст на чанки, не превышающие chunk_size UTF-16 кодовых единиц, с сохранением Markdown-разметки.</p>
+<p>Аргументы</p>
+<p>text — исходный текст для разбивки.</p>
+<p>chunk_size — максимальный размер чанка в UTF-16 кодовых единицах; по умолчанию 4096.</p>
+<p>Возвращает</p>
+<p>Список строк-чанков; незакрытые Markdown-маркеры закрываются в конце каждого чанка и открываются в начале следующего.</p>
+<hr />
+<p>render_markdown_message_entities(markdown_text: str, max_utf16_len: int = 4096) -&gt; list[tuple[str, list[MessageEntity]]]</p>
+<p>Конвертирует Markdown в пары (текст, список MessageEntity) без использования parse_mode.</p>
+<p>Аргументы</p>
+<p>markdown_text — исходный Markdown-текст.</p>
+<p>max_utf16_len — максимальная длина одного чанка в UTF-16 единицах; по умолчанию 4096.</p>
+<p>Возвращает</p>
+<p>Список кортежей (plain_text, entities) для последовательной отправки.</p>
+<hr />
+<p>looks_like_markdown_table(text: str) -&gt; bool</p>
+<p>Определяет, содержит ли текст Markdown-таблицу.</p>
+<p>Аргументы</p>
+<p>text — проверяемый текст.</p>
+<p>Возвращает</p>
+<p>True, если найдена строка-разделитель таблицы с тремя и более дефисами.</p>
+<hr />
+<p>should_send_text_as_file(text: str, chunks: list[str] | None = None, *, force_html_file: bool = False) -&gt; bool</p>
+<p>Определяет, стоит ли отправить текст файлом вместо сообщений.</p>
+<p>Аргументы</p>
+<p>text — полный текст ответа.</p>
+<p>chunks — предварительно вычисленные чанки; если None, вычисляются внутри функции.</p>
+<p>force_html_file — если True, снижает порог для отправки файлом при наличии нескольких чанков.</p>
+<p>Возвращает</p>
+<p>True, если текст следует отправить как файл.</p>
+<hr />
+<p>try_send_rich_markdown_response(config, *, bot, message, chat_id, text, reply_to_message_id, message_thread_id, fallback_label) -&gt; list</p>
+<p>Пытается отправить Markdown-ответ через rich-delivery; при неудаче возвращает пустой список.</p>
+<p>Аргументы</p>
+<p>config — словарь конфигурации бота или None.</p>
+<p>bot — экземпляр Telegram Bot; если None, извлекается из message.</p>
+<p>message — объект сообщения-источника; используется для извлечения bot и chat_id.</p>
+<p>chat_id — идентификатор чата назначения.</p>
+<p>text — текст сообщения в формате Markdown.</p>
+<p>reply_to_message_id — идентификатор сообщения для ответа или None.</p>
+<p>message_thread_id — идентификатор топика или None.</p>
+<p>fallback_label — метка для журналирования при откате к legacy-доставке.</p>
+<p>Возвращает</p>
+<p>Список с отправленным сообщением при успехе или пустой список.</p>
+<p>Исключения</p>
+<p>Пробрасывает исключение, если rich_messages_required(config) возвращает True и доставка не удалась.</p>
+<hr />
+<p>escape_markdown(text: str, exclude_code_blocks: bool = True) -&gt; str</p>
+<p>Экранирует специальные символы Markdown, сохраняя содержимое блоков кода в обратных кавычках.</p>
+<p>Аргументы</p>
+<p>text — исходный текст.</p>
+<p>exclude_code_blocks — если True, блоки в обратных кавычках не экранируются.</p>
+<p>Возвращает</p>
+<p>Текст с экранированными специальными символами Markdown.</p>
+<hr />
+<p>encode_image(fileobj)</p>
+<p>Кодирует изображение в base64-строку с префиксом data URI для JPEG.</p>
+<p>Аргументы</p>
+<p>fileobj — файловый объект с содержимым изображения.</p>
+<p>Возвращает</p>
+<p>Строку формата data:image/jpeg;base64,<encoded_data>.</p>
+<hr />
+<p>decode_image(imgbase64)</p>
+<p>Декодирует base64-строку с префиксом data URI обратно в бинарные данные изображения.</p>
+<p>Аргументы</p>
+<p>imgbase64 — строка формата data:image/jpeg;base64,<encoded_data>.</p>
+<p>Возвращает</p>
+<p>Бинарные данные изображения (bytes).</p>
+<hr />
+<p>get_image_size(image_path: str) -&gt; tuple[int, int]</p>
+<p>Возвращает ширину и высоту изображения в пикселях.</p>
+<p>Аргументы</p>
+<p>image_path — путь к файлу изображения.</p>
+<p>Возвращает</p>
+<p>Кортеж (width, height).</p>
+<hr />
+<p>resize_image_if_needed(image_path: str, max_dimension: int = 10000) -&gt; tuple[io.BytesIO, str]</p>
+<p>Изменяет размер изображения с сохранением пропорций, если хотя бы одна сторона превышает max_dimension.</p>
+<p>Аргументы</p>
+<p>image_path — путь к файлу изображения.</p>
+<p>max_dimension — максимально допустимый размер стороны в пикселях.</p>
+<p>Возвращает</p>
+<p>Кортеж (BytesIO с изображением, строка формата).</p>
+<p>Исключения</p>
+<p>AssertionError — если формат изображения не определён.</p>
+<hr />
+<p>async send_long_response_as_file(config, update, response, session_name='response')</p>
+<p>Отправляет длинный текстовый ответ в виде HTML-файла с сохранением форматирования.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота.</p>
+<p>update — объект обновления Telegram.</p>
+<p>response — текст ответа для отправки.</p>
+<p>session_name — базовое имя файла; по умолчанию 'response'.</p>
+<p>Возвращает</p>
+<p>Объект отправленного сообщения или None в случае ошибки.</p>
+<hr />
+<p>cleanup_intermediate_files(response, *, storage_root=None)</p>
+<p>Удаляет промежуточные файлы, созданные плагинами, если они не помечены для сохранения.</p>
+<p>Аргументы</p>
+<p>response — ответ с метаданными о файлах (словарь или JSON-строка).</p>
+<p>storage_root — корневая директория хранилища для проверки защищённых путей.</p>
+<hr />
+<p>is_user_in_group(update: Update, context: CallbackContext, user_id: int) -&gt; bool</p>
+<p>Проверяет, является ли пользователь участником чата (с кэшированием результата на 60 секунд).</p>
+<p>Аргументы</p>
+<p>update — объект обновления Telegram.</p>
+<p>context — контекст callback-обработчика.</p>
+<p>user_id — идентификатор проверяемого пользователя.</p>
+<p>Возвращает</p>
+<p>True, если пользователь является владельцем, администратором или участником чата.</p>
+<p>Исключения</p>
+<p>Пробрасывает telegram.error.BadRequest, если причина отлична от "User not found"; пробрасывает прочие исключения.</p>
+<hr />
+<p>is_allowed(config, update: Update, context: CallbackContext, is_inline) -&gt; bool</p>
+<p>Проверяет, разрешён ли доступ пользователя к боту согласно конфигурации.</p>
+<p>Аргументы</p>
+<p>config — словарь конфигурации бота.</p>
+<p>update — объект обновления Telegram.</p>
+<p>context — контекст callback-обработчика.</p>
+<p>is_inline — если True, пользователь определяется из inline_query.</p>
+<p>Возвращает</p>
+<p>True, если пользователь входит в список разрешённых, является администратором или находится в групповом чате с авторизованным участником.</p>
+<hr />
+<p>is_admin(config, user_id: int, log_no_admin: bool = False) -&gt; bool</p>
+<p>Проверяет, входит ли пользователь в список администраторов бота.</p>
+<p>Аргументы</p>
+<p>config — словарь конфигурации бота.</p>
+<p>user_id — идентификатор проверяемого пользователя.</p>
+<p>log_no_admin — если True, логирует отсутствие администраторов в конфигурации.</p>
+<p>Возвращает</p>
+<p>True, если пользователь присутствует в admin_user_ids.</p>
+<hr />
+<p>get_user_budget(config, user_id) -&gt; float | None</p>
+<p>Возвращает бюджет пользователя согласно конфигурации.</p>
+<p>Аргументы</p>
+<p>config — словарь конфигурации бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>Возвращает</p>
+<p>Бюджет в виде числа с плавающей точкой; float('inf') для администраторов и неограниченных списков; None, если пользователь не найден.</p>
+<hr />
+<p>get_remaining_budget(config, usage, update: Update, is_inline: bool = False) -&gt; float</p>
+<p>Вычисляет остаток бюджета пользователя на основе накопленных расходов.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота с полями budget_period, guest_budget, allowed_user_ids.</p>
+<p>usage — словарь трекеров использования, индексированных по user_id и ключу 'guests'.</p>
+<p>update — объект Telegram Update.</p>
+<p>is_inline — если True, идентификатор пользователя извлекается из inline_query.</p>
+<p>Возвращает</p>
+<p>Остаток бюджета в виде числа с плавающей точкой; отрицательное значение означает превышение лимита.</p>
+<hr />
+<p>async get_remaining_budget_async(config, usage, update: Update, is_inline=False) -&gt; float</p>
+<p>Асинхронная версия get_remaining_budget; использует get_current_cost_async трекера.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота.</p>
+<p>usage — словарь трекеров использования.</p>
+<p>update — объект Telegram Update.</p>
+<p>is_inline — флаг инлайн-запроса.</p>
+<p>Возвращает</p>
+<p>Остаток бюджета в виде числа с плавающей точкой.</p>
+<hr />
+<p>is_within_budget(config, usage, update: Update, is_inline=False) -&gt; bool</p>
+<p>Проверяет, не исчерпал ли пользователь свой бюджет.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота.</p>
+<p>usage — словарь трекеров использования.</p>
+<p>update — объект Telegram Update.</p>
+<p>is_inline — флаг инлайн-запроса.</p>
+<p>Возвращает</p>
+<p>True, если остаток бюджета положительный.</p>
+<hr />
+<p>async is_within_budget_async(config, usage, update: Update, is_inline=False) -&gt; bool</p>
+<p>Асинхронная проверка доступности бюджета.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота.</p>
+<p>usage — словарь трекеров использования.</p>
+<p>update — объект Telegram Update.</p>
+<p>is_inline — флаг инлайн-запроса.</p>
+<p>Возвращает</p>
+<p>True, если остаток бюджета положительный.</p>
+<hr />
+<p>make_usage_tracker(config, user_id, user_name, logs_dir="usage_logs") -&gt; UsageTracker</p>
+<p>Создаёт экземпляр UsageTracker, предварительно инициализированный ценами из конфигурации.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота с полями цен и usage_retention_days.</p>
+<p>user_id — идентификатор пользователя или строка 'guests'.</p>
+<p>user_name — отображаемое имя пользователя.</p>
+<p>logs_dir — директория для хранения логов использования.</p>
+<p>Возвращает</p>
+<p>Настроенный экземпляр UsageTracker.</p>
+<hr />
+<p>_charge_user_and_guest(usage, config, user_id, charge_fn) -&gt; bool</p>
+<p>Применяет функцию списания к трекеру пользователя и, если пользователь является гостем, также к трекеру 'guests'.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров использования.</p>
+<p>config — конфигурация с allowed_user_ids.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>charge_fn — функция (UsageTracker) -&gt; None, выполняющая списание.</p>
+<p>Возвращает</p>
+<p>True при успешном списании, False при ошибке или отсутствии трекера.</p>
+<hr />
+<p>async _charge_user_and_guest_async(usage, config, user_id, charge_fn_async) -&gt; bool</p>
+<p>Асинхронная версия _charge_user_and_guest.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров использования.</p>
+<p>config — конфигурация с allowed_user_ids.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>charge_fn_async — асинхронная функция (UsageTracker) -&gt; Awaitable[None].</p>
+<p>Возвращает</p>
+<p>True при успехе, False при ошибке.</p>
+<hr />
+<p>_resolve_chat_token_charge(config, model, used_tokens, prompt_tokens, completion_tokens, *, source=None) -&gt; tuple[float, dict]</p>
+<p>Вычисляет стоимость токенов чата и формирует метаданные списания без обращения к трекеру.</p>
+<p>Аргументы</p>
+<p>config — конфигурация с token_price и model_token_prices.</p>
+<p>model — имя модели.</p>
+<p>used_tokens — общее число использованных токенов.</p>
+<p>prompt_tokens — число токенов промпта.</p>
+<p>completion_tokens — число токенов ответа.</p>
+<p>source — необязательная метка источника запроса.</p>
+<p>Возвращает</p>
+<p>Кортеж (cost, metadata), где metadata содержит модель, токены и источник цены.</p>
+<hr />
+<p>record_chat_tokens(usage, config, user_id, used_tokens, *, model=None, prompt_tokens=None, completion_tokens=None, source=None) -&gt; bool</p>
+<p>Записывает расход токенов чата для пользователя и гостя.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>used_tokens — число использованных токенов.</p>
+<p>model — имя модели.</p>
+<p>prompt_tokens — токены промпта.</p>
+<p>completion_tokens — токены ответа.</p>
+<p>source — источник запроса.</p>
+<p>Возвращает</p>
+<p>True при успешной записи.</p>
+<hr />
+<p>async record_chat_tokens_async(usage, config, user_id, used_tokens, *, model=None, prompt_tokens=None, completion_tokens=None, source=None) -&gt; bool</p>
+<p>Асинхронная версия record_chat_tokens.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>used_tokens — число использованных токенов.</p>
+<p>model — имя модели.</p>
+<p>prompt_tokens — токены промпта.</p>
+<p>completion_tokens — токены ответа.</p>
+<p>source — источник запроса.</p>
+<p>Возвращает</p>
+<p>True при успешной записи.</p>
+<hr />
+<p>record_image_request(usage, config, user_id, image_size) -&gt; bool</p>
+<p>Записывает запрос на генерацию изображения для пользователя и гостя.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>image_size — размер сгенерированного изображения.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>async record_image_request_async(usage, config, user_id, image_size) -&gt; bool</p>
+<p>Асинхронная версия record_image_request.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>image_size — размер сгенерированного изображения.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>record_vision_tokens(usage, config, user_id, used_tokens) -&gt; bool</p>
+<p>Записывает расход vision-токенов.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>used_tokens — число использованных токенов.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>async record_vision_tokens_async(usage, config, user_id, used_tokens) -&gt; bool</p>
+<p>Асинхронная версия record_vision_tokens.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>used_tokens — число использованных токенов.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>record_tts_request(usage, config, user_id, text_length, tts_model) -&gt; bool</p>
+<p>Записывает TTS-запрос по числу символов и модели.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>text_length — длина текста в символах.</p>
+<p>tts_model — идентификатор TTS-модели.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>async record_tts_request_async(usage, config, user_id, text_length, tts_model) -&gt; bool</p>
+<p>Асинхронная версия record_tts_request.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>text_length — длина текста в символах.</p>
+<p>tts_model — идентификатор TTS-модели.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>record_transcription_seconds(usage, config, user_id, seconds) -&gt; bool</p>
+<p>Записывает длительность транскрипции в секундах.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>seconds — длительность аудио в секундах.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>async record_transcription_seconds_async(usage, config, user_id, seconds) -&gt; bool</p>
+<p>Асинхронная версия record_transcription_seconds.</p>
+<p>Аргументы</p>
+<p>usage — словарь трекеров.</p>
+<p>config — конфигурация бота.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>seconds — длительность аудио в секундах.</p>
+<p>Возвращает</p>
+<p>True при успехе.</p>
+<hr />
+<p>get_reply_to_message_id(config, update: Update) -&gt; int | None</p>
+<p>Возвращает идентификатор сообщения для цитирования с учётом настройки enable_quoting и типа чата.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота с флагом enable_quoting.</p>
+<p>update — объект Telegram Update.</p>
+<p>Возвращает</p>
+<p>Идентификатор сообщения или None, если цитирование отключено.</p>
+<hr />
+<p>compute_scope_key(chat_id=None, user_id=None) -&gt; str</p>
+<p>Строит канонический ключ области видимости для состояния плагинов; предпочитает chat_id перед user_id.</p>
+<p>Аргументы</p>
+<p>chat_id — идентификатор чата; приводится к int при возможности.</p>
+<p>user_id — идентификатор пользователя; приводится к int при возможности.</p>
+<p>Возвращает</p>
+<p>Строку вида "chat:<id>", "user:<id>" или "global".</p>
+<hr />
+<p>compute_session_scope_key(chat_id=None, user_id=None, session_id=None) -&gt; str</p>
+<p>Расширяет ключ области видимости идентификатором сессии для привязки прогресса агента.</p>
+<p>Аргументы</p>
+<p>chat_id — идентификатор чата.</p>
+<p>user_id — идентификатор пользователя.</p>
+<p>session_id — идентификатор сессии; если None, возвращается базовый ключ.</p>
+<p>Возвращает</p>
+<p>Строку вида "<scope>:session:<session_id>" или базовый ключ без сессии.</p>
+<hr />
+<p>_artifact_scope_for_update(update: Update) -&gt; str</p>
+<p>Вычисляет ключ области видимости артефакта из объекта Update.</p>
+<p>Аргументы</p>
+<p>update — объект Telegram Update.</p>
+<p>Возвращает</p>
+<p>Строку ключа области видимости.</p>
+<hr />
+<p>is_direct_result(response: Any) -&gt; bool</p>
+<p>Проверяет, является ли ответ структурно корректным прямым результатом плагина с непустым полем kind.</p>
+<p>Аргументы</p>
+<p>response — произвольный объект ответа.</p>
+<p>Возвращает</p>
+<p>True, если direct_result_payload(response) возвращает не None.</p>
+<hr />
+<p>direct_result_inline_fallback_text(response: Any, unavailable_message: str, *, max_chars: int = 3500) -&gt; str</p>
+<p>Формирует текстовое представление прямого результата для инлайн-режима, где вложения недоступны.</p>
+<p>Аргументы</p>
+<p>response — ответ плагина; может быть словарём или JSON-строкой.</p>
+<p>unavailable_message — сообщение-заглушка при невозможности передать артефакт.</p>
+<p>max_chars — максимальная длина возвращаемой строки.</p>
+<p>Возвращает</p>
+<p>Текстовое представление результата, усечённое до max_chars.</p>
+<hr />
+<p>async handle_direct_result(config, update: Update, response: Any, *, bot=None, session_id: str | None = None)</p>
+<p>Обрабатывает прямой результат плагина и отправляет его пользователю через Telegram: текст, фото, GIF, файл, реакцию или составной final-результат с артефактами.</p>
+<p>Аргументы</p>
+<p>config — конфигурация бота с plugin_storage_root.</p>
+<p>update — объект Telegram Update.</p>
+<p>response — ответ плагина; словарь или JSON-строка с полем direct_result.</p>
+<p>bot — экземпляр бота (необязательно).</p>
+<p>session_id — идентификатор сессии для проверки доступности артефактов.</p>
+<p>Возвращает</p>
+<p>Список отправленных объектов Message.</p>
+<p>Исключения</p>
+<p>ValueError — если артефакт в final-результате не является словарём.</p>
+<p>RuntimeError — если артефакт не был доставлен.</p>
+<hr />
+<p>parse_model_choices(raw, default_model)</p>
+<p>Парсит значение конфигурации моделей в список с моделью по умолчанию на первой позиции.</p>
+<p>Аргументы</p>
+<p>raw — строка через запятую или список названий моделей.</p>
+<p>default_model — модель по умолчанию для вставки в начало списка.</p>
+<p>Возвращает</p>
+<p>Список названий моделей с default_model на первой позиции, если она отсутствовала в исходном списке.</p>
+<hr />
+<p>wrap_with_indicator(update: Update, context: CallbackContext, coroutine, chat_action, is_inline) -&gt; Any</p>
+<p>Выполняет корутину, параллельно отправляя chat action пользователю с интервалом 4,5 секунды.</p>
+<p>Аргументы</p>
+<p>update — объект обновления Telegram.</p>
+<p>context — контекст callback-обработчика.</p>
+<p>coroutine — фабричная функция без аргументов, возвращающая выполняемую корутину.</p>
+<p>chat_action — тип chat action (typing, upload_document и др.).</p>
+<p>is_inline — если True, chat action не отправляется.</p>
+<p>Возвращает</p>
+<p>Результат выполненной корутины.</p>
+<p>Исключения</p>
+<p>Пробрасывает telegram.error.TimedOut при превышении общего таймаута 4000 секунд.</p>
+<hr />
+<p>edit_message_with_retry(context, chat_id, message_id, text, markdown, is_inline) -&gt; None</p>
+<p>Редактирует сообщение с повторной попыткой без Markdown при сбое форматирования.</p>
+<p>Аргументы</p>
+<p>context — контекст Telegram-приложения.</p>
+<p>chat_id — идентификатор чата или None для inline-сообщений.</p>
+<p>message_id — строковый идентификатор сообщения.</p>
+<p>text — новый текст сообщения.</p>
+<p>markdown — если True, текст преобразуется в MessageEntity перед отправкой.</p>
+<p>is_inline — если True, используется inline_message_id вместо message_id.</p>
+<p>Исключения</p>
+<p>Пробрасывает исключение, если обе попытки редактирования завершились ошибкой.</p>
+<hr />
+<p>error_handler(_, context: ContextTypes.DEFAULT_TYPE) -&gt; None</p>
+<p>Обработчик необработанных исключений библиотеки python-telegram-bot.</p>
+<p>Аргументы</p>
+<p>context — контекст с полем error, содержащим возникшее исключение.</p>
+<hr />
+<p>class BusyStatusMessage</p>
+<p>Управляет временным прогресс-сообщением в чате для длительных операций с опциональным отображением шагов плана агента.</p>
+<p>Поля</p>
+<p>update — объект обновления Telegram.</p>
+<p>context — контекст callback-обработчика.</p>
+<p>description — текст заголовка статусного сообщения.</p>
+<p>config — словарь конфигурации бота или None.</p>
+<p>interval — интервал между обновлениями сообщения в секундах.</p>
+<p>plan_provider — вызываемый объект без аргументов, возвращающий список шагов плана в виде словарей.</p>
+<p>message — ссылка на отправленное Telegram-сообщение или None.</p>
+<p>Методы</p>
+<p>start() -&gt; BusyStatusMessage — запускает фоновую задачу отправки и обновления статусного сообщения.</p>
+<p>stop() -&gt; None — останавливает фоновую задачу и удаляет статусное сообщение.</p>
+<p>_run() -&gt; None — основной цикл фоновой задачи; отправляет сообщение при первом запуске, затем редактирует его.</p>
+<p>_send() -&gt; bool — отправляет начальное статусное сообщение; возвращает False при неудаче.</p>
+<p>_edit() -&gt; None — редактирует существующее сообщение, если текст изменился.</p>
+<p>_text() -&gt; str — формирует актуальный текст статусного сообщения с таймером и шагами плана.</p>
+<p>_plan_lines() -&gt; list[str] — строит список строк с иконками и описаниями шагов плана из plan_provider.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>

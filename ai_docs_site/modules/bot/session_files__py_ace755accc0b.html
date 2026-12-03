@@ -1,0 +1,867 @@
+<!DOCTYPE html>
+<html lang="en" data-bs-theme="light">
+    <head>
+        <meta charset="utf-8">
+        <meta http-equiv="X-UA-Compatible" content="IE=edge">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        
+        
+        
+        <link rel="shortcut icon" href="../../img/favicon.ico">
+        <title>session_files.py - chatgpt-telegram-bot</title>
+        <link href="../../css/bootstrap.min.css" rel="stylesheet">
+        <link href="../../css/fontawesome.min.css" rel="stylesheet">
+        <link href="../../css/brands.min.css" rel="stylesheet">
+        <link href="../../css/solid.min.css" rel="stylesheet">
+        <link href="../../css/v4-font-face.min.css" rel="stylesheet">
+        <link href="../../css/base.css" rel="stylesheet">
+        <link id="hljs-light" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github.min.css" >
+        <link id="hljs-dark" rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/styles/github-dark.min.css" disabled>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.8.0/highlight.min.js"></script>
+        <script>hljs.highlightAll();</script> 
+    </head>
+
+    <body>
+        <div class="navbar fixed-top navbar-expand-lg navbar-dark bg-primary">
+            <div class="container">
+                <a class="navbar-brand" href="../../index.html">chatgpt-telegram-bot</a>
+                <!-- Expander button -->
+                <button type="button" class="navbar-toggler" data-bs-toggle="collapse" data-bs-target="#navbar-collapse" aria-controls="navbar-collapse" aria-expanded="false" aria-label="Toggle navigation">
+                    <span class="navbar-toggler-icon"></span>
+                </button>
+
+                <!-- Expanded navigation -->
+                <div id="navbar-collapse" class="navbar-collapse collapse">
+                        <!-- Main navigation -->
+                        <ul class="nav navbar-nav">
+                            <li class="nav-item">
+                                <a href="../../index.html" class="nav-link">Главная</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Обзор</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../overview.html" class="dropdown-item">Обзор проекта</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../architecture.html" class="nav-link">Архитектура</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../runtime.html" class="nav-link">Запуск</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../dependencies.html" class="nav-link">Зависимости</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../testing.html" class="nav-link">Тестирование</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../conventions.html" class="nav-link">Соглашения</a>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../glossary.html" class="nav-link">Глоссарий</a>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфиги</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../configs/docker.html" class="dropdown-item">Docker</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/ci.html" class="dropdown-item">CI/CD</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Конфигурация проекта</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../../configs/index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/.claude</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../configs/files/__dot__claude/settings__local__json_fca16cae5b0e.html" class="dropdown-item">settings.local.json</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../configs/files/bot/plugins/agent_config__yml_5ed488a162b7.html" class="dropdown-item">agent_config.yml</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../../configs/files/bot/chat_modes__yml_935ae368c999.html" class="dropdown-item">chat_modes.yml</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/skills</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/external-project-capability-extraction</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agents</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../../configs/files/examples/skills/external-project-capability-extraction/agents/openai__yaml_24cea36454d0.html" class="dropdown-item">openai.yaml</a>
+</li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+    </ul>
+  </li>
+                                    
+<li>
+    <a href="../../configs/files/environment__yml_9efd195f4e9b.html" class="dropdown-item">environment.yml</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/files/mypy_baseline__json_8e4534f43eb4.html" class="dropdown-item">mypy_baseline.json</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/files/pyproject__toml_50c86b7ed8ac.html" class="dropdown-item">pyproject.toml</a>
+</li>
+                                    
+<li>
+    <a href="../../configs/files/pytest__ini_fb6a686182f1.html" class="dropdown-item">pytest.ini</a>
+</li>
+                                </ul>
+                            </li>
+                            <li class="nav-item dropdown">
+                                <a href="#" class="nav-link dropdown-toggle active" aria-current="page" role="button" data-bs-toggle="dropdown"  aria-expanded="false">Модули</a>
+                                <ul class="dropdown-menu">
+                                    
+<li>
+    <a href="../index.html" class="dropdown-item">Обзор</a>
+</li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/bot</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/ai_providers</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="ai_providers/__init____py_e68f0028e4ce.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="ai_providers/fake__py_7e4e6182d7ac.html" class="dropdown-item">fake.py</a>
+</li>
+            
+<li>
+    <a href="ai_providers/openai_compatible__py_1a7ce8a24c38.html" class="dropdown-item">openai_compatible.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/plugins</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/agent_tools</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="plugins/agent_tools/skills_installer__py_08051d5a6024.html" class="dropdown-item">skills_installer.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_mixin__py_84f6dea8716a.html" class="dropdown-item">skills_mixin.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_registry__py_b05dc45c367f.html" class="dropdown-item">skills_registry.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_runner__py_147b574cdcb1.html" class="dropdown-item">skills_runner.py</a>
+</li>
+            
+<li>
+    <a href="plugins/agent_tools/skills_storage__py_4ca364cf2f59.html" class="dropdown-item">skills_storage.py</a>
+</li>
+    </ul>
+  </li>
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/hindsight_memory</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="plugins/hindsight_memory/__init____py_abc01eaa19de.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/client__py_d4c2a7f4229a.html" class="dropdown-item">client.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/consolidation__py_4c99cf2621c8.html" class="dropdown-item">consolidation.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/storage__py_155120145886.html" class="dropdown-item">storage.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/ui__py_147df8271d02.html" class="dropdown-item">ui.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hindsight_memory/workers__py_a28038b070a8.html" class="dropdown-item">workers.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="plugins/agent_cron__py_30cfe929087f.html" class="dropdown-item">agent_cron.py</a>
+</li>
+            
+<li>
+    <a href="plugins/auto_tts__py_e691a6815a7e.html" class="dropdown-item">auto_tts.py</a>
+</li>
+            
+<li>
+    <a href="plugins/background__py_f791f6d75eeb.html" class="dropdown-item">background.py</a>
+</li>
+            
+<li>
+    <a href="plugins/chief__py_f3429cb4af80.html" class="dropdown-item">chief.py</a>
+</li>
+            
+<li>
+    <a href="plugins/codeinterpreter__py_b3b9e8f8bf7c.html" class="dropdown-item">codeinterpreter.py</a>
+</li>
+            
+<li>
+    <a href="plugins/db_handle__py_07f08825258c.html" class="dropdown-item">db_handle.py</a>
+</li>
+            
+<li>
+    <a href="plugins/ddg_image_search__py_47e163874617.html" class="dropdown-item">ddg_image_search.py</a>
+</li>
+            
+<li>
+    <a href="plugins/ddg_web_search__py_7bd87646ee5d.html" class="dropdown-item">ddg_web_search.py</a>
+</li>
+            
+<li>
+    <a href="plugins/hooks__py_2c272b7e655c.html" class="dropdown-item">hooks.py</a>
+</li>
+            
+<li>
+    <a href="plugins/mcp_server__py_ef5cb0b2f5f5.html" class="dropdown-item">mcp_server.py</a>
+</li>
+            
+<li>
+    <a href="plugins/movie_info__py_8f2d1bebfccb.html" class="dropdown-item">movie_info.py</a>
+</li>
+            
+<li>
+    <a href="plugins/plugin__py_def5f1e77974.html" class="dropdown-item">plugin.py</a>
+</li>
+            
+<li>
+    <a href="plugins/pravo_gov_ru_api__py_7fb46f7af1bc.html" class="dropdown-item">pravo_gov_ru_api.py</a>
+</li>
+            
+<li>
+    <a href="plugins/reminders__py_67e065da524f.html" class="dropdown-item">reminders.py</a>
+</li>
+            
+<li>
+    <a href="plugins/show_me_diagrams__py_f06a0146ec81.html" class="dropdown-item">show_me_diagrams.py</a>
+</li>
+            
+<li>
+    <a href="plugins/stable_diffusion__py_8490f253c178.html" class="dropdown-item">stable_diffusion.py</a>
+</li>
+            
+<li>
+    <a href="plugins/terminal__py_9b0b3c335b75.html" class="dropdown-item">terminal.py</a>
+</li>
+            
+<li>
+    <a href="plugins/text_document_qa__py_335ff17f6fa1.html" class="dropdown-item">text_document_qa.py</a>
+</li>
+            
+<li>
+    <a href="plugins/vkusvill__py_32f63d53c6b2.html" class="dropdown-item">vkusvill.py</a>
+</li>
+            
+<li>
+    <a href="plugins/weather__py_b76aca99c516.html" class="dropdown-item">weather.py</a>
+</li>
+            
+<li>
+    <a href="plugins/web_research__py_dbf4769949e4.html" class="dropdown-item">web_research.py</a>
+</li>
+            
+<li>
+    <a href="plugins/webshot__py_6b8eff79d34e.html" class="dropdown-item">webshot.py</a>
+</li>
+            
+<li>
+    <a href="plugins/website_content__py_5135747992a9.html" class="dropdown-item">website_content.py</a>
+</li>
+            
+<li>
+    <a href="plugins/wolfram_alpha__py_bea93e855098.html" class="dropdown-item">wolfram_alpha.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="__init____py_146f3e2bb4a4.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="__main____py_55bb61c400e6.html" class="dropdown-item">__main__.py</a>
+</li>
+            
+<li>
+    <a href="agent_delivery__py_5d59f925fc37.html" class="dropdown-item">agent_delivery.py</a>
+</li>
+            
+<li>
+    <a href="ai_events__py_5799e0af3a7e.html" class="dropdown-item">ai_events.py</a>
+</li>
+            
+<li>
+    <a href="ai_provider__py_b252eaa91b14.html" class="dropdown-item">ai_provider.py</a>
+</li>
+            
+<li>
+    <a href="artifact_paths__py_eb897070b42c.html" class="dropdown-item">artifact_paths.py</a>
+</li>
+            
+<li>
+    <a href="chat_modes_registry__py_fd0750d782f9.html" class="dropdown-item">chat_modes_registry.py</a>
+</li>
+            
+<li>
+    <a href="chat_response_utils__py_3bcddec8612d.html" class="dropdown-item">chat_response_utils.py</a>
+</li>
+            
+<li>
+    <a href="chat_run__py_211ac2c01708.html" class="dropdown-item">chat_run.py</a>
+</li>
+            
+<li>
+    <a href="command_policy__py_ff514665954d.html" class="dropdown-item">command_policy.py</a>
+</li>
+            
+<li>
+    <a href="context_compaction__py_991776d65c4c.html" class="dropdown-item">context_compaction.py</a>
+</li>
+            
+<li>
+    <a href="conversation_key__py_d0c2151504a5.html" class="dropdown-item">conversation_key.py</a>
+</li>
+            
+<li>
+    <a href="conversation_state__py_8fe1fe16db6f.html" class="dropdown-item">conversation_state.py</a>
+</li>
+            
+<li>
+    <a href="database__py_6c0d2de3955c.html" class="dropdown-item">database.py</a>
+</li>
+            
+<li>
+    <a href="env_utils__py_0af64250978a.html" class="dropdown-item">env_utils.py</a>
+</li>
+            
+<li>
+    <a href="html_utils__py_74741c761711.html" class="dropdown-item">html_utils.py</a>
+</li>
+            
+<li>
+    <a href="i18n__py_bb4a035baba9.html" class="dropdown-item">i18n.py</a>
+</li>
+            
+<li>
+    <a href="instance_lock__py_43b5a1eb016b.html" class="dropdown-item">instance_lock.py</a>
+</li>
+            
+<li>
+    <a href="llm_gateway_client__py_12eb9f16e4c6.html" class="dropdown-item">llm_gateway_client.py</a>
+</li>
+            
+<li>
+    <a href="media_service__py_8414a9b24f25.html" class="dropdown-item">media_service.py</a>
+</li>
+            
+<li>
+    <a href="model_constants__py_41f4e88d3d2a.html" class="dropdown-item">model_constants.py</a>
+</li>
+            
+<li>
+    <a href="model_utilities__py_af07bda17820.html" class="dropdown-item">model_utilities.py</a>
+</li>
+            
+<li>
+    <a href="net_safety__py_bfcd8813242a.html" class="dropdown-item">net_safety.py</a>
+</li>
+            
+<li>
+    <a href="openai_tool_handler__py_4b8e9cb3ec9c.html" class="dropdown-item">openai_tool_handler.py</a>
+</li>
+            
+<li>
+    <a href="plugin_manager__py_f69a2c5da2ab.html" class="dropdown-item">plugin_manager.py</a>
+</li>
+            
+<li>
+    <a href="pricing__py_34b04080db60.html" class="dropdown-item">pricing.py</a>
+</li>
+            
+<li>
+    <a href="request_context__py_314f99c0701b.html" class="dropdown-item">request_context.py</a>
+</li>
+            
+<li>
+    <a href="runtime_paths__py_32bced7a7d48.html" class="dropdown-item">runtime_paths.py</a>
+</li>
+            
+<li>
+    <a href="session_files__py_ace755accc0b.html" class="dropdown-item active" aria-current="page">session_files.py</a>
+</li>
+            
+<li>
+    <a href="session_logger__py_c804c59c2827.html" class="dropdown-item">session_logger.py</a>
+</li>
+            
+<li>
+    <a href="session_otel__py_fbdad45a12f5.html" class="dropdown-item">session_otel.py</a>
+</li>
+            
+<li>
+    <a href="skill_script_routing__py_5b79a3095b96.html" class="dropdown-item">skill_script_routing.py</a>
+</li>
+            
+<li>
+    <a href="steering__py_f7cabb51f0aa.html" class="dropdown-item">steering.py</a>
+</li>
+            
+<li>
+    <a href="telegram_rich__py_6253ee0673b1.html" class="dropdown-item">telegram_rich.py</a>
+</li>
+            
+<li>
+    <a href="telegram_stream__py_74e405a418bc.html" class="dropdown-item">telegram_stream.py</a>
+</li>
+            
+<li>
+    <a href="tool_loop_policies__py_2ef88f3af777.html" class="dropdown-item">tool_loop_policies.py</a>
+</li>
+            
+<li>
+    <a href="tool_result__py_6c68ed24bee4.html" class="dropdown-item">tool_result.py</a>
+</li>
+            
+<li>
+    <a href="tool_router__py_ae0b5d6aac84.html" class="dropdown-item">tool_router.py</a>
+</li>
+            
+<li>
+    <a href="usage_tracker__py_cc11d01287ca.html" class="dropdown-item">usage_tracker.py</a>
+</li>
+            
+<li>
+    <a href="user_settings__py_b26d420a8905.html" class="dropdown-item">user_settings.py</a>
+</li>
+            
+<li>
+    <a href="utils__py_dd45f3df183d.html" class="dropdown-item">utils.py</a>
+</li>
+            
+<li>
+    <a href="validation__py_cbc74257260f.html" class="dropdown-item">validation.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/evals</a>
+    <ul class="dropdown-menu">
+            
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/judge</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../evals/judge/__init____py_f9daacdd4145.html" class="dropdown-item">__init__.py</a>
+</li>
+            
+<li>
+    <a href="../evals/judge/judge_model__py_2fa0c7233be0.html" class="dropdown-item">judge_model.py</a>
+</li>
+            
+<li>
+    <a href="../evals/judge/turn_runner__py_6a4bd915e743.html" class="dropdown-item">turn_runner.py</a>
+</li>
+    </ul>
+  </li>
+            
+<li>
+    <a href="../evals/conftest__py_a9cd610fac4e.html" class="dropdown-item">conftest.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/examples</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../examples/mcp_server_example__py_97a7ec9c63ee.html" class="dropdown-item">mcp_server_example.py</a>
+</li>
+            
+<li>
+    <a href="../examples/mcp_stdio_client__py_104b0533bb29.html" class="dropdown-item">mcp_stdio_client.py</a>
+</li>
+            
+<li>
+    <a href="../examples/mcp_stdio_server__py_fed73637ff4a.html" class="dropdown-item">mcp_stdio_server.py</a>
+</li>
+    </ul>
+  </li>
+                                    
+  <li class="dropdown-submenu">
+    <a href="#" class="dropdown-item">/scripts</a>
+    <ul class="dropdown-menu">
+            
+<li>
+    <a href="../scripts/mypy_baseline__py_c243dac76c5c.html" class="dropdown-item">mypy_baseline.py</a>
+</li>
+    </ul>
+  </li>
+                                </ul>
+                            </li>
+                            <li class="nav-item">
+                                <a href="../../changes.html" class="nav-link">Изменения</a>
+                            </li>
+                        </ul>
+
+                    <ul class="nav navbar-nav ms-md-auto">
+                        <li class="nav-item">
+                            <a href="#" class="nav-link" data-bs-toggle="modal" data-bs-target="#mkdocs_search_modal">
+                                <i class="fa fa-search"></i> Search
+                            </a>
+                        </li>
+                            <li class="nav-item">
+                                <a rel="prev" href="runtime_paths__py_32bced7a7d48.html" class="nav-link">
+                                    <i class="fa fa-arrow-left"></i> Previous
+                                </a>
+                            </li>
+                            <li class="nav-item">
+                                <a rel="next" href="session_logger__py_c804c59c2827.html" class="nav-link">
+                                    Next <i class="fa fa-arrow-right"></i>
+                                </a>
+                            </li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+
+        <div class="container">
+            <div class="row">
+                    <div class="col-md-3"><div class="navbar-expand-md bs-sidebar hidden-print affix" role="complementary">
+    <div class="navbar-header">
+        <button type="button" class="navbar-toggler collapsed" data-bs-toggle="collapse" data-bs-target="#toc-collapse" title="Table of Contents">
+            <span class="fa fa-angle-down"></span>
+        </button>
+    </div>
+
+    
+    <div id="toc-collapse" class="navbar-collapse collapse card bg-body-tertiary">
+        <ul class="nav flex-column">
+            
+            <li class="nav-item" data-bs-level="1"><a href="#botsession_files" class="nav-link">bot/session_files</a>
+              <ul class="nav flex-column">
+              </ul>
+            </li>
+        </ul>
+    </div>
+</div></div>
+                    <div class="col-md-9" role="main">
+
+<h1 id="botsession_files">bot/session_files</h1>
+<p><em>Источник:</em> <code>bot/session_files.py</code></p>
+<p>Модуль управления файлами сессии: нормализация имён, построение путей в изолированном каталоге сессии, очистка кэша и человекочитаемое форматирование размеров. Предоставляет формирование каталога недавних файлов сессии для промпта и разрешение коротких ссылок <code>F#</code> в локальный путь с повторной загрузкой из Telegram при вытеснении кэша. Реализует двухфазную обработку медиа <code>direct_result</code>: подготовку/регистрацию записей <code>session_files</code> с копированием артефактов и последующее дозаполнение Telegram-идентификаторов по подписям отправленных сообщений. Все пользовательские метаданные санитизируются и обрезаются по лимитам символов и байтов.</p>
+<p>Ключевые структуры данных
+_CONTROL_CHARS_RE — регулярное выражение для поиска управляющих символов (<code>\x00-\x1f</code>, <code>\x7f</code>).
+_UNSAFE_FILENAME_CHARS_RE — регулярное выражение запрещённых в имени файла символов <code>&lt;&gt;:"/\|?*</code>.
+_WHITESPACE_RE — регулярное выражение последовательностей пробельных символов для схлопывания.
+_SHORT_ID_RE — регулярное выражение короткого идентификатора файла вида <code>F&lt;число&gt;</code> (регистронезависимо).
+_CAPTION_LEAD_ID_RE — регулярное выражение ведущего <code>F#</code> в подписи сообщения.
+_MAX_FILENAME_LEN — максимальная длина имени файла в символах (120).
+_MAX_EXTENSION_LEN — максимальная длина сохраняемого расширения (20).
+_MAX_SUMMARY_LEN — максимальная длина описания файла в каталоге (140).
+_MAX_CAPTION_LEN — максимальная длина подписи Telegram (1024).
+_MAX_STORED_NAME_BYTES — максимальный размер имени на диске в байтах UTF-8 (255).
+_PREFIX_RESERVE_BYTES — резерв байтов под префикс короткого идентификатора (16).
+staged (list[dict[str, Any]]) — результат подготовки: элементы с ключами <code>short_id</code> и <code>kind</code> для последующего backfill.
+session_file row (dict[str, Any]) — запись БД файла сессии с полями <code>short_id</code>, <code>local_path</code>, <code>telegram_file_id</code>, <code>file_name</code>, <code>size_bytes</code>.</p>
+<hr />
+<p>_sanitize_catalog_text(value: Any, max_len: int | None = None) -&gt; str
+Санитизирует произвольное значение в однострочный текст каталога с обрезкой по длине.
+Аргументы
+value — исходное значение метаданных; <code>None</code> трактуется как пустая строка.
+max_len — предельная длина; при превышении текст усекается с суффиксом <code>...</code> (при <code>max_len &lt;= 3</code> — жёсткая обрезка).
+Возвращает
+Строку без управляющих символов и с нормализованными пробелами.</p>
+<hr />
+<p>_truncate_utf8(text: str, max_bytes: int) -&gt; str
+Обрезает строку по байтам UTF-8, не разрезая символ.
+Аргументы
+text — исходная строка.
+max_bytes — предельный размер в байтах; отрицательные значения приводятся к нулю.
+Возвращает
+Строку, укладывающуюся в заданный байтовый лимит.</p>
+<hr />
+<p>safe_session_file_name(raw_name: str | None, fallback: str = "file", *, max_bytes: int = _MAX_STORED_NAME_BYTES - _PREFIX_RESERVE_BYTES) -&gt; str
+Нормализует пользовательское имя файла для безопасного хранения в каталоге сессии.
+Аргументы
+raw_name — исходное имя, возможно с путевыми分隔ителями и запрещёнными символами.
+fallback — имя по умолчанию, если результат оказался пустым или равен <code>.</code>/<code>..</code>.
+max_bytes — предельный размер имени в байтах UTF-8 с учётом префикса.
+Возвращает
+Безопасное имя файла с сохранённым коротким расширением либо без него.</p>
+<hr />
+<p>session_file_path(session_id: str, short_id: str, file_name: str | None, *, storage_root: str | Path | None = None) -&gt; Path
+Создаёт каталог файлов сессии при необходимости и возвращает путь для записи файла.
+Аргументы
+session_id — идентификатор сессии, определяющий подкаталог.
+short_id — короткий идентификатор, используемый как префикс имени (по умолчанию <code>F0</code>).
+file_name — исходное имя файла для нормализации.
+storage_root — корень хранилища плагина; <code>None</code> означает значение по умолчанию.
+Возвращает
+Путь вида <code>&lt;workspace&gt;/&lt;SHORT_ID&gt;_&lt;safe_name&gt;</code>.
+Исключения
+ValueError — если разрешённый путь сессии выходит за пределы корня файлов (path escape).</p>
+<hr />
+<p>cleanup_session_files_dir(session_id: str, *, storage_root: str | Path | None = None) -&gt; None
+Удаляет каталог кэшированных файлов удалённой сессии.
+Аргументы
+session_id — идентификатор сессии; пустое значение игнорируется.
+storage_root — корень хранилища плагина.
+Возвращает
+Ничего; при небезопасном пути или отсутствии каталога операция пропускается, ошибки удаления игнорируются.</p>
+<hr />
+<p>format_size_human(size_bytes: int | None) -&gt; str
+Форматирует размер в байтах в компактную человекочитаемую строку.
+Аргументы
+size_bytes — размер файла; <code>None</code>, отрицательные и непреобразуемые значения дают пустую строку.
+Возвращает
+Строку вида <code>123 B</code>, <code>1.5 KB</code>, <code>2.0 MB</code> или <code>3.1 GB</code>.</p>
+<hr />
+<p>format_session_files_catalog(files: list[dict[str, Any]], *, max_items: int = 15) -&gt; str
+Формирует компактный блок каталога недавних файлов сессии для внедрения в промпт.
+Аргументы
+files — список записей файлов сессии с метаданными <code>short_id</code>, <code>kind</code>, <code>origin</code>, <code>parent_short_id</code>, <code>file_name</code>, <code>size_bytes</code>, <code>summary</code>.
+max_items — максимальное число последних записей; при значении <code>&lt;= 0</code> возвращается пустая строка.
+Возвращает
+Многострочный текст каталога с предупреждением о недоверенности метаданных либо пустую строку.</p>
+<hr />
+<p>async resolve_effective_session_id(helper: Any, *, request_context: Any = None, kwargs_session_id: str | None = None, chat_id: int | None = None) -&gt; str | None
+Определяет действующий session_id с приоритетом request_context над kwargs и активной сессией чата.
+Аргументы
+helper — объект-помощник, возможно содержащий атрибут <code>db</code>.
+request_context — контекст запроса с атрибутом <code>session_id</code>.
+kwargs_session_id — session_id, переданный в аргументах вызова.
+chat_id — идентификатор чата для поиска активной сессии в БД.
+Возвращает
+Строковый session_id либо <code>None</code>, если он не определён.</p>
+<hr />
+<p>async resolve_session_file_path(helper: Any, file_ref: str | None, *, session_id: str | None = None, chat_id: int | None = None, storage_root: str | Path | None = None) -&gt; str | None
+Разрешает ссылку <code>F#</code> в локальный путь файла, при вытеснении кэша повторно скачивая его из Telegram.
+Аргументы
+helper — помощник с <code>db</code>, <code>download_file_as_bytes</code> и опциональным <code>config</code>.
+file_ref — ссылка вида <code>F&lt;число&gt;</code> или обычный путь/значение, возвращаемое без изменений.
+session_id — идентификатор сессии; при отсутствии определяется по <code>chat_id</code>.
+chat_id — идентификатор чата для разрешения сессии.
+storage_root — корень хранилища; при <code>None</code> берётся <code>config["plugin_storage_root"]</code>.
+Возвращает
+Локальный путь к файлу либо исходное значение <code>file_ref</code>, если оно не является ссылкой <code>F#</code>.
+Исключения
+FileNotFoundError — запись не найдена, отсутствует БД или session_id, нет методов доступа, невозможно скачать файл, получено пустое содержимое либо нет ни кэша, ни <code>telegram_file_id</code>.</p>
+<hr />
+<p>_extract_payload_value(payload: dict[str, Any]) -&gt; Any
+Извлекает первое непустое значение источника медиа из payload.
+Аргументы
+payload — словарь <code>direct_result</code> или артефакта.
+Возвращает
+Значение одного из ключей <code>value</code>, <code>file_path</code>, <code>path</code>, <code>output_path</code>, <code>artifact_path</code>, <code>url</code> либо <code>None</code>.</p>
+<hr />
+<p>_format_caption_with_short_id(existing_caption: Any, short_id: str) -&gt; str
+Формирует подпись с ведущим коротким идентификатором, не дублируя уже присутствующий.
+Аргументы
+existing_caption — исходная подпись, возможно пустая.
+short_id — короткий идентификатор файла для префикса.
+Возвращает
+Подпись вида <code>F# — текст</code>, обрезанную до <code>_MAX_CAPTION_LEN</code>.</p>
+<hr />
+<p>async prepare_direct_result_session_files(db: Any, response: Any, *, session_id: str | None, chat_id: int | None, user_id: int | None, storage_root: str | Path | None = None, scope: str | None = None) -&gt; list[dict[str, Any]]
+Регистрирует и кэширует медиафайлы <code>direct_result</code> в <code>session_files</code> до отправки пользователю.
+Аргументы
+db — объект БД с методами <code>register_session_file_async</code> и <code>update_session_file_fields_async</code>.
+response — распарсенный ответ инструмента; строки и не-словари пропускаются.
+session_id — идентификатор сессии для регистрации записей.
+chat_id — идентификатор чата.
+user_id — идентификатор пользователя.
+storage_root — корень хранилища для копирования артефактов и проверки допустимости пути.
+scope — ключ области видимости; при <code>None</code> вычисляется через <code>compute_scope_key</code>.
+Возвращает
+Список подготовленных элементов <code>{"short_id", "kind"}</code>; мутирует payload, добавляя <code>session_file_short_id</code> и подпись с <code>F#</code>.
+Исключения
+Ошибки регистрации и копирования перехватываются и логируются как предупреждения, обработка продолжается.</p>
+<hr />
+<p>_extract_sent_media_file_id(message: Any) -&gt; str | None
+Извлекает Telegram file_id из отправленного сообщения с медиа.
+Аргументы
+message — объект сообщения с атрибутами <code>photo</code>, <code>document</code> или <code>animation</code>.
+Возвращает
+<code>file_id</code> последнего размера фото, документа или анимации; иначе <code>None</code>.</p>
+<hr />
+<p>_normalize_short_id(value: Any) -&gt; str | None
+Нормализует короткое имя файла к каноническому виду <code>F&lt;число&gt;</code>.
+Аргументы
+value — исходное значение идентификатора.
+Возвращает
+Канонический идентификатор либо <code>None</code>, если формат не распознан.</p>
+<hr />
+<p>_match_short_id_from_caption(caption: Any, pending: dict[str, str]) -&gt; str | None
+Находит ведущий <code>F#</code> в подписи отправленного сообщения среди ожидающих записей.
+Аргументы
+caption — подпись отправленного сообщения.
+pending — отображение нормализованных идентификаторов в исходные значения.
+Возвращает
+Совпавший нормализованный идентификатор либо <code>None</code> при отсутствии уверенного совпадения.</p>
+<hr />
+<p>async finalize_direct_result_session_files(db: Any, session_id: str | None, staged: list[dict[str, Any]], sent_messages: list[Any]) -&gt; None
+Дозаполняет <code>telegram_file_id</code> и <code>telegram_message_id</code> для подготовленных файлов <code>direct_result</code>.
+Аргументы
+db — объект БД с методом <code>update_session_file_fields_async</code>.
+session_id — идентификатор сессии.
+staged — результат подготовки со <code>short_id</code> и <code>kind</code>.
+sent_messages — отправленные сообщения (список, кортеж или одиночный объект).
+Возвращает
+Ничего; при отсутствии данных или метода обновления выход выполняется сразу, несопоставленные идентификаторы логируются предупреждением.
+Исключения
+Ошибки обновления отдельных записей перехватываются и логируются как предупреждения.</p></div>
+            </div>
+        </div>
+
+        <footer class="col-md-12">
+            <hr>
+            <p>Documentation built with <a href="https://www.mkdocs.org/">MkDocs</a>.</p>
+        </footer>
+        <script src="../../js/bootstrap.bundle.min.js"></script>
+        <script>
+            var base_url = "../..",
+                shortcuts = {"help": 191, "next": 78, "previous": 80, "search": 83};
+        </script>
+        <script src="../../js/base.js"></script>
+        <script src="../../search/main.js"></script>
+
+        <div class="modal" id="mkdocs_search_modal" tabindex="-1" role="dialog" aria-labelledby="searchModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="searchModalLabel">Search</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p>From here you can search these documents. Enter your search terms below.</p>
+                <form>
+                    <div class="form-group">
+                        <input type="search" class="form-control" placeholder="Search..." id="mkdocs-search-query" title="Type search term here">
+                    </div>
+                </form>
+                <div id="mkdocs-search-results" data-no-results-text="No results found"></div>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div><div class="modal" id="mkdocs_keyboard_modal" tabindex="-1" role="dialog" aria-labelledby="keyboardModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h4 class="modal-title" id="keyboardModalLabel">Keyboard Shortcuts</h4>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+              <table class="table">
+                <thead>
+                  <tr>
+                    <th style="width: 20%;">Keys</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td class="help shortcut"><kbd>?</kbd></td>
+                    <td>Open this help</td>
+                  </tr>
+                  <tr>
+                    <td class="next shortcut"><kbd>n</kbd></td>
+                    <td>Next page</td>
+                  </tr>
+                  <tr>
+                    <td class="prev shortcut"><kbd>p</kbd></td>
+                    <td>Previous page</td>
+                  </tr>
+                  <tr>
+                    <td class="search shortcut"><kbd>s</kbd></td>
+                    <td>Search</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="modal-footer">
+            </div>
+        </div>
+    </div>
+</div>
+
+    </body>
+</html>
