@@ -487,7 +487,7 @@ Hindsight включается автоматически, когда задан
 | `HINDSIGHT_DYNAMIC_RECALL` | `false` | bool | Добавлять эфемерный recall под конкретный запрос — после того, как базовая память в сессии уже есть. |
 | `HINDSIGHT_DYNAMIC_RECALL_MAX_TOKENS` | `1024` | int | Максимум токенов для динамического recall. |
 | `HINDSIGHT_RETRIEVAL_GATE_ENABLED` | `true` | bool | Спрашивать лёгкую модель, нужна ли долговременная память на этом ходу, пропуская recall для приветствий, благодарностей и вопросов, на которые отвечает текущий чат. Fail-open: любая ошибка гейта трактуется как «делать recall». Задайте `LIGHT_MODEL`, иначе гейт падает на `OPENAI_MODEL` и тратит больше, чем экономит. |
-| `HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS` | `3.0` | float | Таймаут вызова гейта; по истечении recall выполняется. |
+| `HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS` | `5.0` | float | Таймаут вызова гейта; по истечении recall выполняется. |
 | `HINDSIGHT_RETRIEVAL_GATE_MAX_TOKENS` | `600` | int | Лимит выходных токенов для JSON-вердикта гейта. |
 | `HINDSIGHT_BURST_ENABLED` | `true` | bool | Сбрасывать накопленные ходы в retain-задачу посреди сессии, не дожидаясь удаления сессии. |
 | `HINDSIGHT_BURST_MAX_TURNS` | `10` | int | Число ходов, при котором срабатывает burst-сброс. |

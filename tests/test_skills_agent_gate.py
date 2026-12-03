@@ -364,6 +364,25 @@ async def test_should_force_non_stream_first_turn_returns_false_when_plan_exists
 
 
 @pytest.mark.asyncio
+async def test_should_force_non_stream_first_turn_reads_plan_off_event_loop_thread():
+    import threading
+
+    helper, _ = _make_helper(tasks=[])
+    plugin = helper.plugin_manager.get_plugin("agent_tools")
+    seen_threads = []
+    original = plugin.get_plan_tasks
+
+    def _recording_get_plan_tasks(**kwargs):
+        seen_threads.append(threading.get_ident())
+        return original(**kwargs)
+
+    plugin.get_plan_tasks = _recording_get_plan_tasks
+
+    assert await helper.should_force_non_stream_first_turn_async(42, 7) is True
+    assert seen_threads and threading.get_ident() not in seen_threads
+
+
+@pytest.mark.asyncio
 async def test_should_force_non_stream_first_turn_false_in_other_modes():
     helper, _ = _make_helper(mode_key="default")
     assert await helper.should_force_non_stream_first_turn_async(42, 7) is False

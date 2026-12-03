@@ -205,7 +205,7 @@ class BusyStatusMessage:
                     get_reply_to_message_id(self.config, self.update)
                     if self.config is not None else None
                 ),
-                text=self._text(),
+                text=await self._text(),
             )
             return True
         except Exception as e:
@@ -213,7 +213,7 @@ class BusyStatusMessage:
             return False
 
     async def _edit(self):
-        text = self._text()
+        text = await self._text()
         if text == self._last_text:
             return
         try:
@@ -227,23 +227,24 @@ class BusyStatusMessage:
         except Exception as e:
             logging.warning("Failed to edit busy status message error=%s", log_exception_shape(e))
 
-    def _text(self) -> str:
+    async def _text(self) -> str:
         elapsed_seconds = max(0, int(time.monotonic() - self._started_at))
         minutes, seconds = divmod(elapsed_seconds, 60)
         bot_language = (self.config or {}).get("bot_language", "en")
         elapsed_label = localized_text("busy_status_elapsed", bot_language)
         header = f"{self.description}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
-        plan_lines = self._plan_lines()
+        plan_lines = await self._plan_lines()
         if not plan_lines:
             return header
         return header + f"\n\n📋 {localized_text('busy_status_plan', bot_language)}:\n" + "\n".join(plan_lines)
 
-    def _plan_lines(self) -> list[str]:
+    async def _plan_lines(self) -> list[str]:
         provider = self.plan_provider
         if not callable(provider):
             return []
         try:
-            tasks = provider() or []
+            # Провайдер плана читает SQLite синхронно — не блокируем event loop
+            tasks = await asyncio.to_thread(provider) or []
         except Exception as exc:
             logging.debug("plan_provider raised error=%s", log_exception_shape(exc))
             return []

@@ -410,6 +410,7 @@ async def test_retrieval_gate_timeout_fails_open(caplog):
     assert new is not None
     assert plugin.client.recall_calls
     assert any("Hindsight retrieval gate failed" in r.message for r in caplog.records)
+    assert any("TimeoutError" in r.getMessage() for r in caplog.records)
 
 
 async def test_retrieval_gate_records_session_log_event():

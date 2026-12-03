@@ -357,23 +357,6 @@ class ChiefPlugin(Plugin):
                 }
                 data = await _fetch(relaxed_params)
 
-            if not data.get('hits'):
-                logging.warning("No recipes found, falling back to random healthy recipes")
-                # Ничего не нашли по ингредиентам — отдаём случайные рецепты
-                simplified_params = {
-                    "type": "public",
-                    "app_id": self.edamam_app_id,
-                    "app_key": self.edamam_app_key,
-                    "q": "healthy",
-                    "field": ["label", "url", "ingredientLines", "totalTime", "cuisineType", "image"],
-                    "random": "true"
-                }
-                if query_params.get("health"):
-                    simplified_params["health"] = list(query_params["health"])
-                if query_params.get("excluded"):
-                    simplified_params["excluded"] = list(query_params["excluded"])
-                data = await _fetch(simplified_params)
-
             recipes = data.get('hits', [])
             logging.info(f"Found {len(recipes)} recipes")
             
@@ -387,6 +370,29 @@ class ChiefPlugin(Plugin):
         except aiohttp.ClientError as e:
             logging.error("Error searching recipes: %s", self._sanitize_error(e))
             raise
+
+    @staticmethod
+    def _rank_by_ingredients(hits: List, ingredients: List[str]) -> List:
+        """Оставляет рецепты, где есть хотя бы один продукт пользователя,
+        и сортирует их по числу совпавших продуктов."""
+        wanted = [
+            [word for word in str(item).lower().split() if len(word) >= 3]
+            for item in ingredients
+            if str(item).strip() and not str(item).strip().startswith("-")
+        ]
+        wanted = [words for words in wanted if words]
+        if not wanted:
+            return hits
+
+        scored = []
+        for hit in hits:
+            lines = (hit.get('recipe') or {}).get('ingredientLines') or []
+            text = " ".join(str(line) for line in lines).lower()
+            score = sum(1 for words in wanted if any(word in text for word in words))
+            if score:
+                scored.append((score, hit))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return [hit for _, hit in scored]
 
     async def _enhance_recipe(self, recipe, user_query, helper, user_id):
         prompt = f"""Enhance recipe with:
@@ -603,9 +609,16 @@ class ChiefPlugin(Plugin):
                 
                 # Search recipes
                 results = await self._search_recipes(params)
+                results = self._rank_by_ingredients(results, params.get('ingredients') or [])
                 
                 if not results:
-                    return {"result": "К сожалению, не удалось найти подходящие рецепты. Попробуйте изменить параметры поиска."}
+                    # Ничего не отправляем в чат сам — модель ответит пользователю своими словами
+                    return {
+                        "result": (
+                            "В базе Edamam не нашлось рецептов с продуктами пользователя. "
+                            "Ответь пользователю сам: предложи блюдо из его продуктов."
+                        )
+                    }
                 
                 # Process and enhance results in parallel
                 top_recipes = [hit['recipe'] for hit in results[:3]]

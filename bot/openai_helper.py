@@ -2292,7 +2292,8 @@ class OpenAIHelper:
             return False
         if not self._skills_agent_gate_enabled_for_mode():
             return False
-        return not self._skills_agent_has_plan(chat_id, user_id, session_id)
+        # Чтение плана идёт в SQLite синхронно — уводим его из event loop
+        return not await asyncio.to_thread(self._skills_agent_has_plan, chat_id, user_id, session_id)
 
     async def prepare_chat_mode(self, chat_id, query, user_id, session_id=None, conversation_state_key=None):
         """Load and choose the first-turn mode before deciding whether to stream."""

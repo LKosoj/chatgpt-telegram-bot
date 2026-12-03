@@ -480,7 +480,7 @@ Hindsight is auto-enabled when both `HINDSIGHT_BASE_URL` and
 | `HINDSIGHT_DYNAMIC_RECALL` | `false` | bool | Add per-request ephemeral recall after baseline memory exists in the session. |
 | `HINDSIGHT_DYNAMIC_RECALL_MAX_TOKENS` | `1024` | int | Max tokens for dynamic recall. |
 | `HINDSIGHT_RETRIEVAL_GATE_ENABLED` | `true` | bool | Ask the light model whether a turn needs long-term memory at all, skipping recall for greetings, thanks, and questions answerable from the current chat. Fail-open: any gate failure resolves to recalling. Set `LIGHT_MODEL`, or the gate falls back to `OPENAI_MODEL` and costs more than it saves. |
-| `HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS` | `3.0` | float | Timeout for the gate call; on expiry the recall proceeds. |
+| `HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS` | `5.0` | float | Timeout for the gate call; on expiry the recall proceeds. |
 | `HINDSIGHT_RETRIEVAL_GATE_MAX_TOKENS` | `600` | int | Max output tokens for the gate's JSON verdict. |
 | `HINDSIGHT_BURST_ENABLED` | `true` | bool | Flush accumulated turns into a retain job mid-session instead of waiting for session deletion. |
 | `HINDSIGHT_BURST_MAX_TURNS` | `10` | int | Turn count that triggers a burst flush. |

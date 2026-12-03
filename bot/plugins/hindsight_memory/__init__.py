@@ -164,7 +164,7 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
         # whether a recall is worth doing at all. Plugin-only config — not mirrored
         # into openai.config below (nothing outside this plugin reads it).
         self.config.setdefault('hindsight_retrieval_gate_enabled', env_bool('HINDSIGHT_RETRIEVAL_GATE_ENABLED', True))
-        self.config.setdefault('hindsight_retrieval_gate_timeout_seconds', float(env.get('HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS', '3.0')))
+        self.config.setdefault('hindsight_retrieval_gate_timeout_seconds', float(env.get('HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS', '5.0')))
         self.config.setdefault('hindsight_retrieval_gate_max_tokens', int(env.get('HINDSIGHT_RETRIEVAL_GATE_MAX_TOKENS', '600')))
         # Turn-buffer burst extraction: accumulate turns mid-conversation and flush
         # them into the same finalize-job queue used by session-close, instead of
@@ -515,7 +515,7 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
         decision = True
         reason = ""
         try:
-            timeout = float(self.config.get('hindsight_retrieval_gate_timeout_seconds', 3.0))
+            timeout = float(self.config.get('hindsight_retrieval_gate_timeout_seconds', 5.0))
             max_tokens = int(self.config.get('hindsight_retrieval_gate_max_tokens', 600))
             gate_query = self._truncate_query_for_recall(query)
             usage_scope_factory = getattr(self.openai, "usage_recording_scope", None)
@@ -548,7 +548,10 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
             decision = bool(data["retrieve"])
             reason = str(data.get("reason") or "")
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Hindsight retrieval gate failed, defaulting to retrieve: %s", exc)
+            logger.warning(
+                "Hindsight retrieval gate failed, defaulting to retrieve: %s: %s",
+                type(exc).__name__, exc,
+            )
             decision = True
             reason = str(exc)
 

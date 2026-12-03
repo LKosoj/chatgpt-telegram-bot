@@ -341,16 +341,12 @@ async def test_chief_does_not_leak_credentials_on_http_response_error(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_search_recipes_fallback_preserves_excluded_ingredients(monkeypatch):
+async def test_search_recipes_does_not_fall_back_to_random_recipes(monkeypatch):
     monkeypatch.setenv("EDAMAM_APP_ID", "id")
     monkeypatch.setenv("EDAMAM_APP_KEY", "key")
     plugin = ChiefPlugin()
 
-    responses = [
-        {"hits": []},
-        {"hits": []},
-        {"hits": [{"recipe": {"label": "Safe Dish", "url": "https://u", "ingredientLines": []}}]},
-    ]
+    responses = [{"hits": []}, {"hits": []}]
     calls = []
 
     class _SeqSession:
@@ -369,18 +365,55 @@ async def test_search_recipes_fallback_preserves_excluded_ingredients(monkeypatc
         "dietary_restrictions": ["dairy-free"],
     })
 
-    assert len(hits) == 1
-    assert len(calls) == 3
-    assert calls[1]["q"] == "chicken"
-    assert "time" not in calls[1]
-    assert "mealType" not in calls[1]
-    assert calls[2]["q"] == "healthy"
-    assert calls[2]["excluded"] == ["peanuts", "shellfish"]
-    assert calls[2]["health"] == ["dairy-free"]
+    assert hits == []
+    assert len(calls) == 2
+    assert all(call["q"] == "chicken" for call in calls)
+    assert calls[1]["excluded"] == ["peanuts", "shellfish"]
+    assert calls[1]["health"] == ["dairy-free"]
+
+
+def test_rank_by_ingredients_drops_unrelated_and_sorts_by_matches():
+    def hit(label, lines):
+        return {"recipe": {"label": label, "ingredientLines": lines}}
+
+    hits = [
+        hit("Salad", ["2 tomatoes", "olive oil"]),
+        hit("Potatoes", ["1 kg potatoes"]),
+        hit("Turkey Bake", ["1 lb ground turkey", "3 potatoes", "1 cup sour cream"]),
+    ]
+
+    ranked = ChiefPlugin._rank_by_ingredients(
+        hits, ["turkey", "potato", "sour cream", "-peanuts"]
+    )
+
+    assert [h["recipe"]["label"] for h in ranked] == ["Turkey Bake", "Potatoes"]
 
 
 @pytest.mark.asyncio
-async def test_search_recipes_relaxes_time_and_meal_type_before_random(monkeypatch):
+async def test_get_recipe_lets_model_answer_when_no_recipe_matches(monkeypatch):
+    monkeypatch.setenv("EDAMAM_APP_ID", "id")
+    monkeypatch.setenv("EDAMAM_APP_KEY", "key")
+    plugin = ChiefPlugin()
+
+    async def _fake_search(_params):
+        return [{"recipe": {"label": "Salad", "url": "https://u", "ingredientLines": ["2 tomatoes"]}}]
+
+    monkeypatch.setattr(plugin, "_search_recipes", _fake_search)
+    helper = _FakeHelper(json.dumps({
+        "ingredients": ["turkey", "potato"],
+        "max_time": 60,
+        "meal_type": "dinner",
+        "dietary_restrictions": [],
+    }))
+
+    result = await plugin.execute("get_recipe", helper=helper, query="индейка с картошкой", user_id=1)
+
+    assert "direct_result" not in result
+    assert "Edamam" in result["result"]
+
+
+@pytest.mark.asyncio
+async def test_search_recipes_relaxes_time_and_meal_type(monkeypatch):
     monkeypatch.setenv("EDAMAM_APP_ID", "id")
     monkeypatch.setenv("EDAMAM_APP_KEY", "key")
     plugin = ChiefPlugin()
