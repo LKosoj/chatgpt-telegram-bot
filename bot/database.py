@@ -16,7 +16,10 @@ from datetime import datetime
 from types import FrameType
 import yaml
 
+from .session_files import cleanup_session_files_dir
+
 logger = logging.getLogger(__name__)
+_UNSET = object()
 _DB_HANDLE_TRANSACTION_LOCK_BYPASS = contextvars.ContextVar(
     "db_handle_transaction_lock_bypass",
     default=False,
@@ -618,6 +621,37 @@ class Database:
                 cursor.execute('''
                     CREATE INDEX IF NOT EXISTS idx_images_user_chat_created
                     ON images(user_id, chat_id, created_at)
+                ''')
+
+                # Таблица единого каталога файлов текущей сессии
+                cursor.execute('''
+                    CREATE TABLE IF NOT EXISTS session_files (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        short_id TEXT NOT NULL,
+                        session_id TEXT NOT NULL,
+                        chat_id INTEGER NOT NULL,
+                        user_id INTEGER NOT NULL,
+                        kind TEXT NOT NULL,
+                        origin TEXT NOT NULL,
+                        parent_short_id TEXT,
+                        telegram_file_id TEXT,
+                        telegram_message_id INTEGER,
+                        local_path TEXT,
+                        file_name TEXT,
+                        mime_type TEXT,
+                        size_bytes INTEGER,
+                        summary TEXT,
+                        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        UNIQUE (session_id, short_id)
+                    )
+                ''')
+                cursor.execute('''
+                    CREATE INDEX IF NOT EXISTS idx_session_files_session_id_id
+                    ON session_files(session_id, id)
+                ''')
+                cursor.execute('''
+                    CREATE INDEX IF NOT EXISTS idx_session_files_chat_msg
+                    ON session_files(chat_id, telegram_message_id, session_id)
                 ''')
 
                 self._apply_schema_migrations(cursor)
@@ -1498,18 +1532,45 @@ class Database:
             value = 5
         return max(1, value)
 
+    @staticmethod
+    def _cleanup_session_files_dirs(session_ids: List[str]) -> None:
+        for sid in session_ids:
+            if not sid:
+                continue
+            try:
+                cleanup_session_files_dir(sid)
+            except Exception as exc:
+                logger.warning("Failed to cleanup session files dir for session_id=%s: %s", sid, exc)
+
     def delete_sessions_by_ids(self, user_id: int, session_ids: List[str]) -> bool:
         if not session_ids:
             return True
         try:
-            with self.get_connection() as conn:
+            owned_session_ids: List[str] = []
+            with self.transaction() as conn:
                 cursor = conn.cursor()
                 placeholders = ",".join("?" for _ in session_ids)
                 cursor.execute(
-                    f"DELETE FROM conversation_context WHERE user_id = ? AND session_id IN ({placeholders})",
-                    (user_id, *session_ids)
+                    f"SELECT session_id FROM conversation_context WHERE user_id = ? AND session_id IN ({placeholders})",
+                    (user_id, *session_ids),
                 )
-                return cursor.rowcount == len(session_ids)
+                owned_session_ids = [row["session_id"] for row in cursor.fetchall()]
+                if owned_session_ids:
+                    owned_placeholders = ",".join("?" for _ in owned_session_ids)
+                    cursor.execute(
+                        f"DELETE FROM session_files WHERE session_id IN ({owned_placeholders})",
+                        tuple(owned_session_ids),
+                    )
+                    cursor.execute(
+                        f"DELETE FROM conversation_context WHERE user_id = ? AND session_id IN ({owned_placeholders})",
+                        (user_id, *owned_session_ids),
+                    )
+                    deleted = cursor.rowcount == len(session_ids)
+                else:
+                    deleted = False
+            if owned_session_ids:
+                self._cleanup_session_files_dirs(owned_session_ids)
+            return deleted
         except sqlite3.Error as e:
             logger.error(f"Ошибка при удалении сессий: {e}")
             return False
@@ -1592,6 +1653,7 @@ class Database:
                         active_context = {}
                     system_message = self.get_mode_from_context(active_context)
 
+                pruned_session_ids: List[str] = []
                 if prune_old_sessions:
                     # Plugin subscribers receive ``on_session_before_delete`` from
                     # the bot before ``create_session`` is invoked; here we just prune.
@@ -1601,9 +1663,14 @@ class Database:
                         max_sessions=max_sessions,
                     ):
                         cursor.execute(
+                            "DELETE FROM session_files WHERE session_id = ?",
+                            (old_session_id,),
+                        )
+                        cursor.execute(
                             "DELETE FROM conversation_context WHERE user_id = ? AND session_id = ?",
                             (user_id, old_session_id),
                         )
+                        pruned_session_ids.append(old_session_id)
 
                 cursor.execute("""
                     UPDATE conversation_context
@@ -1630,6 +1697,9 @@ class Database:
                     now,
                     model,
                 ))
+
+            if pruned_session_ids:
+                self._cleanup_session_files_dirs(pruned_session_ids)
 
             logger.info(f"Создана сессия {new_session_id} для пользователя {user_id}")
             return new_session_id
@@ -1855,10 +1925,22 @@ class Database:
             # reentrant get_connection(); это закрывает гонку, при которой
             # параллельная корутина видит промежуточное «активной сессии нет».
             with self.transaction() as conn:
+                cursor = conn.cursor()
+                cursor.execute(
+                    "SELECT 1 FROM conversation_context WHERE user_id = ? AND session_id = ? LIMIT 1",
+                    (user_id, session_id),
+                )
+                if cursor.fetchone() is None:
+                    return
+
                 session_count = self.count_user_sessions(user_id)
 
                 if session_count == 1:
-                    new_session_id = self.create_session(user_id, openai_helper=openai_helper)
+                    new_session_id = self.create_session(
+                        user_id,
+                        openai_helper=openai_helper,
+                        prune_old_sessions=False,
+                    )
                     if not new_session_id:
                         raise RuntimeError(
                             f"Не удалось создать новую сессию для пользователя {user_id}"
@@ -1879,11 +1961,16 @@ class Database:
                         )
                     self.switch_active_session(user_id, new_session_id)
 
-                cursor = conn.cursor()
+                cursor.execute(
+                    "DELETE FROM session_files WHERE session_id = ?",
+                    (session_id,),
+                )
                 cursor.execute('''
                     DELETE FROM conversation_context
                     WHERE user_id = ? AND session_id = ?
                 ''', (user_id, session_id))
+
+            self._cleanup_session_files_dirs([session_id])
 
         except Exception as e:
             logger.error(f'Ошибка удаления сессии: {e}', exc_info=True)
@@ -1953,6 +2040,307 @@ class Database:
         except Exception as e:
             logger.error(f'Error getting session details: {e}', exc_info=True)
             return None
+
+    def register_session_file(
+        self,
+        session_id: str,
+        chat_id: int,
+        user_id: int,
+        kind: str,
+        origin: str,
+        *,
+        parent_short_id: Optional[str] = None,
+        telegram_file_id: Optional[str] = None,
+        telegram_message_id: Optional[int] = None,
+        local_path: Optional[str] = None,
+        file_name: Optional[str] = None,
+        mime_type: Optional[str] = None,
+        size_bytes: Optional[int] = None,
+        summary: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        with self.transaction() as conn:
+            cursor = conn.cursor()
+            if telegram_message_id is not None and telegram_file_id is not None:
+                cursor.execute(
+                    """
+                    SELECT * FROM session_files
+                    WHERE session_id = ?
+                      AND chat_id = ?
+                      AND telegram_message_id = ?
+                      AND telegram_file_id = ?
+                    LIMIT 1
+                    """,
+                    (session_id, chat_id, telegram_message_id, telegram_file_id),
+                )
+                existing = cursor.fetchone()
+                if existing is not None:
+                    return dict(existing)
+
+            cursor.execute(
+                """
+                SELECT COALESCE(MAX(CAST(SUBSTR(short_id, 2) AS INTEGER)), 0)
+                FROM session_files
+                WHERE session_id = ?
+                """,
+                (session_id,),
+            )
+            max_num = int(cursor.fetchone()[0] or 0)
+            short_id = f"F{max_num + 1}"
+            normalized_parent = (
+                parent_short_id.strip().upper()
+                if isinstance(parent_short_id, str) and parent_short_id.strip()
+                else None
+            )
+            cursor.execute(
+                """
+                INSERT INTO session_files (
+                    short_id,
+                    session_id,
+                    chat_id,
+                    user_id,
+                    kind,
+                    origin,
+                    parent_short_id,
+                    telegram_file_id,
+                    telegram_message_id,
+                    local_path,
+                    file_name,
+                    mime_type,
+                    size_bytes,
+                    summary
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    short_id,
+                    session_id,
+                    chat_id,
+                    user_id,
+                    kind,
+                    origin,
+                    normalized_parent,
+                    telegram_file_id,
+                    telegram_message_id,
+                    local_path,
+                    file_name,
+                    mime_type,
+                    size_bytes,
+                    summary,
+                ),
+            )
+            row_id = cursor.lastrowid
+            cursor.execute("SELECT * FROM session_files WHERE id = ?", (row_id,))
+            row = cursor.fetchone()
+            return dict(row)
+
+    def update_session_file_fields(
+        self,
+        session_id: str,
+        short_id: str,
+        *,
+        local_path: Any = _UNSET,
+        summary: Any = _UNSET,
+        size_bytes: Any = _UNSET,
+        telegram_message_id: Any = _UNSET,
+        telegram_file_id: Any = _UNSET,
+    ) -> bool:
+        updates: List[str] = []
+        params: List[Any] = []
+        for column, value in (
+            ("local_path", local_path),
+            ("summary", summary),
+            ("size_bytes", size_bytes),
+            ("telegram_message_id", telegram_message_id),
+            ("telegram_file_id", telegram_file_id),
+        ):
+            if value is not _UNSET:
+                updates.append(f"{column} = ?")
+                params.append(value)
+        if not updates:
+            return False
+
+        normalized_short_id = str(short_id or "").strip().upper()
+        if not normalized_short_id:
+            return False
+
+        params.extend([session_id, normalized_short_id])
+        with self.transaction() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"UPDATE session_files SET {', '.join(updates)} WHERE session_id = ? AND short_id = ?",
+                tuple(params),
+            )
+            return cursor.rowcount > 0
+
+    def get_session_file_by_short_id(
+        self,
+        session_id: str,
+        short_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        normalized_short_id = str(short_id or "").strip().upper()
+        if not session_id or not normalized_short_id:
+            return None
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT * FROM session_files
+                WHERE session_id = ? AND short_id = ?
+                LIMIT 1
+                """,
+                (session_id, normalized_short_id),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row is not None else None
+
+    def get_session_file_by_message(
+        self,
+        chat_id: int,
+        telegram_message_id: int,
+        session_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        if not session_id:
+            return None
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT * FROM session_files
+                WHERE chat_id = ? AND telegram_message_id = ? AND session_id = ?
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (chat_id, telegram_message_id, session_id),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row is not None else None
+
+    def list_session_files(
+        self,
+        session_id: str,
+        limit: int = 15,
+    ) -> List[Dict[str, Any]]:
+        if not session_id or limit <= 0:
+            return []
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT * FROM (
+                    SELECT * FROM session_files
+                    WHERE session_id = ?
+                    ORDER BY id DESC
+                    LIMIT ?
+                )
+                ORDER BY id ASC
+                """,
+                (session_id, int(limit)),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
+    def delete_session_files(self, session_id: str) -> int:
+        if not session_id:
+            return 0
+        with self.transaction() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "DELETE FROM session_files WHERE session_id = ?",
+                (session_id,),
+            )
+            return cursor.rowcount
+
+    async def register_session_file_async(
+        self,
+        session_id: str,
+        chat_id: int,
+        user_id: int,
+        kind: str,
+        origin: str,
+        *,
+        parent_short_id: Optional[str] = None,
+        telegram_file_id: Optional[str] = None,
+        telegram_message_id: Optional[int] = None,
+        local_path: Optional[str] = None,
+        file_name: Optional[str] = None,
+        mime_type: Optional[str] = None,
+        size_bytes: Optional[int] = None,
+        summary: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return await self._run_db_method(
+            "register_session_file",
+            session_id,
+            chat_id,
+            user_id,
+            kind,
+            origin,
+            parent_short_id=parent_short_id,
+            telegram_file_id=telegram_file_id,
+            telegram_message_id=telegram_message_id,
+            local_path=local_path,
+            file_name=file_name,
+            mime_type=mime_type,
+            size_bytes=size_bytes,
+            summary=summary,
+        )
+
+    async def update_session_file_fields_async(
+        self,
+        session_id: str,
+        short_id: str,
+        *,
+        local_path: Any = _UNSET,
+        summary: Any = _UNSET,
+        size_bytes: Any = _UNSET,
+        telegram_message_id: Any = _UNSET,
+        telegram_file_id: Any = _UNSET,
+    ) -> bool:
+        return await self._run_db_method(
+            "update_session_file_fields",
+            session_id,
+            short_id,
+            local_path=local_path,
+            summary=summary,
+            size_bytes=size_bytes,
+            telegram_message_id=telegram_message_id,
+            telegram_file_id=telegram_file_id,
+        )
+
+    async def get_session_file_by_short_id_async(
+        self,
+        session_id: str,
+        short_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        return await self._run_db_method(
+            "get_session_file_by_short_id",
+            session_id,
+            short_id,
+        )
+
+    async def get_session_file_by_message_async(
+        self,
+        chat_id: int,
+        telegram_message_id: int,
+        session_id: str,
+    ) -> Optional[Dict[str, Any]]:
+        return await self._run_db_method(
+            "get_session_file_by_message",
+            chat_id,
+            telegram_message_id,
+            session_id,
+        )
+
+    async def list_session_files_async(
+        self,
+        session_id: str,
+        limit: int = 15,
+    ) -> List[Dict[str, Any]]:
+        return await self._run_db_method(
+            "list_session_files",
+            session_id,
+            limit,
+        )
+
+    async def delete_session_files_async(self, session_id: str) -> int:
+        return await self._run_db_method("delete_session_files", session_id)
 
     def export_sessions_to_yaml(self, user_id: int) -> Optional[str]:
         """

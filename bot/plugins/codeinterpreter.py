@@ -22,6 +22,7 @@ import shutil
 from pathlib import Path
 from .plugin import Plugin
 from .. import net_safety
+from ..session_files import resolve_effective_session_id, resolve_session_file_path
 from ..runtime_paths import (
     ensure_runtime_dir,
     runtime_data_dir,
@@ -142,7 +143,7 @@ class CodeInterpreterPlugin(Plugin):
                     },
                     "data_path": {
                         "type": "string",
-                        "description": "Optional path or URL to a data file the code should operate on."
+                        "description": "Optional path, URL, or session file ID (e.g. 'F2') to a data file the code should operate on."
                     }
                 },
                 "required": ["code_prompt"]
@@ -168,7 +169,7 @@ class CodeInterpreterPlugin(Plugin):
             Dict: Результат выполнения в формате, совместимом с системой плагинов
         """
         if function_name == "deep_analysis":
-            session_id = str(uuid.uuid4())[:8]
+            run_id = str(uuid.uuid4())[:8]
             code_prompt = kwargs.get('code_prompt')
             data_path = kwargs.get('data_path', None)
 
@@ -177,12 +178,31 @@ class CodeInterpreterPlugin(Plugin):
                     "error": "Не указан код или описание задачи для выполнения"
                 }
 
-            result = await self.run_code(data_path, code_prompt, session_id)
+            if data_path:
+                chat_id = kwargs.get("chat_id")
+                chat_session_id = await resolve_effective_session_id(
+                    helper,
+                    request_context=kwargs.get("request_context"),
+                    kwargs_session_id=kwargs.get("session_id"),
+                    chat_id=chat_id,
+                )
+                try:
+                    data_path = await resolve_session_file_path(
+                        helper,
+                        data_path,
+                        session_id=chat_session_id,
+                        chat_id=chat_id,
+                        storage_root=getattr(self, "storage_root", None),
+                    )
+                except FileNotFoundError as e:
+                    return {"error": str(e)}
+
+            result = await self.run_code(data_path, code_prompt, run_id)
             #logging.info(f"🔄 Результат выполнения кода: {result}")
             
             if isinstance(result, str):
                 # Проверяем, есть ли сгенерированный HTML файл
-                html_file = str(self._interactive_html_path(session_id))
+                html_file = str(self._interactive_html_path(run_id))
 
                 if os.path.exists(html_file):
                     return {
@@ -194,7 +214,7 @@ class CodeInterpreterPlugin(Plugin):
                         }
                     }
                 else:
-                    self.advanced_visualization(result, session_id)
+                    self.advanced_visualization(result, run_id)
                     return {
                         "result": result,
                         "direct_result": {

@@ -251,25 +251,3 @@ async def test_transcribe_response_failure_escapes_markdown(monkeypatch):
     assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
     assert "bad[chars]_here*" not in kwargs["text"]
     assert "bad\\[chars\\]\\_here\\*" in kwargs["text"]
-
-
-@pytest.mark.asyncio
-async def test_describe_image_from_context_splits_long_interpretation():
-    # T13 finding 3a: a vision description above 4096 characters must be split
-    # into several reply_text calls instead of one message Telegram would reject.
-    bot = _make_bot()
-    bot.config["allowed_user_ids"] = "42"
-    bot.usage = {42: Mock()}
-    bot.usage[42].add_vision_tokens_async = AsyncMock(side_effect=bot.usage[42].add_vision_tokens)
-    bot._telegram_image_as_png = AsyncMock(return_value=b"png")
-    bot.openai = SimpleNamespace(interpret_image=AsyncMock(return_value=("x" * 5000, 10)))
-    update = FakeUpdate(FakeMessage("describe"))
-
-    await bot._describe_image_from_context(update, "describe", "file-1")
-
-    texts = [call.kwargs["text"] for call in update.message.reply_text.await_args_list]
-    assert len(texts) > 1
-    assert all(len(text) <= 4096 for text in texts)
-    assert "".join(texts) == "x" * 5000
-    assert update.message.reply_text.await_args_list[0].kwargs["reply_to_message_id"] is None
-    bot.usage[42].add_vision_tokens.assert_called_once_with(10)

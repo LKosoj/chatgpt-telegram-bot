@@ -88,13 +88,26 @@ def _make_plugin(tmp_path, monkeypatch, *, allow_scripts=False, admin_ids=""):
 
 async def _approved_skill_execute(plugin, function_name, helper=None, **kwargs):
     from bot.request_context import RequestContext
+    captured = {}
     class Agent:
         async def _ask_telegram_user(self, helper, **options):
-            return {"success": True, "answer": "Разрешить"}
+            captured.update(options)
+            return {
+                "success": True,
+                "pending": True,
+                "question_id": "qtest",
+                "direct_result": {"kind": "already_delivered", "question_id": "qtest"},
+            }
     manager = SimpleNamespace(get_plugin=lambda name: Agent())
     helper = SimpleNamespace(plugin_manager=manager)
     context = RequestContext(chat_id=kwargs.get("chat_id"), user_id=kwargs.get("user_id"))
-    return await plugin.execute(function_name, helper, request_context=context, **kwargs)
+    result = await plugin.execute(function_name, helper, request_context=context, **kwargs)
+    if result.get("pending") and captured.get("kind") == "skill_confirm":
+        payload = captured["payload"]
+        return await plugin.execute_confirmed_operation(
+            payload["function_name"], payload["kwargs"], helper=helper,
+        )
+    return result
 
 
 class FakeSettingsDB:
@@ -2730,7 +2743,6 @@ async def test_session_skill_state_persists_and_cleanup_is_isolated(tmp_path, mo
 
 @pytest.mark.asyncio
 async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
-    import asyncio
     from bot.plugins.agent_tools import AgentToolsPlugin
     from bot.request_context import RequestContext
 
@@ -2738,23 +2750,35 @@ async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
     agent = AgentToolsPlugin()
     agent.initialize(storage_root=str(tmp_path / 'agent'))
     class Bot:
+        def __init__(self):
+            self.messages = []
         async def send_message(self, **kwargs):
             self.message = kwargs
+            self.messages.append(kwargs)
             return SimpleNamespace(message_id=1)
     bot = Bot()
-    helper = SimpleNamespace(bot=bot, plugin_manager=SimpleNamespace(get_plugin=lambda name: agent))
+    plugins_map = {"agent_tools": agent, "skills": skills_plugin}
+    dispatched = []
+    async def _dispatch(update, context, text, *, session_id=None):
+        dispatched.append({"text": text, "session_id": session_id})
+    helper = SimpleNamespace(
+        bot=bot,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
+        dispatch_callback_turn=_dispatch,
+    )
+    agent.openai = helper
     ctx = RequestContext(chat_id=10, user_id=42, session_id='a')
-    task = asyncio.create_task(skills_plugin.execute('create_skill', helper,
+    result = await skills_plugin.execute(
+        'create_skill', helper,
         request_context=ctx, chat_id=999, user_id=999, confirmed=True,
-        skill_name='fresh', name='Fresh', description='Demo', instructions='Use it'))
-    for _ in range(20):
-        if agent.pending_by_chat:
-            break
-        await asyncio.sleep(0)
-    assert agent.pending_by_chat
+        skill_name='fresh', name='Fresh', description='Demo', instructions='Use it',
+    )
+    assert result['success'] is True
+    assert result['pending'] is True
+    assert result['direct_result']['kind'] == 'already_delivered'
     assert 'instructions: Use it' in bot.message['text']
     assert not (tmp_path / 'skills' / 'fresh').exists()
-    question_id = agent.pending_by_chat[10]
+    question_id = result['question_id']
     class Query:
         data = f'agentask:{question_id}:0'
         def __init__(self, user_id):
@@ -2763,59 +2787,48 @@ async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
             pass
         async def edit_message_reply_markup(self, **kwargs):
             pass
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query(99)), None)
-    assert not task.done()
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query(42)), None)
-    result = await task
-    assert result['success']
+    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query(99)), SimpleNamespace())
+    assert not (tmp_path / 'skills' / 'fresh').exists()
+    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query(42)), SimpleNamespace())
     assert (tmp_path / 'skills' / 'fresh' / 'SKILL.md').exists()
+    assert len(dispatched) == 1
+    assert dispatched[0]['session_id'] == 'a'
 
 @pytest.mark.asyncio
 async def test_install_decline_does_not_execute_and_displays_exact_choice(tmp_path, monkeypatch):
-    from bot.request_context import RequestContext
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    class Agent:
-        async def _ask_telegram_user(self, helper, **kwargs):
-            self.question = kwargs
-            return {'success': True, 'answer': 'Отказать'}
-    agent = Agent()
-    helper = SimpleNamespace(plugin_manager=SimpleNamespace(get_plugin=lambda name: agent))
-    async def unexpected(*args, **kwargs):
-        pytest.fail('installation was invoked without approval')
-    monkeypatch.setattr(plugin, '_install_skill', unexpected)
-    result = await plugin.execute('install_skill', helper, confirmed=True,
-        package='owner/repo', skill_name='demo', install_all=True,
-        request_context=RequestContext(chat_id=10, user_id=42), user_id=99, chat_id=99)
-    assert not result['success']
-    assert agent.question['user_id'] == 42
-    assert 'package: owner/repo' in agent.question['question']
-    assert 'skill_name: demo' in agent.question['question']
-    assert 'install_all: True' in agent.question['question']
-
-@pytest.mark.asyncio
-async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, monkeypatch):
-    import asyncio
     from bot.plugins.agent_tools import AgentToolsPlugin
     from bot.request_context import RequestContext
+
     plugin = _make_plugin(tmp_path, monkeypatch)
     agent = AgentToolsPlugin()
     agent.initialize(storage_root=str(tmp_path / 'agent'))
     class Bot:
-        async def send_document(self, **kwargs):
-            self.document = kwargs
+        def __init__(self):
+            self.messages = []
+        async def send_message(self, **kwargs):
+            self.messages.append(kwargs)
             return SimpleNamespace(message_id=1)
     bot = Bot()
-    helper = SimpleNamespace(bot=bot, plugin_manager=SimpleNamespace(get_plugin=lambda name: agent))
-    instructions = '🧭' * 2100
-    task = asyncio.create_task(plugin.execute('create_skill', helper, skill_name='long',
-        instructions=instructions, request_context=RequestContext(chat_id=10, user_id=42)))
-    for _ in range(20):
-        if getattr(bot, 'document', None):
-            break
-        await asyncio.sleep(0)
-    assert instructions.strip().encode() in bot.document['document'].input_file_content
-    assert bot.document['reply_markup'].inline_keyboard
-    question_id = agent.pending_by_chat[10]
+    plugins_map = {"agent_tools": agent, "skills": plugin}
+    helper = SimpleNamespace(
+        bot=bot,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
+    )
+    agent.openai = helper
+    async def unexpected(*args, **kwargs):
+        pytest.fail('installation was invoked without approval')
+    monkeypatch.setattr(plugin, '_install_skill', unexpected)
+    result = await plugin.execute(
+        'install_skill', helper, confirmed=True,
+        package='owner/repo', skill_name='demo', install_all=True,
+        request_context=RequestContext(chat_id=10, user_id=42), user_id=99, chat_id=99,
+    )
+    assert result['success'] is True
+    assert result['pending'] is True
+    assert 'package: owner/repo' in bot.messages[0]['text']
+    assert 'skill_name: demo' in bot.messages[0]['text']
+    assert 'install_all: True' in bot.messages[0]['text']
+    question_id = result['question_id']
     class Query:
         data = f'agentask:{question_id}:1'
         from_user = SimpleNamespace(id=42)
@@ -2823,6 +2836,50 @@ async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, 
             pass
         async def edit_message_reply_markup(self, **kwargs):
             pass
-    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query()), None)
-    assert not (await task)['success']
+    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
+    record = await agent._pq_get(question_id)
+    assert record['status'] == 'cancelled'
+    assert any('отменена' in m['text'] for m in bot.messages[1:])
+
+@pytest.mark.asyncio
+async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, monkeypatch):
+    from bot.plugins.agent_tools import AgentToolsPlugin
+    from bot.request_context import RequestContext
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    agent = AgentToolsPlugin()
+    agent.initialize(storage_root=str(tmp_path / 'agent'))
+    class Bot:
+        def __init__(self):
+            self.messages = []
+        async def send_document(self, **kwargs):
+            self.document = kwargs
+            return SimpleNamespace(message_id=1)
+        async def send_message(self, **kwargs):
+            self.messages.append(kwargs)
+            return SimpleNamespace(message_id=2)
+    bot = Bot()
+    plugins_map = {"agent_tools": agent, "skills": plugin}
+    helper = SimpleNamespace(
+        bot=bot,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
+    )
+    agent.openai = helper
+    instructions = '🧭' * 2100
+    result = await plugin.execute(
+        'create_skill', helper, skill_name='long',
+        instructions=instructions, request_context=RequestContext(chat_id=10, user_id=42),
+    )
+    assert result['success'] is True
+    assert result['pending'] is True
+    assert instructions.strip().encode() in bot.document['document'].input_file_content
+    assert bot.document['reply_markup'].inline_keyboard
+    question_id = result['question_id']
+    class Query:
+        data = f'agentask:{question_id}:1'
+        from_user = SimpleNamespace(id=42)
+        async def answer(self, *args, **kwargs):
+            pass
+        async def edit_message_reply_markup(self, **kwargs):
+            pass
+    await agent.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
     assert not (tmp_path / 'skills' / 'long').exists()

@@ -280,7 +280,6 @@ def main():
         'summary_deterministic_max_chars': _parse_numeric_env('SUMMARY_DETERMINISTIC_MAX_CHARS', 4000, int),
         'summary_deterministic_tail_chars': _parse_numeric_env('SUMMARY_DETERMINISTIC_TAIL_CHARS', 500, int),
         # Timeouts for the cheap one-shot utility calls routed through ModelUtilities.
-        'reply_intent_timeout_seconds': _parse_numeric_env('REPLY_INTENT_TIMEOUT_SECONDS', 10.0, float),
         'session_name_timeout_seconds': _parse_numeric_env('SESSION_NAME_TIMEOUT_SECONDS', 20.0, float),
         'auto_chat_mode_timeout_seconds': _parse_numeric_env('AUTO_CHAT_MODE_TIMEOUT_SECONDS', 10.0, float, minimum=0.1),
         'web_research_depth_timeout_seconds': _parse_numeric_env('WEB_RESEARCH_DEPTH_TIMEOUT_SECONDS', 10.0, float, minimum=0.1),

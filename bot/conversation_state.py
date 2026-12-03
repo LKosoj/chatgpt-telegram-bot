@@ -3,7 +3,7 @@
 Before this module, OpenAIHelper kept 9 parallel dicts (self.conversations,
 self.loaded_conversation_sessions, self.last_updated, self._chat_request_models,
 self._chat_request_usage_split, self._chat_request_extra_tokens, self._gate_fired,
-self._last_summary_at, self.last_image_file_ids) plus a lazily-created
+self._last_summary_at) plus a lazily-created
 self._per_chat_locks dict, all keyed by the same chat/session key
 (see OpenAIHelper._chat_state_key) and cleared together by _clear_chat_state.
 Nothing enforced that "together" -- _gate_fired/_last_summary_at were never
@@ -57,7 +57,6 @@ class ConversationState:
     extra_tokens: int = 0
     gate_fired: bool = False
     last_summary_at: int | None = None
-    last_image_file_ids: str | None = None
     message_seq: int = 0
     evict_pending: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)

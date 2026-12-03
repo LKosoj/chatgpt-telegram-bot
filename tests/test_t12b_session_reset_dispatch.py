@@ -76,7 +76,7 @@ async def test_handle_direct_result_dispatches_session_reset_final_delivery(monk
     bot = _make_bot()
     sent_message = SimpleNamespace(message_id=1)
     monkeypatch.setattr(telegram_bot, "handle_direct_result", AsyncMock(return_value=[sent_message]))
-    bot._remember_sent_image_messages = AsyncMock()
+    bot._sync_direct_result_session_files = AsyncMock()
     bot._run_post_delivery_cleanup = AsyncMock()
     update = SimpleNamespace(
         effective_chat=SimpleNamespace(id=111),

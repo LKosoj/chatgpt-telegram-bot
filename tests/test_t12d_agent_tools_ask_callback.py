@@ -1,10 +1,7 @@
 """T12d D3: handle_ask_callback markup cleanup is shared via
-_clear_ask_user_markup. No direct test existed for this method before the
-extraction; this covers both the single-select and multi-select confirm
-branches to prove the merged helper still clears the markup and resolves
-the pending question in each case.
+_clear_ask_user_markup. Covers both single-select and multi-select confirm
+branches under the non-blocking, persistent ask_telegram_user design.
 """
-import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -32,24 +29,25 @@ class FakeQuery:
 
 
 async def _start_pending_question(plugin, bot, *, multi_select=False, options=None):
-    helper = SimpleNamespace(user_id=42, bot=bot)
-    task = asyncio.create_task(
-        plugin.execute(
-            "ask_telegram_user",
-            helper,
-            chat_id=10,
-            question="Pick one",
-            options=options or ["Yes", "No"],
-            multi_select=multi_select,
-            timeout_seconds=10,
-        )
+    dispatched = []
+
+    async def _dispatch(update, context, text, *, session_id=None):
+        dispatched.append({"text": text, "session_id": session_id})
+
+    helper = SimpleNamespace(user_id=42, bot=bot, dispatch_callback_turn=_dispatch)
+    plugin.openai = helper
+    result = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        question="Pick one",
+        options=options or ["Yes", "No"],
+        multi_select=multi_select,
     )
-    for _ in range(20):
-        if plugin.pending_questions:
-            break
-        await asyncio.sleep(0)
-    question_id = next(iter(plugin.pending_questions))
-    return task, question_id
+    assert result["success"] is True
+    assert result["pending"] is True
+    assert result["direct_result"]["kind"] == "already_delivered"
+    return result["question_id"], dispatched
 
 
 @pytest.mark.asyncio
@@ -57,14 +55,13 @@ async def test_handle_ask_callback_single_select_clears_markup(tmp_path):
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
     bot = FakeBot()
-    task, question_id = await _start_pending_question(plugin, bot)
+    question_id, dispatched = await _start_pending_question(plugin, bot)
 
     query = FakeQuery(f"agentask:{question_id}:0")
     update = SimpleNamespace(callback_query=query)
     await plugin.handle_ask_callback(update, SimpleNamespace())
 
-    result = await task
-    assert result == {"success": True, "answer": "Yes", "output": "User answered: Yes"}
+    assert dispatched == [{"text": "Yes", "session_id": None}]
     assert query.answer_calls[-1]["text"] == plugin.t("agent_tools_answer_received")
     assert query.markup_edits[-1] is None
 
@@ -74,7 +71,7 @@ async def test_handle_ask_callback_multi_select_confirm_clears_markup(tmp_path):
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
     bot = FakeBot()
-    task, question_id = await _start_pending_question(
+    question_id, dispatched = await _start_pending_question(
         plugin, bot, multi_select=True, options=["A", "B", "C"],
     )
 
@@ -85,7 +82,6 @@ async def test_handle_ask_callback_multi_select_confirm_clears_markup(tmp_path):
     confirm_query = FakeQuery(f"agentask:{question_id}:confirm")
     await plugin.handle_ask_callback(SimpleNamespace(callback_query=confirm_query), SimpleNamespace())
 
-    result = await task
-    assert result == {"success": True, "answer": "A", "output": "User answered: A"}
+    assert dispatched == [{"text": "A", "session_id": None}]
     assert confirm_query.answer_calls[-1]["text"] == plugin.t("agent_tools_answer_received")
     assert confirm_query.markup_edits[-1] is None

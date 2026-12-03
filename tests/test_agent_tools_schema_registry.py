@@ -55,7 +55,7 @@ def test_register_schema_returns_ddl_without_initialize():
     # bare — no initialize called
     stmts = plugin.register_schema()
     assert isinstance(stmts, list)
-    assert len(stmts) == 9
+    assert len(stmts) == 11
     assert all("IF NOT EXISTS" in stmt for stmt in stmts)
     # plugin state untouched
     assert getattr(plugin, "db", None) is None

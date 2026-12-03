@@ -7,6 +7,8 @@ import time
 from typing import Any, Dict, List
 
 from .plugin import Plugin
+from ..artifact_paths import session_files_root, session_files_workspace
+from ..session_files import resolve_effective_session_id, resolve_session_file_path
 
 pypdf: Any
 try:
@@ -77,7 +79,7 @@ class AskYourPDFPlugin(Plugin):
                     "properties": {
                         "file_path": {
                             "type": "string",
-                            "description": "Path to the uploaded PDF file",
+                            "description": "Path to the uploaded PDF file or a session file ID (e.g. 'F1').",
                         },
                         "query": {
                             "type": "string",
@@ -98,7 +100,7 @@ class AskYourPDFPlugin(Plugin):
                     "properties": {
                         "file_path": {
                             "type": "string",
-                            "description": "Path to the uploaded PDF file",
+                            "description": "Path to the uploaded PDF file or a session file ID (e.g. 'F1').",
                         },
                     },
                     "required": ["file_path"],
@@ -227,11 +229,25 @@ class AskYourPDFPlugin(Plugin):
         except Exception as e:
             logging.error(f"Ошибка при сохранении кэша: {e}")
 
-    def _is_path_in_controlled_storage(self, file_path: str) -> bool:
+    def _is_path_in_controlled_storage(
+        self,
+        file_path: str,
+        *,
+        session_id: str | None = None,
+    ) -> bool:
+        storage_root = getattr(self, "storage_root", None)
         try:
             candidate = os.path.realpath(file_path)
+            sf_root = os.path.realpath(str(session_files_root(storage_root)))
+            if os.path.commonpath([candidate, sf_root]) == sf_root:
+                if not session_id:
+                    return False
+                allowed_ws = os.path.realpath(
+                    str(session_files_workspace(storage_root, session_id))
+                )
+                return os.path.commonpath([candidate, allowed_ws]) == allowed_ws
+
             roots = [self.temp_dir]
-            storage_root = getattr(self, "storage_root", None)
             if storage_root:
                 roots.append(storage_root)
 
@@ -311,10 +327,27 @@ class AskYourPDFPlugin(Plugin):
         try:
             if function_name == "upload_pdf":
                 file_path = kwargs.get("file_path")
+                chat_id = kwargs.get("chat_id")
+                session_id = await resolve_effective_session_id(
+                    helper,
+                    request_context=kwargs.get("request_context"),
+                    kwargs_session_id=kwargs.get("session_id"),
+                    chat_id=chat_id,
+                )
+                try:
+                    file_path = await resolve_session_file_path(
+                        helper,
+                        file_path,
+                        session_id=session_id,
+                        chat_id=chat_id,
+                        storage_root=getattr(self, "storage_root", None),
+                    )
+                except FileNotFoundError as e:
+                    return {"error": str(e)}
                 if not file_path or not os.path.exists(file_path):
                     return {"error": self.t("ask_your_pdf_file_not_found")}
 
-                if not self._is_path_in_controlled_storage(file_path):
+                if not self._is_path_in_controlled_storage(file_path, session_id=session_id):
                     return {
                         "error": self.t(
                             "ask_your_pdf_error",
@@ -337,11 +370,28 @@ class AskYourPDFPlugin(Plugin):
             if function_name == "analyze_pdf":
                 file_path = kwargs.get("file_path")
                 query = kwargs.get("query", "Краткое содержание документа")
+                chat_id = kwargs.get("chat_id")
+                session_id = await resolve_effective_session_id(
+                    helper,
+                    request_context=kwargs.get("request_context"),
+                    kwargs_session_id=kwargs.get("session_id"),
+                    chat_id=chat_id,
+                )
+                try:
+                    file_path = await resolve_session_file_path(
+                        helper,
+                        file_path,
+                        session_id=session_id,
+                        chat_id=chat_id,
+                        storage_root=getattr(self, "storage_root", None),
+                    )
+                except FileNotFoundError as e:
+                    return {"error": str(e)}
 
                 if not file_path or not os.path.exists(file_path):
                     return {"error": self.t("ask_your_pdf_file_not_found")}
 
-                if not self._is_path_in_controlled_storage(file_path):
+                if not self._is_path_in_controlled_storage(file_path, session_id=session_id):
                     return {
                         "error": self.t(
                             "ask_your_pdf_error",

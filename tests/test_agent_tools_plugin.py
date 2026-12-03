@@ -8,6 +8,7 @@ import tempfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -458,8 +459,10 @@ def test_agent_tools_registers_specs_and_handlers():
     }
     assert pm.to_canonical_function_name("agent_tools_manage_plan_tasks") == "agent_tools.manage_plan_tasks"
     ask_spec = next(spec["function"] for spec in specs if spec["function"]["name"] == "agent_tools_ask_telegram_user")
-    assert ask_spec["parameters"]["required"] == ["question", "options"]
-    assert ask_spec["parameters"]["properties"]["options"]["minItems"] == 1
+    assert ask_spec["parameters"]["required"] == ["question"]
+    assert "minItems" not in ask_spec["parameters"]["properties"]["options"]
+    assert ask_spec["parameters"]["properties"]["options"]["maxItems"] == 6
+    assert "timeout_seconds" not in ask_spec["parameters"]["properties"]
     run_spec = next(spec["function"] for spec in specs if spec["function"]["name"] == "agent_tools_run_subagents")
     subagent_model = run_spec["parameters"]["properties"]["subagents"]["items"]["properties"]["model"]
     assert "enum" not in subagent_model
@@ -491,7 +494,7 @@ def test_agent_tools_registers_specs_and_handlers():
     commands = pm.get_plugin_commands()
     assert any(command.get("command") == "background" for command in commands)
     assert any(command.get("callback_pattern") == "^agentask:" for command in commands)
-    assert pm.get_message_handlers()
+    assert pm.get_message_handlers() == []
 
 
 def test_agent_tools_preserves_full_option_text():
@@ -501,16 +504,9 @@ def test_agent_tools_preserves_full_option_text():
     assert plugin._normalize_options([long_option]) == [long_option]
 
 
-def test_agent_tools_timeout_ignores_invalid_env_default(monkeypatch):
-    monkeypatch.setenv("AGENT_ASK_USER_TIMEOUT_SECONDS", "1800 # seconds")
-
-    assert AgentToolsPlugin._normalize_timeout(None) == 1800
-
-
 def test_agent_tools_has_no_repo_local_runtime_files_by_default():
     plugin = AgentToolsPlugin()
 
-    assert plugin.pending_file is None
     assert plugin.background_jobs_file is None
     assert not Path("bot/plugins/agent_pending_questions.json").exists()
     assert not Path("bot/plugins/agent_background_jobs.json").exists()
@@ -2003,45 +1999,64 @@ async def test_run_subagents_rejects_too_many_workers(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_ask_telegram_user_resolves_from_text_answer(tmp_path):
-    plugin = AgentToolsPlugin()
-    plugin.initialize(storage_root=str(tmp_path))
+async def test_ask_telegram_user_resolves_from_text_reply_on_next_turn(tmp_path, agent_db):
+    from bot.plugins.hooks import BeforeChatRequestPayload, SessionResetPayload
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
     bot = FakeBot()
-    helper = SimpleNamespace(user_id=42, bot=bot)
-
-    task = asyncio.create_task(
-        plugin.execute(
-            "ask_telegram_user",
-            helper,
-            chat_id=10,
-            user_id=42,
-            question="Pick an approach",
-            options=["Minimal", "Full port"],
-            timeout_seconds=1,
-        )
+    helper = SimpleNamespace(
+        user_id=42,
+        bot=bot,
+        resolve_allowed_plugins=AsyncMock(return_value=["All"]),
     )
+    plugin.openai = helper
 
-    for _ in range(10):
-        if plugin.pending_by_chat:
-            break
-        await asyncio.sleep(0)
+    # Create a plan first so we can verify text reply preserves plan tasks.
+    plan_res = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10,
+        user_id=42,
+        request_context=SimpleNamespace(chat_id=10, plugin_chat_id=10, user_id=42, session_id="s1"),
+        action="add",
+        tasks=[{"id": "T1", "content": "Wait for clarification", "status": "in_progress"}],
+        definition_of_done={
+            "goal": "Clarify and proceed",
+            "success_criteria": ["Answered"],
+            "verification": ["Checked"],
+        },
+    )
+    assert plan_res["success"] is True
 
-    assert bot.messages
-    assert plugin.is_waiting_for_text(10, 42) is True
-
-    other_user_message = FakeMessage(chat_id=10, text="Full port", user_id=99)
-    await plugin.handle_text_answer(SimpleNamespace(effective_message=other_user_message), SimpleNamespace())
-    assert task.done() is False
-
-    message = FakeMessage(chat_id=10, text="Minimal", user_id=42)
-    update = SimpleNamespace(effective_message=message)
-    await plugin.handle_text_answer(update, SimpleNamespace())
-    result = await task
-
+    result = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        request_context=SimpleNamespace(chat_id=10, plugin_chat_id=10, user_id=42, session_id="s1"),
+        question="Pick an approach",
+        options=["Minimal", "Full port"],
+    )
     assert result["success"] is True
-    assert result["answer"] == "Minimal"
-    assert message.replies == ["Answer received."]
-    assert plugin.pending_by_chat == {}
+    assert result["pending"] is True
+    assert result["direct_result"]["kind"] == "already_delivered"
+    question_id = result["question_id"]
+    assert bot.messages
+
+    # Next turn starts: on_session_reset(reason="request_start") must preserve plan!
+    await plugin.on_session_reset(
+        SessionResetPayload(chat_id=10, user_id=42, reason="request_start", terminal_only=False, session_id="s1")
+    )
+    assert plugin.get_plan_tasks(chat_id=10, user_id=42, session_id="s1")
+
+    # on_before_chat_request marks waiting question answered and clears inline markup.
+    await plugin.on_before_chat_request(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "Minimal"}],
+        BeforeChatRequestPayload(chat_id=10, user_id=42, request_id="r1", session_id="s1"),
+    )
+    record = await plugin._pq_get(question_id)
+    assert record["status"] == "answered"
+    assert any(edit.get("reply_markup") is None for edit in bot.markup_edits)
 
 
 class FakeSkillsAwarePluginManager(FakePluginManager):
@@ -2159,12 +2174,13 @@ async def test_subagent_routing_guard_allows_unrelated_codeinterpreter_call(tmp_
 
 
 @pytest.mark.asyncio
-async def test_ask_telegram_user_timeout_clears_markup_and_notifies(tmp_path):
+async def test_ask_telegram_user_is_non_blocking_without_timeout(tmp_path):
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
     bot = FakeBot()
     helper = SimpleNamespace(user_id=42, bot=bot)
 
+    # timeout_seconds is ignored; returns immediately as already_delivered direct_result.
     result = await plugin.execute(
         "ask_telegram_user",
         helper,
@@ -2176,59 +2192,43 @@ async def test_ask_telegram_user_timeout_clears_markup_and_notifies(tmp_path):
         timeout_seconds=1,
     )
 
-    assert result["success"] is False
-    assert "Timed out" in result["error"]
-    assert bot.markup_edits and bot.markup_edits[0]["reply_markup"] is None
-    assert bot.markup_edits[0]["chat_id"] == 10
-    timeout_notice = localized_text("agent_tools_question_timeout_notice", "en")
-    notification = next(
-        (m for m in bot.messages if timeout_notice == m.get("text")),
-        None,
-    )
-    assert notification is not None
-    assert plugin.pending_by_chat == {}
+    assert result["success"] is True
+    assert result["pending"] is True
+    assert result["direct_result"]["kind"] == "already_delivered"
+    assert result["direct_result"]["history_result"]["status"] == "waiting_for_user_answer"
+    record = await plugin._pq_get(result["question_id"])
+    assert record["status"] == "waiting"
+    assert bot.markup_edits == []
 
 
 @pytest.mark.asyncio
-async def test_close_clears_inline_markup_for_pending_questions(tmp_path):
-    plugin = AgentToolsPlugin()
-    plugin.initialize(storage_root=str(tmp_path))
+async def test_close_preserves_pending_questions_and_markup(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
     bot = FakeBot()
     helper = SimpleNamespace(user_id=42, bot=bot)
 
-    task = asyncio.create_task(
-        plugin.execute(
-            "ask_telegram_user",
-            helper,
-            chat_id=10,
-            user_id=42,
-            question="Pick an approach",
-            options=["Yes", "No"],
-            timeout_seconds=10,
-        )
+    result = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        question="Pick an approach",
+        options=["Yes", "No"],
     )
-    for _ in range(20):
-        if plugin.pending_by_chat and any(
-            pending.get("message_id") for pending in plugin.pending_questions.values()
-        ):
-            break
-        await asyncio.sleep(0)
-    assert plugin.pending_by_chat
+    question_id = result["question_id"]
 
     plugin.close()
     await asyncio.sleep(0)
-    await asyncio.sleep(0)
 
-    with pytest.raises(asyncio.CancelledError):
-        await task
-
-    assert bot.markup_edits, "Expected close() to schedule markup cleanup"
-    assert bot.markup_edits[0]["reply_markup"] is None
-    assert plugin.pending_by_chat == {}
+    # Buttons and SQLite row must survive shutdown/restart.
+    assert bot.markup_edits == []
+    record = await plugin._pq_get(question_id)
+    assert record is not None
+    assert record["status"] == "waiting"
 
 
 @pytest.mark.asyncio
-async def test_ask_telegram_user_requires_options(tmp_path):
+async def test_ask_telegram_user_allows_open_ended_without_options(tmp_path):
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
     bot = FakeBot()
@@ -2239,45 +2239,35 @@ async def test_ask_telegram_user_requires_options(tmp_path):
         helper,
         chat_id=10,
         user_id=42,
-        question=(
-            "Как получить файл?\n"
-            "- Попробовать другой способ отправки\n"
-            "- Предоставить путь к файлу"
-        ),
+        question="Какой именно файл нужно обработать?",
         allow_free_text=True,
-        timeout_seconds=1,
     )
 
-    assert result["success"] is False
-    assert "options" in result["error"]
-    assert bot.messages == []
+    assert result["success"] is True
+    assert result["pending"] is True
+    assert result["direct_result"]["kind"] == "already_delivered"
+    assert len(bot.messages) == 1
+    assert bot.messages[0]["reply_markup"] is None
+    record = await plugin._pq_get(result["question_id"])
+    assert record["options"] == []
+    assert record["multi_select"] is False
 
 
 @pytest.mark.asyncio
-async def test_cancel_pending_question_clears_markup_and_resolves(tmp_path):
-    plugin = AgentToolsPlugin()
-    plugin.initialize(storage_root=str(tmp_path))
+async def test_cancel_pending_question_clears_markup_and_cancels_row(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
     bot = FakeBot()
     helper = SimpleNamespace(user_id=42, bot=bot)
 
-    task = asyncio.create_task(
-        plugin.execute(
-            "ask_telegram_user",
-            helper,
-            chat_id=10,
-            user_id=42,
-            question="Pick",
-            options=["A", "B"],
-            timeout_seconds=10,
-        )
+    ask_result = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        question="Pick",
+        options=["A", "B"],
     )
-    for _ in range(20):
-        await asyncio.sleep(0)
-        if plugin.pending_by_chat and any(
-            pending.get("message_id") for pending in plugin.pending_questions.values()
-        ):
-            break
-    assert plugin.pending_by_chat
+    question_id = ask_result["question_id"]
 
     cancel_result = await plugin.execute(
         "cancel_pending_question",
@@ -2287,7 +2277,8 @@ async def test_cancel_pending_question_clears_markup_and_resolves(tmp_path):
         reason="Решили иначе",
     )
     assert cancel_result["success"] is True
-    assert plugin.pending_by_chat == {}
+    record = await plugin._pq_get(question_id)
+    assert record["status"] == "cancelled"
 
     cancel_text = localized_text(
         "agent_tools_question_cancelled",
@@ -2299,9 +2290,6 @@ async def test_cancel_pending_question_clears_markup_and_resolves(tmp_path):
     )
     assert cancel_notice is not None
     assert any(edit.get("reply_markup") is None for edit in bot.markup_edits)
-
-    with pytest.raises(asyncio.CancelledError):
-        await task
 
 
 @pytest.mark.asyncio
@@ -2328,40 +2316,25 @@ async def test_ask_telegram_user_multi_select_force_disables_free_text(tmp_path)
     bot = FakeBot()
     helper = SimpleNamespace(user_id=42, bot=bot)
 
-    task = asyncio.create_task(
-        plugin.execute(
-            "ask_telegram_user",
-            helper,
-            chat_id=10,
-            user_id=42,
-            question="Pick all that apply",
-            options=["A", "B", "C"],
-            multi_select=True,
-            allow_free_text=True,
-            timeout_seconds=10,
-        )
+    result = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        question="Pick all that apply",
+        options=["A", "B", "C"],
+        multi_select=True,
+        allow_free_text=True,
     )
-    for _ in range(20):
-        await asyncio.sleep(0)
-        if plugin.pending_by_chat and any(
-            pending.get("message_id") for pending in plugin.pending_questions.values()
-        ):
-            break
-    assert plugin.pending_by_chat
-
-    pending = next(iter(plugin.pending_questions.values()))
-    assert pending["multi_select"] is True
-    assert pending["allow_free_text"] is False
+    assert result["success"] is True
+    record = await plugin._pq_get(result["question_id"])
+    assert record["multi_select"] is True
+    assert record["allow_free_text"] is False
 
     markup = bot.messages[0]["reply_markup"]
     button_labels = [btn.text for row in markup.inline_keyboard for btn in row]
     assert any(label.startswith("☐ ") for label in button_labels)
     assert "Confirm" in button_labels
-
-    plugin.close()
-    await asyncio.sleep(0)
-    with pytest.raises(asyncio.CancelledError):
-        await task
 
 
 def test_subagent_internal_publish_collects_items_for_parent():
@@ -2643,56 +2616,235 @@ def test_question_markup_renders_selected_marks(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_pending_question_persisted_and_recovered_on_startup(tmp_path):
-    plugin = AgentToolsPlugin()
-    plugin.initialize(storage_root=str(tmp_path))
+async def test_pending_question_survives_restart_in_sqlite_for_multi_select_and_skill_confirm(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
     bot = FakeBot()
     helper = SimpleNamespace(user_id=42, bot=bot)
 
-    task = asyncio.create_task(
-        plugin.execute(
-            "ask_telegram_user",
-            helper,
-            chat_id=10,
-            user_id=42,
-            question="Pick",
-            options=["A", "B"],
-            timeout_seconds=10,
-        )
+    # 1. Multi-select question created before restart.
+    ask_res = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        request_context=SimpleNamespace(chat_id=10, plugin_chat_id=10, user_id=42, session_id="s-restart"),
+        question="Pick options",
+        options=["A", "B", "C"],
+        multi_select=True,
     )
-    for _ in range(20):
-        await asyncio.sleep(0)
-        if any(p.get("message_id") for p in plugin.pending_questions.values()):
-            break
+    qid = ask_res["question_id"]
 
-    pending_file = tmp_path / "agent_pending_questions.json"
-    assert pending_file.exists()
-    snapshot = json.loads(pending_file.read_text())
-    assert len(snapshot) == 1
-    assert snapshot[0]["chat_id"] == 10
-    assert snapshot[0]["message_id"] == 1
+    # 2. skill_confirm created before restart.
+    confirm_res = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s-restart",
+        question="Approve skill?",
+        options=["Разрешить", "Отказать"],
+        allow_free_text=False,
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
+    )
+    confirm_qid = confirm_res["question_id"]
 
+    # Simulate shutdown + fresh plugin instance against the same SQLite DB.
     plugin.close()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-    with pytest.raises(asyncio.CancelledError):
-        await task
+    restarted, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    await restarted.on_startup(SimpleNamespace(bot=bot))
 
-    bot.messages.clear()
-    bot.markup_edits.clear()
+    dispatched = []
+    confirmed_ops = []
 
-    new_plugin = AgentToolsPlugin()
-    new_plugin.initialize(storage_root=str(tmp_path))
-    assert new_plugin._orphaned_pending and len(new_plugin._orphaned_pending) == 1
+    async def _dispatch(update, context, text, *, session_id=None):
+        dispatched.append({"text": text, "session_id": session_id})
 
-    await new_plugin.on_startup(SimpleNamespace(bot=bot))
+    class FakeSkillsPlugin:
+        async def execute_confirmed_operation(self, fn_name, op_kwargs, *, helper=None):
+            confirmed_ops.append((fn_name, op_kwargs))
+            return {"success": True, "skill": op_kwargs["skill_name"]}
 
-    assert new_plugin._orphaned_pending == []
-    assert any(edit.get("reply_markup") is None for edit in bot.markup_edits)
-    orphaned_notice = localized_text("agent_tools_orphaned_question_inactive", "en")
-    notice = next((m for m in bot.messages if orphaned_notice == m.get("text")), None)
-    assert notice is not None
-    assert not pending_file.exists()
+    restarted.openai = SimpleNamespace(
+        bot=bot,
+        dispatch_callback_turn=_dispatch,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: FakeSkillsPlugin() if name == "skills" else None),
+    )
+
+    class Query:
+        def __init__(self, data, user_id=42):
+            self.data = data
+            self.from_user = SimpleNamespace(id=user_id)
+            self.answers = []
+            self.markup_edits = []
+
+        async def answer(self, text=None, show_alert=False):
+            self.answers.append((text, show_alert))
+
+        async def edit_message_reply_markup(self, reply_markup=None):
+            self.markup_edits.append(reply_markup)
+
+    # Toggle option 0, simulate another restart, toggle option 2, then confirm!
+    q_toggle1 = Query(f"agentask:{qid}:0")
+    await restarted.handle_ask_callback(SimpleNamespace(callback_query=q_toggle1), SimpleNamespace())
+
+    restarted2, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    restarted2.openai = restarted.openai
+
+    q_toggle2 = Query(f"agentask:{qid}:2")
+    await restarted2.handle_ask_callback(SimpleNamespace(callback_query=q_toggle2), SimpleNamespace())
+
+    q_confirm = Query(f"agentask:{qid}:confirm")
+    await restarted2.handle_ask_callback(SimpleNamespace(callback_query=q_confirm), SimpleNamespace())
+
+    assert dispatched[0] == {"text": "A, C", "session_id": "s-restart"}
+
+    # Approve skill_confirm after restart.
+    q_skill = Query(f"agentask:{confirm_qid}:0")
+    await restarted2.handle_ask_callback(SimpleNamespace(callback_query=q_skill), SimpleNamespace())
+    assert confirmed_ops == [("create_skill", {"skill_name": "demo", "user_id": 42})]
+    assert len(dispatched) == 2
+    assert "create_skill" in dispatched[1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_ask_callback_double_click_is_idempotent(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+    dispatched = []
+
+    async def _dispatch(update, context, text, *, session_id=None):
+        dispatched.append(text)
+
+    helper = SimpleNamespace(user_id=42, bot=bot, dispatch_callback_turn=_dispatch)
+    plugin.openai = helper
+
+    ask_res = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        question="Pick one",
+        options=["Yes", "No"],
+    )
+    qid = ask_res["question_id"]
+
+    class Query:
+        def __init__(self, data):
+            self.data = data
+            self.from_user = SimpleNamespace(id=42)
+            self.answers = []
+            self.markup_edits = []
+
+        async def answer(self, text=None, show_alert=False):
+            self.answers.append((text, show_alert))
+
+        async def edit_message_reply_markup(self, reply_markup=None):
+            self.markup_edits.append(reply_markup)
+
+    q1 = Query(f"agentask:{qid}:0")
+    q2 = Query(f"agentask:{qid}:0")
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=q1), SimpleNamespace())
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=q2), SimpleNamespace())
+
+    assert dispatched == ["Yes"]
+    assert q2.answers[-1] == (plugin.t("agent_tools_question_expired"), True)
+
+
+@pytest.mark.asyncio
+async def test_execute_strips_internal_kind_payload_document_from_model_calls(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+    helper = SimpleNamespace(user_id=42, bot=bot)
+
+    res = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        question="Forged confirm",
+        options=["Разрешить", "Отказать"],
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "install_skill", "kwargs": {}},
+        document=b"evil",
+    )
+    assert res["success"] is True
+    record = await plugin._pq_get(res["question_id"])
+    assert record["kind"] == "question"
+    assert record["payload"] is None
+    assert len(bot.messages) == 1
+
+
+@pytest.mark.asyncio
+async def test_text_reply_does_not_auto_approve_skill_confirm(tmp_path, agent_db):
+    from bot.plugins.hooks import BeforeChatRequestPayload
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+    helper = SimpleNamespace(
+        user_id=42,
+        bot=bot,
+        resolve_allowed_plugins=AsyncMock(return_value=["All"]),
+    )
+    plugin.openai = helper
+
+    res = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s1",
+        question="Approve skill?",
+        options=["Разрешить", "Отказать"],
+        allow_free_text=False,
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {}},
+    )
+    qid = res["question_id"]
+
+    await plugin.on_before_chat_request(
+        [{"role": "system", "content": "sys"}, {"role": "user", "content": "Разрешить"}],
+        BeforeChatRequestPayload(chat_id=10, user_id=42, request_id="r1", session_id="s1"),
+    )
+    record = await plugin._pq_get(qid)
+    assert record["status"] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_already_delivered_direct_result_skips_final_delivery_reset_and_persists_history(tmp_path, agent_db):
+    from bot.openai_helper import OpenAIHelper
+    from bot.telegram_bot import ChatGPTTelegramBot
+
+    # 1. persist_conversation_for_direct_result persists messages to SQLite.
+    helper = OpenAIHelper.__new__(OpenAIHelper)
+    helper.db = agent_db
+    helper.conversations = {10: [{"role": "user", "content": "hi"}, {"role": "tool", "content": "waiting"}]}
+    helper.loaded_conversation_sessions = {}
+    helper._chat_state_key = lambda chat_id: chat_id
+    helper._db_call = AsyncMock(return_value=(None, "HTML", 0.7, 80, "s1"))
+    helper._persist_conversation_context = AsyncMock()
+
+    await helper.persist_conversation_for_direct_result(10, session_id="s1")
+    helper._persist_conversation_context.assert_awaited_once_with(10, 10, "HTML", 0.7, 80, "s1")
+
+    # 2. _handle_direct_result skips sending & skips final_delivery session reset for already_delivered.
+    bot_inst = ChatGPTTelegramBot.__new__(ChatGPTTelegramBot)
+    bot_inst.config = {"bot_language": "en"}
+    bot_inst._run_post_delivery_cleanup = AsyncMock()
+    bot_inst._dispatch_session_reset = AsyncMock()
+    update = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=10),
+        effective_user=SimpleNamespace(id=42),
+        effective_message=None,
+    )
+    response = {
+        "direct_result": {
+            "kind": "already_delivered",
+            "question_id": "q123",
+            "question": "Which option?",
+        }
+    }
+    await bot_inst._handle_direct_result(update, response, session_id="s1")
+    bot_inst._run_post_delivery_cleanup.assert_awaited_once_with(response)
+    bot_inst._dispatch_session_reset.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -2938,3 +3090,344 @@ async def test_internal_publish_requires_offered_tool():
     result = await plugin._call_subagent_tool(SimpleNamespace(), call, {INTERNAL_PUBLISH_TOOL}, {}, published=published)
     assert 'stored' in result
     assert published == [{'kind': 'text', 'value': 'result'}]
+
+
+@pytest.mark.asyncio
+async def test_callback_continuation_preserves_active_plan_for_question_and_skill_confirm(tmp_path, agent_db):
+    from bot.plugins.hooks import SessionResetPayload
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+
+    class FakeSkills:
+        async def execute_confirmed_operation(self, fn_name, op_kwargs, *, helper=None):
+            return {"success": True, "skill": op_kwargs.get("skill_name")}
+
+    reset_calls = []
+
+    async def _dispatch(update, context, text, *, session_id=None):
+        reset_calls.append((text, session_id))
+        await plugin.on_session_reset(
+            SessionResetPayload(
+                chat_id=10, user_id=42, reason="request_start", terminal_only=False, session_id=session_id,
+            )
+        )
+
+    helper = SimpleNamespace(
+        user_id=42,
+        bot=bot,
+        dispatch_callback_turn=_dispatch,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: FakeSkills() if name == "skills" else None),
+    )
+    plugin.openai = helper
+
+    # Seed active plan.
+    added = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10,
+        user_id=42,
+        request_context=SimpleNamespace(chat_id=10, plugin_chat_id=10, user_id=42, session_id="s-plan"),
+        action="add",
+        tasks=[{"id": "T1", "content": "Active step", "status": "in_progress"}],
+        definition_of_done={"goal": "Finish", "success_criteria": ["Done"], "verification": ["Checked"]},
+    )
+    assert added["success"] is True
+
+    class Query:
+        def __init__(self, data):
+            self.data = data
+            self.from_user = SimpleNamespace(id=42)
+        async def answer(self, *args, **kwargs):
+            pass
+        async def edit_message_reply_markup(self, *args, **kwargs):
+            pass
+
+    # 1. kind="question" callback continuation preserves active plan.
+    q_res = await plugin.execute(
+        "ask_telegram_user",
+        helper,
+        chat_id=10,
+        user_id=42,
+        request_context=SimpleNamespace(chat_id=10, plugin_chat_id=10, user_id=42, session_id="s-plan"),
+        question="Continue?",
+        options=["Yes", "No"],
+    )
+    await plugin.handle_ask_callback(
+        SimpleNamespace(callback_query=Query(f"agentask:{q_res['question_id']}:0")),
+        SimpleNamespace(),
+    )
+    assert plugin.get_plan_tasks(chat_id=10, user_id=42, session_id="s-plan")
+    assert plugin._preserve_plan_on_next_request_start == set()
+
+    # 2. kind="skill_confirm" callback continuation also preserves active plan.
+    c_res = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s-plan",
+        question="Approve skill?",
+        options=["Разрешить", "Отказать"],
+        allow_free_text=False,
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
+    )
+    await plugin.handle_ask_callback(
+        SimpleNamespace(callback_query=Query(f"agentask:{c_res['question_id']}:0")),
+        SimpleNamespace(),
+    )
+    assert plugin.get_plan_tasks(chat_id=10, user_id=42, session_id="s-plan")
+    assert plugin._preserve_plan_on_next_request_start == set()
+    assert len(reset_calls) == 2
+
+    # 3. Subsequent unrelated request_start clears the plan normally.
+    await plugin.on_session_reset(
+        SessionResetPayload(chat_id=10, user_id=42, reason="request_start", terminal_only=False, session_id="s-plan")
+    )
+    assert plugin.get_plan_tasks(chat_id=10, user_id=42, session_id="s-plan") == []
+
+
+@pytest.mark.asyncio
+async def test_dispatch_callback_turn_fresh_timestamp_skips_group_trigger_and_clears_reply_to():
+    import time
+    from bot.telegram_bot import ChatGPTTelegramBot
+
+    bot_inst = ChatGPTTelegramBot.__new__(ChatGPTTelegramBot)
+    captured = {}
+
+    async def _fake_process_message(prompt, update, context, **kwargs):
+        captured["prompt"] = prompt
+        captured["update"] = update
+        captured["kwargs"] = kwargs
+
+    bot_inst.process_message = _fake_process_message
+
+    # Bare InaccessibleMessage-like object with an attached document and old date.
+    inaccessible_msg = SimpleNamespace(
+        chat_id=-100123,
+        message_id=77,
+        date=0,
+        document=SimpleNamespace(file_name="skill-operation.txt"),
+    )
+    user = SimpleNamespace(id=42)
+    update = SimpleNamespace(
+        callback_query=SimpleNamespace(message=inaccessible_msg, from_user=user),
+        effective_user=user,
+    )
+
+    before = time.time()
+    await bot_inst.dispatch_callback_turn(update, SimpleNamespace(), "Yes", session_id="s-cb")
+    after = time.time()
+
+    assert captured["prompt"] == "Yes"
+    assert captured["kwargs"]["session_id"] == "s-cb"
+    assert captured["kwargs"]["skip_group_trigger_check"] is True
+    assert before <= captured["kwargs"]["request_started_at"] <= after
+    synth_msg = captured["update"].effective_message
+    assert synth_msg.reply_to_message is None
+    assert synth_msg.document is None
+    assert synth_msg.message_thread_id is None
+    assert synth_msg.is_topic_message is False
+    assert synth_msg.from_user is user
+    assert captured["update"].callback_query is None
+
+
+@pytest.mark.asyncio
+async def test_session_reset_cancels_pending_skill_confirm(tmp_path, agent_db):
+    from bot.plugins.hooks import SessionResetPayload
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+    helper = SimpleNamespace(user_id=42, bot=bot)
+    plugin.openai = helper
+
+    c_res = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s-reset",
+        question="Approve skill?",
+        options=["Разрешить", "Отказать"],
+        allow_free_text=False,
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo"}},
+    )
+    qid = c_res["question_id"]
+
+    await plugin.on_session_reset(
+        SessionResetPayload(chat_id=10, user_id=42, reason="reset", terminal_only=False, session_id="s-reset")
+    )
+    record = await plugin._pq_get(qid)
+    assert record["status"] == "cancelled"
+    assert any(edit.get("reply_markup") is None for edit in bot.markup_edits)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_callback_turn_handles_real_inaccessible_message():
+    from telegram import Chat, InaccessibleMessage
+    from bot.telegram_bot import ChatGPTTelegramBot
+
+    bot_inst = object.__new__(ChatGPTTelegramBot)
+    sent_messages = []
+    sent_actions = []
+
+    class FakeContextBot:
+        async def send_message(self, **kwargs):
+            sent_messages.append(kwargs)
+            return SimpleNamespace(message_id=900)
+
+        async def send_chat_action(self, **kwargs):
+            sent_actions.append(kwargs)
+
+    captured = {}
+
+    async def _fake_process_message(prompt, update, context, **kwargs):
+        captured["prompt"] = prompt
+        captured["update"] = update
+        captured["kwargs"] = kwargs
+        # Exercise reply_chat_action and reply_text on the proxy as _process_message_locked does.
+        await update.effective_message.reply_chat_action("typing")
+        await update.effective_message.reply_text("Done", reply_to_message_id=77)
+
+    bot_inst.process_message = _fake_process_message
+
+    inaccessible = InaccessibleMessage(chat=Chat(id=-100123, type="supergroup"), message_id=77)
+    user = SimpleNamespace(id=42)
+    update = SimpleNamespace(
+        callback_query=SimpleNamespace(message=inaccessible, from_user=user),
+        effective_user=user,
+    )
+    context = SimpleNamespace(bot=FakeContextBot())
+
+    await bot_inst.dispatch_callback_turn(update, context, "Proceed", session_id="s-old")
+
+    assert captured["update"].effective_message.chat_id == -100123
+    assert sent_actions == [{"chat_id": -100123, "action": "typing"}]
+    assert sent_messages == [{"chat_id": -100123, "text": "Done"}]
+
+
+@pytest.mark.asyncio
+async def test_group_chat_vision_and_media_group_do_not_raise_name_error():
+    from bot.telegram_bot import ChatGPTTelegramBot
+
+    bot_inst = object.__new__(ChatGPTTelegramBot)
+    bot_inst.config = {
+        "enable_vision": True,
+        "ignore_group_vision": True,
+        "group_trigger_keyword": "@bot",
+        "enable_vision_follow_up_questions": False,
+    }
+    bot_inst._pinned_session_id = AsyncMock(return_value="s-grp")
+    bot_inst._db_call = AsyncMock(return_value=None)
+    bot_inst.check_allowed_and_within_budget = AsyncMock(return_value=True)
+    bot_inst.check_allowed = AsyncMock(return_value=True)
+
+    group_chat = SimpleNamespace(id=-100555, type="supergroup")
+    user = SimpleNamespace(id=42, username="alice", name="Alice")
+    msg = SimpleNamespace(
+        chat=group_chat,
+        chat_id=-100555,
+        from_user=user,
+        message_id=11,
+        caption="look at this",
+        photo=[SimpleNamespace(file_id="f1")],
+        document=None,
+        media_group_id=None,
+    )
+    update = SimpleNamespace(
+        effective_chat=group_chat,
+        effective_user=user,
+        message=msg,
+        effective_message=msg,
+        callback_query=None,
+        inline_query=None,
+        edited_message=None,
+    )
+    context = SimpleNamespace(bot=SimpleNamespace(id=999))
+
+    # Neither method should raise NameError on group chats.
+    await bot_inst._process_vision_media_group([
+        {
+            "update": update,
+            "context": context,
+            "chat_id": -100555,
+            "user_id": 42,
+            "caption": "look at this",
+            "file_id": "f1",
+            "message_id": 11,
+            "message_timestamp": 1.0,
+        }
+    ])
+    await bot_inst.vision(update, context)
+
+
+@pytest.mark.asyncio
+async def test_prune_stale_tasks_prunes_old_closed_questions_but_preserves_waiting(tmp_path, agent_db):
+    import time
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    old_ts = int(time.time()) - AgentToolsPlugin.TASKS_TTL_SECONDS - 100
+
+    await plugin.db_handle.execute(
+        """
+        INSERT INTO agent_pending_questions (
+            question_id, chat_id, user_id, session_id, kind, question,
+            options_json, multi_select, selected_json, allow_free_text,
+            message_id, payload_json, status, answer, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        ("q_old_answered", 10, 42, "s1", "question", "Old answered?", "[]", 0, "[]", 1, 1, None, "answered", "Yes", old_ts, old_ts),
+    )
+    await plugin.db_handle.execute(
+        """
+        INSERT INTO agent_pending_questions (
+            question_id, chat_id, user_id, session_id, kind, question,
+            options_json, multi_select, selected_json, allow_free_text,
+            message_id, payload_json, status, answer, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        ("q_old_waiting", 10, 42, "s1", "question", "Old waiting?", "[]", 0, "[]", 1, 2, None, "waiting", None, old_ts, old_ts),
+    )
+
+    pruned = plugin._prune_stale_tasks()
+    assert pruned is True
+    assert await plugin._pq_get("q_old_answered") is None
+    waiting = await plugin._pq_get("q_old_waiting")
+    assert waiting is not None and waiting["status"] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_session_before_delete_cancels_only_deleted_session_waiting_questions(tmp_path, agent_db):
+    from bot.plugins.hooks import SessionBeforeDeletePayload
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+    helper = SimpleNamespace(user_id=42, bot=bot)
+    plugin.openai = helper
+
+    q_deleted = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s-del",
+        question="Deleted session confirm?",
+        options=["Разрешить", "Отказать"],
+        allow_free_text=False,
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo"}},
+    )
+    q_other = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s-keep",
+        question="Other session question?",
+        options=["A", "B"],
+    )
+
+    await plugin.on_session_before_delete(
+        SessionBeforeDeletePayload(user_id=42, session_id="s-del", messages=(), chat_id=10, is_deletion=True)
+    )
+
+    assert (await plugin._pq_get(q_deleted["question_id"]))["status"] == "cancelled"
+    assert (await plugin._pq_get(q_other["question_id"]))["status"] == "waiting"

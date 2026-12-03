@@ -109,6 +109,9 @@ class ChatRun:
                 )
                 if is_direct_result(response):
                     logger.debug("Direct result returned, skipping further processing")
+                    persist_fn = getattr(helper, "persist_conversation_for_direct_result", None)
+                    if callable(persist_fn):
+                        await persist_fn(chat_id, session_id=session_id)
                     self._record(AIRunEnd(reason="direct_result"))
                     helper._chat_request_usage_split[state_key] = aggregate_usage_split(
                         token_accumulator, usage_accumulator,
@@ -134,6 +137,9 @@ class ChatRun:
                         plugins_used += retry_plugins_used
                         if is_direct_result(response):
                             logger.debug("Direct result returned after empty response retry")
+                            persist_fn = getattr(helper, "persist_conversation_for_direct_result", None)
+                            if callable(persist_fn):
+                                await persist_fn(chat_id, session_id=session_id)
                             self._record(AIRunEnd(reason="direct_result_after_retry"))
                             helper._chat_request_usage_split[state_key] = aggregate_usage_split(
                                 token_accumulator, usage_accumulator,
@@ -176,6 +182,9 @@ class ChatRun:
                         plugins_used += retry_plugins_used
                         if is_direct_result(response):
                             logger.debug("Direct result returned after empty response retry")
+                            persist_fn = getattr(helper, "persist_conversation_for_direct_result", None)
+                            if callable(persist_fn):
+                                await persist_fn(chat_id, session_id=session_id)
                             self._record(AIRunEnd(reason="direct_result_after_retry"))
                             helper._chat_request_usage_split[state_key] = aggregate_usage_split(
                                 token_accumulator, usage_accumulator,

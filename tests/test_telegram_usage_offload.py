@@ -162,23 +162,6 @@ async def test_record_chat_usage_routes_add_chat_tokens_through_to_thread(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_telegram_image_as_png_routes_pil_conversion_through_to_thread(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(telegram_bot.asyncio, "to_thread", _fake_to_thread_factory(calls))
-
-    bot = _make_bot(tmp_path)
-    source = io.BytesIO()
-    Image.new("RGB", (2, 2)).save(source, format="PNG")
-    bot.openai = SimpleNamespace(download_file_as_bytes=AsyncMock(return_value=source.getvalue()))
-
-    result = await bot._telegram_image_as_png("file-id")
-
-    assert calls == ["_convert"]
-    decoded = Image.open(result)
-    assert decoded.format == "PNG"
-
-
-@pytest.mark.asyncio
 async def test_check_allowed_and_within_budget_routes_get_current_cost_through_to_thread(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(usage_tracker.asyncio, "to_thread", _fake_to_thread_factory(calls))
@@ -190,30 +173,6 @@ async def test_check_allowed_and_within_budget_routes_get_current_cost_through_t
 
     assert allowed is True
     assert "get_current_cost" in calls
-
-
-@pytest.mark.asyncio
-async def test_describe_image_from_context_routes_add_vision_tokens_through_to_thread(tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(telegram_bot.asyncio, "to_thread", _fake_to_thread_factory(calls))
-    monkeypatch.setattr(usage_tracker.asyncio, "to_thread", _fake_to_thread_factory(calls))
-
-    bot = _make_bot(tmp_path)
-    source = io.BytesIO()
-    Image.new("RGB", (2, 2)).save(source, format="PNG")
-    bot.openai = SimpleNamespace(
-        download_file_as_bytes=AsyncMock(return_value=source.getvalue()),
-        interpret_image=AsyncMock(return_value=("a description", 42)),
-    )
-    message = FakeMessage()
-    update = FakeUpdate(message)
-
-    await bot._describe_image_from_context(update, "describe this", "file-id")
-
-    assert "_convert" in calls
-    assert "add_vision_tokens" in calls
-    message.reply_text.assert_awaited()
-    assert sum(bot.usage[42].usage["usage_history"]["vision_tokens"].values()) == 42
 
 
 @pytest.mark.asyncio

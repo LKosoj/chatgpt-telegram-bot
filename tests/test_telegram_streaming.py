@@ -521,7 +521,6 @@ def _make_bot(chunks, conversation_context, agent_tools=None, text_document_qa=N
     bot.media_group_timeout = 1.0
     bot.media_group_lock = asyncio.Lock()
     bot.application = None
-    bot._classify_reply_intent = AsyncMock(return_value=None)
     return bot
 
 
@@ -920,7 +919,7 @@ async def test_handle_direct_result_clears_plan_after_success(monkeypatch):
     bot = object.__new__(ChatGPTTelegramBot)
     bot.config = {"bot_language": "en"}
     bot.openai = SimpleNamespace(plugin_manager=FakePluginManager(agent_tools))
-    bot._remember_sent_image_messages = AsyncMock()
+    bot._sync_direct_result_session_files = AsyncMock()
     bot._run_post_delivery_cleanup = AsyncMock()
     sent_messages = [SimpleNamespace(message_id=200)]
     monkeypatch.setattr(
@@ -944,7 +943,7 @@ async def test_handle_direct_result_keeps_plan_after_delivery_contract_error(mon
     bot.config = {"bot_language": "en"}
     plugin_manager = FakePluginManager(agent_tools)
     bot.openai = SimpleNamespace(plugin_manager=plugin_manager)
-    bot._remember_sent_image_messages = AsyncMock()
+    bot._sync_direct_result_session_files = AsyncMock()
     bot._run_post_delivery_cleanup = AsyncMock()
     sent_messages = [SimpleNamespace(message_id=200)]
     monkeypatch.setattr(
@@ -1006,7 +1005,7 @@ async def test_handle_direct_result_runs_post_delivery_cleanup_after_success(mon
     bot = object.__new__(ChatGPTTelegramBot)
     bot.config = {"bot_language": "en"}
     bot.openai = SimpleNamespace(plugin_manager=FakePluginManager(FakeAgentTools()))
-    bot._remember_sent_image_messages = AsyncMock()
+    bot._sync_direct_result_session_files = AsyncMock()
     events = []
     sent_messages = [SimpleNamespace(message_id=200)]
     response = {
@@ -1563,81 +1562,12 @@ async def test_plain_text_image_edit_request_uses_normal_chat(monkeypatch):
     )
     bot.config["enable_image_generation"] = True
     bot._is_image_edit_request = Mock(side_effect=AssertionError("text-only edit routing was used"))
-    bot._edit_image_from_context = AsyncMock()
     update = FakeUpdate(FakeMessage())
 
     await bot.process_message("отредактируй это изображение", update, _make_context())
 
     bot._is_image_edit_request.assert_not_called()
-    bot._edit_image_from_context.assert_not_awaited()
     assert bot.openai.stream_requests[0]["query"] == "отредактируй это изображение"
-
-
-@pytest.mark.asyncio
-async def test_reply_to_image_edit_request_still_edits_image(monkeypatch):
-    async def immediate_wrap(update, context, coroutine, chat_action="", is_inline=False):
-        await coroutine()
-
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_wrap)
-
-    bot = _make_bot(
-        chunks=[],
-        conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"),
-    )
-    bot.config["enable_image_generation"] = True
-    bot._classify_reply_intent = AsyncMock(return_value="image_edit")
-    bot._edit_image_from_context = AsyncMock()
-    message = FakeMessage()
-    message.reply_to_message = SimpleNamespace(
-        photo=[SimpleNamespace(file_id="telegram-image-file")],
-        document=None,
-    )
-    update = FakeUpdate(message)
-
-    await bot.process_message("добавь шапку", update, _make_context())
-
-    bot._edit_image_from_context.assert_awaited_once_with(
-        update,
-        "добавь шапку",
-        "telegram-image-file",
-    )
-    assert bot.openai.stream_requests == []
-
-
-@pytest.mark.asyncio
-async def test_edit_image_from_context_records_usage():
-    # T13 §3.7 finding 6: unlike image(), _edit_image_from_context did not charge
-    # the usage tracker at all, so budget checks on later requests would undercount
-    # real spend on image edits.
-    bot = _make_bot(
-        chunks=[],
-        conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"),
-    )
-    bot.config["image_size"] = "512x512"
-    bot.openai.edit_telegram_image = AsyncMock(return_value=("<image-bytes>", "png"))
-    bot._handle_direct_result = AsyncMock()
-    bot.usage = {42: Mock()}
-    bot.usage[42].add_image_request_async = AsyncMock(side_effect=bot.usage[42].add_image_request)
-    update = FakeUpdate(FakeMessage())
-
-    await bot._edit_image_from_context(update, "edit prompt", "file-1")
-
-    bot.openai.edit_telegram_image.assert_awaited_once_with("edit prompt", "file-1")
-    # T14: запись usage уходит с цикла событий через *_async-обёртку
-    bot.usage[42].add_image_request_async.assert_awaited_once_with(bot.config["image_size"])
-    bot.usage[42].add_image_request.assert_called_once_with(bot.config["image_size"])
-
-
-def test_active_image_is_available_as_image_context():
-    bot = _make_bot(
-        chunks=[],
-        conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"),
-    )
-    bot.openai.get_last_image_file_id = Mock(side_effect=lambda key: "active-image" if key == 1234 else None)
-    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42))
-
-    assert bot._reply_context_kind(update) == "image"
-    assert bot._image_description_source_file_id(update, 42, 1234) == "active-image"
 
 
 @pytest.mark.asyncio
@@ -1688,7 +1618,6 @@ async def test_vision_uses_busy_status_and_passes_file_id(monkeypatch, tmp_path)
     await bot.vision(update, _make_context())
 
     assert bot.db.saved_images[0][2] == "telegram-image-file"
-    assert bot.openai.last_image_ids[1234] == "telegram-image-file"
     assert bot.openai.image_requests[0]["image_file_id"] == "telegram-image-file"
     assert bot.openai.image_requests[0]["prompt"] == "describe"
     assert agent_tools.clear_calls == [(1234, 42)]
@@ -1856,7 +1785,6 @@ async def test_media_group_images_are_processed_as_one_vision_request(monkeypatc
         "conversation_state_key": None,
     }]
     assert bot.db.get_active_session_id.call_args.args == (42,)
-    assert bot.openai.last_image_ids[1234] == "image-2"
     assert not bot._protected_session_ids(42)
     assert sum(bot.usage[42].usage["usage_history"]["vision_tokens"].values()) == 7
 

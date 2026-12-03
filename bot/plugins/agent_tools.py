@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -11,13 +12,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, cast
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
-from telegram.ext import ContextTypes, MessageHandler, filters
+from telegram.ext import ContextTypes
 
 from ..agent_delivery import send_agent_response, send_text_chunks
 from ..ai_events import AIToolCall
 from ..artifact_paths import is_deliverable
 from ..openai_tool_handler import DANGEROUS_TOOL_NAMES, _tainted_plugin_ids
 from ..request_context import RequestContext
+from ..session_files import resolve_effective_session_id, resolve_session_file_path
 from ..skill_script_routing import _skill_script_routing_error
 from ..tool_result import tool_result_content
 from ..utils import compute_session_scope_key, compute_scope_key, get_thread_id, message_text, parse_model_choices
@@ -208,20 +210,6 @@ def _dynamic_insert_index(messages: List[Dict[str, Any]]) -> int:
     return len(messages)
 
 
-class _PendingAskReplyFilter(filters.MessageFilter):
-    def __init__(self, plugin: "AgentToolsPlugin"):
-        super().__init__(name="PendingAgentAskReply", data_filter=False)
-        self.plugin = plugin
-
-    def filter(self, message) -> bool:
-        chat = getattr(message, "chat", None)
-        user = getattr(message, "from_user", None)
-        text = getattr(message, "text", None)
-        if not chat or not text:
-            return False
-        return self.plugin.is_waiting_for_text(getattr(chat, "id", None), getattr(user, "id", None))
-
-
 class AgentToolsPlugin(Plugin):
     """
     Lightweight agent-support tools for the existing function-calling loop.
@@ -238,14 +226,12 @@ class AgentToolsPlugin(Plugin):
     def __init__(self):
         self.db = None
         self.db_handle = None
-        self.pending_file: str | None = None
         self.background_jobs_file: str | None = None
-        self.pending_questions: Dict[str, Dict[str, Any]] = {}
-        self.pending_by_chat: Dict[int, str] = {}
+        self._mem_pending_questions: Dict[str, Dict[str, Any]] = {}
+        self._preserve_plan_on_next_request_start: set[str] = set()
         self.background_jobs: Dict[str, Dict[str, Dict[str, Any]]] = {}
         self._background_job_tasks: Dict[str, asyncio.Task] = {}
         self._goal_run_tasks: Dict[str, asyncio.Task] = {}
-        self._orphaned_pending: List[Dict[str, Any]] = []
         self._recent_deliveries: Dict[str, float] = {}
         self._background_subagent_tasks: set[asyncio.Task] = set()
         # Re-plan trigger state. Keyed by scope (compute_scope_key result).
@@ -258,7 +244,6 @@ class AgentToolsPlugin(Plugin):
         self._pending_verify: Dict[str, Dict[str, Any]] = {}
         self._replan_lock: Optional[asyncio.Lock] = None
         self._plan_scope_locks: "OrderedDict[str, asyncio.Lock]" = OrderedDict()
-        self._load_orphaned_pending()
         self._load_background_jobs()
 
     def initialize(self, openai=None, bot=None, storage_root: str | None = None,
@@ -272,35 +257,13 @@ class AgentToolsPlugin(Plugin):
         self.db_handle = db  # async DbHandle facade from Stage 0 shim (may be None)
         self.db = None
         if storage_root:
-            self.pending_file = os.path.join(storage_root, "agent_pending_questions.json")
             self.background_jobs_file = os.path.join(storage_root, "agent_background_jobs.json")
-            self._load_orphaned_pending()
             self._load_background_jobs()
         self.db = runtime_db
         if self.db is not None:
             self._prune_stale_tasks()
 
     def close(self) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-        for question_id in list(self.pending_questions):
-            pending = self.pending_questions.pop(question_id, None)
-            if not pending:
-                continue
-            future = pending.get("future")
-            if future and not future.done():
-                future.cancel()
-            if loop is not None:
-                bot = pending.get("bot")
-                chat_id = pending.get("chat_id")
-                message_id = pending.get("message_id")
-                if bot and chat_id is not None and message_id is not None:
-                    loop.create_task(
-                        self._clear_question_markup(bot, chat_id, message_id)
-                    )
-        self.pending_by_chat.clear()
         for task in list(self._background_subagent_tasks):
             task.cancel()
         self._background_subagent_tasks.clear()
@@ -369,9 +332,21 @@ class AgentToolsPlugin(Plugin):
         if chat_id is None:
             return None
         user_id = getattr(payload, "user_id", None)
+        session_id = getattr(payload, "session_id", None)
+
+        # Resolve any waiting user-clarification questions for this turn (text reply
+        # or callback turn); never touch kind='skill_confirm'.
+        try:
+            await self._resolve_waiting_questions_on_turn(
+                int(chat_id),
+                user_id=self._normalize_optional_int(user_id),
+                session_id=str(session_id) if session_id is not None else None,
+            )
+        except Exception:
+            logging.debug("agent_tools: pending question turn resolution failed", exc_info=True)
 
         # Pop pending re-plan / verify triggers ONCE per scope; idempotent.
-        scope = compute_session_scope_key(chat_id, user_id, getattr(payload, "session_id", None))
+        scope = compute_session_scope_key(chat_id, user_id, session_id)
         pending = None
         pending_verify = None
         try:
@@ -549,9 +524,10 @@ class AgentToolsPlugin(Plugin):
             {
                 "name": "ask_telegram_user",
                 "description": (
-                    "Send the Telegram user a question with inline-button choices and wait for their reply. "
-                    "Call when confirmation or missing input is required before proceeding; answer "
-                    "variants go in options, not in the question text."
+                    "Send the Telegram user a clarifying question (optionally with inline-button choices) "
+                    "and pause the current turn until they reply. Call when confirmation or missing input "
+                    "is required before proceeding; if providing choices, put them in options rather than "
+                    "listing them only in text."
                 ),
                 "parameters": {
                     "type": "object",
@@ -560,9 +536,8 @@ class AgentToolsPlugin(Plugin):
                         "options": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "minItems": 1,
                             "maxItems": 6,
-                            "description": "Required button labels for the answer choices.",
+                            "description": "Optional button labels for the answer choices.",
                         },
                         "allow_free_text": {
                             "type": "boolean",
@@ -572,16 +547,12 @@ class AgentToolsPlugin(Plugin):
                             "type": "boolean",
                             "description": (
                                 "If true, taps toggle selections and the user finalizes with the "
-                                "Confirm button; the answer returns as a comma-separated string. "
+                                "Confirm button; the answer is sent as a comma-separated string. "
                                 "Disables free-text answers."
                             ),
                         },
-                        "timeout_seconds": {
-                            "type": "integer",
-                            "description": "How long to wait for the user's answer. Defaults to 1800.",
-                        },
                     },
-                    "required": ["question", "options"],
+                    "required": ["question"],
                 },
             },
             {
@@ -692,7 +663,7 @@ class AgentToolsPlugin(Plugin):
                                 "properties": {
                                     "file_path": {
                                         "type": "string",
-                                        "description": "Absolute path to an existing non-empty file.",
+                                        "description": "Absolute path to an existing non-empty file, or a session file ID (e.g. 'F1').",
                                     },
                                     "caption": {
                                         "type": "string",
@@ -902,11 +873,7 @@ class AgentToolsPlugin(Plugin):
         ]
 
     def get_message_handlers(self) -> List[Dict]:
-        return [
-            {
-                "handler": MessageHandler(_PendingAskReplyFilter(self), self.handle_text_answer),
-            }
-        ]
+        return []
 
     async def handle_background_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         message = update.effective_message
@@ -1605,6 +1572,8 @@ class AgentToolsPlugin(Plugin):
             return await asyncio.to_thread(self._manage_working_checkpoint, helper, **kwargs)
         if function_name == "ask_telegram_user":
             kwargs.pop("document", None)
+            kwargs.pop("kind", None)
+            kwargs.pop("payload", None)
             return await self._ask_telegram_user(helper, **kwargs)
         if function_name == "cancel_pending_question":
             return await self._cancel_pending_question(helper, **kwargs)
@@ -1713,6 +1682,30 @@ class AgentToolsPlugin(Plugin):
             '''
                 CREATE INDEX IF NOT EXISTS idx_agent_goal_run_events_run_id_id
                 ON agent_goal_run_events(run_id, id)
+            ''',
+            '''
+                CREATE TABLE IF NOT EXISTS agent_pending_questions (
+                    question_id TEXT PRIMARY KEY,
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER,
+                    session_id TEXT,
+                    kind TEXT NOT NULL DEFAULT 'question',
+                    question TEXT NOT NULL,
+                    options_json TEXT NOT NULL DEFAULT '[]',
+                    multi_select INTEGER NOT NULL DEFAULT 0,
+                    selected_json TEXT NOT NULL DEFAULT '[]',
+                    allow_free_text INTEGER NOT NULL DEFAULT 1,
+                    message_id INTEGER,
+                    payload_json TEXT,
+                    status TEXT NOT NULL DEFAULT 'waiting',
+                    answer TEXT,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL
+                )
+            ''',
+            '''
+                CREATE INDEX IF NOT EXISTS idx_agent_pending_questions_chat_status
+                ON agent_pending_questions(chat_id, status, created_at)
             ''',
         ]
 
@@ -1901,6 +1894,18 @@ class AgentToolsPlugin(Plugin):
             logging.error(f"Error pruning agent checkpoints: {e}", exc_info=True)
             raise
 
+    def _db_prune_closed_questions(self, cutoff_timestamp: int) -> int:
+        try:
+            with self.db.get_connection() as conn:
+                cursor = conn.execute(
+                    "DELETE FROM agent_pending_questions WHERE status IN ('answered', 'cancelled') AND updated_at < ?",
+                    (int(cutoff_timestamp),),
+                )
+                return int(cursor.rowcount or 0)
+        except Exception as e:
+            logging.error(f"Error pruning closed agent pending questions: {e}", exc_info=True)
+            raise
+
     async def _db_clear_terminal_tasks_async(self, scope: str) -> bool:
         """Remove all tasks under scope IFF every task is in a closed status. Returns True if cleared."""
         rows = await self.db_handle.fetch_all(
@@ -1940,9 +1945,47 @@ class AgentToolsPlugin(Plugin):
         return True
 
     async def on_session_reset(self, payload) -> None:
+        chat_id = getattr(payload, "chat_id", None)
+        user_id = getattr(payload, "user_id", None)
+        session_id = getattr(payload, "session_id", None)
+        reason = getattr(payload, "reason", None)
+        if reason == "request_start" and not payload.terminal_only and chat_id is not None:
+            scope = compute_session_scope_key(chat_id, user_id, session_id)
+            fallback_scope = compute_session_scope_key(chat_id, user_id, None) if session_id is not None else None
+            if scope in self._preserve_plan_on_next_request_start:
+                self._preserve_plan_on_next_request_start.discard(scope)
+                return
+            if fallback_scope is not None and fallback_scope in self._preserve_plan_on_next_request_start:
+                self._preserve_plan_on_next_request_start.discard(fallback_scope)
+                return
+            try:
+                has_waiting = await self._pq_has_waiting_question(
+                    int(chat_id),
+                    user_id=self._normalize_optional_int(user_id),
+                    session_id=str(session_id) if session_id is not None else None,
+                )
+                if has_waiting:
+                    return
+            except Exception:
+                logging.debug("agent_tools: waiting question check in on_session_reset failed", exc_info=True)
+        elif reason != "request_start" and chat_id is not None:
+            scope = compute_session_scope_key(chat_id, user_id, session_id)
+            self._preserve_plan_on_next_request_start.discard(scope)
+            if session_id is not None:
+                self._preserve_plan_on_next_request_start.discard(
+                    compute_session_scope_key(chat_id, user_id, None)
+                )
+            try:
+                await self._cancel_waiting_questions_for_reset(
+                    int(chat_id),
+                    session_id=str(session_id) if session_id is not None else None,
+                )
+            except Exception:
+                logging.debug("agent_tools: cancel waiting questions on reset failed", exc_info=True)
+
         if self.db_handle is None:
             return
-        scope = compute_session_scope_key(payload.chat_id, payload.user_id, getattr(payload, "session_id", None))
+        scope = compute_session_scope_key(chat_id, user_id, session_id)
         try:
             if payload.terminal_only:
                 cleared = await self._db_clear_terminal_tasks_async(scope)
@@ -1973,7 +2016,22 @@ class AgentToolsPlugin(Plugin):
         if not getattr(payload, "is_deletion", True):
             return
         chat_id = getattr(payload, "chat_id", None)
-        scope = compute_session_scope_key(chat_id if chat_id is not None else payload.user_id, None, payload.session_id)
+        effective_chat_id = chat_id if chat_id is not None else payload.user_id
+        scope = compute_session_scope_key(effective_chat_id, None, payload.session_id)
+        self._preserve_plan_on_next_request_start.discard(scope)
+        if getattr(payload, "user_id", None) is not None and effective_chat_id is not None:
+            self._preserve_plan_on_next_request_start.discard(
+                compute_session_scope_key(effective_chat_id, payload.user_id, payload.session_id)
+            )
+        if effective_chat_id is not None and payload.session_id is not None:
+            try:
+                await self._cancel_waiting_questions_for_reset(
+                    int(effective_chat_id),
+                    session_id=str(payload.session_id),
+                    match_null_session=False,
+                )
+            except Exception:
+                logging.debug("agent_tools: cancel waiting questions on session delete failed", exc_info=True)
         if self.db_handle is not None:
             await self._db_clear_all_tasks_async(scope)
         async with self._get_replan_lock():
@@ -1985,7 +2043,8 @@ class AgentToolsPlugin(Plugin):
             try:
                 deleted_plans = self._db_prune_plans(cutoff)
                 deleted_checkpoints = self._db_prune_checkpoints(cutoff)
-                return bool(deleted_plans or deleted_checkpoints)
+                deleted_questions = self._db_prune_closed_questions(cutoff)
+                return bool(deleted_plans or deleted_checkpoints or deleted_questions)
             except Exception:
                 logging.exception("Failed to prune stale agent plans from database")
                 return False
@@ -2259,72 +2318,9 @@ class AgentToolsPlugin(Plugin):
             return "definition_of_done.verification must include at least one item"
         return None
 
-    def _load_orphaned_pending(self) -> None:
-        if not self.pending_file or not os.path.exists(self.pending_file):
-            self._orphaned_pending = []
-            return
-        try:
-            with open(self.pending_file, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception:
-            logging.exception("Failed to load pending questions snapshot from %s", self.pending_file)
-            self._orphaned_pending = []
-            return
-        self._orphaned_pending = data if isinstance(data, list) else []
-
-    def _save_pending_snapshot(self) -> None:
-        if not self.pending_file:
-            return
-        snapshot: List[Dict[str, Any]] = []
-        for question_id, pending in self.pending_questions.items():
-            chat_id = pending.get("chat_id")
-            message_id = pending.get("message_id")
-            if chat_id is None or message_id is None:
-                continue
-            snapshot.append({
-                "question_id": question_id,
-                "chat_id": int(chat_id),
-                "message_id": int(message_id),
-            })
-        try:
-            pending_dir = os.path.dirname(self.pending_file) or "."
-            os.makedirs(pending_dir, exist_ok=True)
-            tmp_path = f"{self.pending_file}.tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False, indent=2)
-            os.replace(tmp_path, self.pending_file)
-        except Exception:
-            logging.exception("Failed to save pending questions snapshot")
-
     async def on_startup(self, application) -> None:
-        if not self._orphaned_pending:
-            return
-        bot = getattr(application, "bot", None)
-        if bot is None:
-            return
-        for record in self._orphaned_pending:
-            chat_id = record.get("chat_id")
-            message_id = record.get("message_id")
-            if chat_id is None or message_id is None:
-                continue
-            await self._clear_question_markup(bot, int(chat_id), int(message_id))
-            try:
-                await bot.send_message(
-                    chat_id=int(chat_id),
-                    text=self.t("agent_tools_orphaned_question_inactive"),
-                    reply_to_message_id=int(message_id),
-                )
-            except Exception:
-                logging.debug(
-                    "Failed to notify about orphaned pending question chat=%s message=%s",
-                    chat_id, message_id, exc_info=True,
-                )
-        self._orphaned_pending = []
-        try:
-            if self.pending_file and os.path.exists(self.pending_file):
-                os.remove(self.pending_file)
-        except OSError:
-            logging.debug("Failed to remove pending questions snapshot", exc_info=True)
+        # Pending questions live in SQLite and survive restarts; nothing to invalidate.
+        return None
 
     def get_plan_tasks(self, chat_id=None, user_id=None, session_id=None) -> List[Dict[str, Any]]:
         """
@@ -2811,8 +2807,24 @@ class AgentToolsPlugin(Plugin):
         plan_error = self._delivery_plan_error(plan_scope, status, verification_summary)
         if plan_error:
             return {"success": False, "error": plan_error}
+        chat_id = kwargs.get("chat_id")
+        session_id = await resolve_effective_session_id(
+            helper,
+            request_context=request_context,
+            kwargs_session_id=kwargs.get("session_id"),
+            chat_id=chat_id,
+        )
+        try:
+            resolved_artifacts = await self._resolve_delivery_artifact_refs(
+                kwargs.get("artifacts"),
+                helper=helper,
+                session_id=session_id,
+                chat_id=chat_id,
+            )
+        except FileNotFoundError as exc:
+            return {"success": False, "error": str(exc)}
         artifact_items, error = self._normalize_delivery_artifacts(
-            kwargs.get("artifacts"), scope=scope, storage_root=self.storage_root,
+            resolved_artifacts, scope=scope, storage_root=self.storage_root, session_id=session_id,
         )
         if error:
             return {"success": False, "error": error}
@@ -2911,6 +2923,91 @@ class AgentToolsPlugin(Plugin):
             for skill_id in scope_state
         ]
 
+    @staticmethod
+    def _extract_short_id_ref(raw_ref: str) -> str | None:
+        text = raw_ref.strip()
+        if len(text) >= 2 and text[0] in {"f", "F"} and text[1:].isdigit():
+            return f"F{int(text[1:])}"
+        return None
+
+    async def _resolve_delivery_artifact_refs(
+        self,
+        artifacts: Any,
+        *,
+        helper: Any,
+        session_id: str | None = None,
+        chat_id: int | None = None,
+    ) -> Any:
+        if artifacts is None:
+            return None
+        if isinstance(artifacts, str):
+            text = artifacts.strip()
+            if not text:
+                return artifacts
+            try:
+                parsed = json.loads(text)
+            except json.JSONDecodeError:
+                parsed = text
+            if isinstance(parsed, str):
+                short_id = self._extract_short_id_ref(parsed)
+                resolved = await resolve_session_file_path(
+                    helper,
+                    parsed,
+                    session_id=session_id,
+                    chat_id=chat_id,
+                    storage_root=self.storage_root,
+                )
+                item: Dict[str, Any] = {"file_path": resolved}
+                if short_id:
+                    item["session_file_short_id"] = short_id
+                return [item]
+            if not isinstance(parsed, list):
+                return parsed
+            artifacts = parsed
+        if not isinstance(artifacts, list):
+            return artifacts
+
+        resolved_list: List[Any] = []
+        for entry in artifacts:
+            if isinstance(entry, str):
+                short_id = self._extract_short_id_ref(entry)
+                resolved_path = await resolve_session_file_path(
+                    helper,
+                    entry,
+                    session_id=session_id,
+                    chat_id=chat_id,
+                    storage_root=self.storage_root,
+                )
+                if short_id:
+                    resolved_list.append(
+                        {"file_path": resolved_path, "session_file_short_id": short_id}
+                    )
+                else:
+                    resolved_list.append(resolved_path)
+            elif isinstance(entry, dict):
+                raw_path = entry.get("file_path")
+                if raw_path is None and "path" in entry:
+                    raw_path = entry.get("path")
+                if isinstance(raw_path, str) and raw_path.strip():
+                    short_id = self._extract_short_id_ref(raw_path)
+                    resolved_path = await resolve_session_file_path(
+                        helper,
+                        raw_path,
+                        session_id=session_id,
+                        chat_id=chat_id,
+                        storage_root=self.storage_root,
+                    )
+                    updated = dict(entry)
+                    updated["file_path"] = resolved_path
+                    if short_id and not updated.get("session_file_short_id"):
+                        updated["session_file_short_id"] = short_id
+                    resolved_list.append(updated)
+                else:
+                    resolved_list.append(entry)
+            else:
+                resolved_list.append(entry)
+        return resolved_list
+
     @classmethod
     def _normalize_delivery_artifacts(
         cls,
@@ -2918,6 +3015,7 @@ class AgentToolsPlugin(Plugin):
         *,
         scope: str,
         storage_root: str | None = None,
+        session_id: str | None = None,
     ) -> tuple[List[Dict[str, Any]], str | None]:
         if artifacts is None:
             return [], None
@@ -2936,6 +3034,7 @@ class AgentToolsPlugin(Plugin):
         for entry in artifacts:
             caption: str | None = None
             file_path: Any = None
+            session_file_short_id: str | None = None
             if isinstance(entry, str):
                 file_path = entry
             elif isinstance(entry, dict):
@@ -2943,6 +3042,9 @@ class AgentToolsPlugin(Plugin):
                 raw_caption = entry.get("caption")
                 if raw_caption is not None:
                     caption = str(raw_caption).strip() or None
+                raw_short_id = entry.get("session_file_short_id")
+                if isinstance(raw_short_id, str) and raw_short_id.strip():
+                    session_file_short_id = raw_short_id.strip()
             else:
                 return [], "Each artifact must be an object with file_path or a path string"
             if not isinstance(file_path, str) or not file_path.strip():
@@ -2953,7 +3055,9 @@ class AgentToolsPlugin(Plugin):
                 return [], f"Artifact file '{file_path}' does not exist"
             if not os.path.isfile(resolved):
                 return [], f"Artifact path '{file_path}' is not a file"
-            allowed, reason = is_deliverable(resolved, scope=scope, storage_root=storage_root)
+            allowed, reason = is_deliverable(
+                resolved, scope=scope, storage_root=storage_root, session_id=session_id
+            )
             if not allowed:
                 return [], f"Artifact path '{file_path}' is outside allowed delivery locations ({reason})"
             try:
@@ -2978,6 +3082,8 @@ class AgentToolsPlugin(Plugin):
             }
             if caption:
                 artifact["caption"] = caption
+            if session_file_short_id:
+                artifact["session_file_short_id"] = session_file_short_id
             items.append(artifact)
         return items, None
 
@@ -3751,6 +3857,328 @@ class AgentToolsPlugin(Plugin):
             return "\n".join(part for part in parts if part)
         return str(content or "")
 
+    @staticmethod
+    def _deserialize_pending_row(row: Dict[str, Any]) -> Dict[str, Any]:
+        try:
+            options = json.loads(row.get("options_json") or "[]")
+            if not isinstance(options, list):
+                options = []
+        except Exception:
+            options = []
+        try:
+            selected_raw = json.loads(row.get("selected_json") or "[]")
+            selected_indices = {int(i) for i in selected_raw} if isinstance(selected_raw, list) else set()
+        except Exception:
+            selected_indices = set()
+        payload = None
+        payload_json = row.get("payload_json")
+        if payload_json:
+            try:
+                decoded = json.loads(payload_json)
+                if isinstance(decoded, dict):
+                    payload = decoded
+            except Exception:
+                payload = None
+        return {
+            "question_id": row["question_id"],
+            "chat_id": int(row["chat_id"]),
+            "user_id": int(row["user_id"]) if row.get("user_id") is not None else None,
+            "session_id": row.get("session_id"),
+            "kind": row.get("kind") or "question",
+            "question": row.get("question") or "",
+            "options": options,
+            "multi_select": bool(row.get("multi_select")),
+            "selected_indices": selected_indices,
+            "allow_free_text": bool(row.get("allow_free_text", True)),
+            "message_id": int(row["message_id"]) if row.get("message_id") is not None else None,
+            "payload": payload,
+            "status": row.get("status") or "waiting",
+            "answer": row.get("answer"),
+            "created_at": int(row.get("created_at") or 0),
+            "updated_at": int(row.get("updated_at") or 0),
+        }
+
+    async def _pq_insert(self, record: Dict[str, Any]) -> None:
+        now = int(record.get("created_at") or time.time())
+        updated_at = int(record.get("updated_at") or now)
+        options_json = json.dumps(record.get("options") or [], ensure_ascii=False)
+        selected_json = json.dumps(sorted(record.get("selected_indices") or set()))
+        payload = record.get("payload")
+        payload_json = json.dumps(payload, ensure_ascii=False, default=str) if payload is not None else None
+        if self.db_handle is not None:
+            await self.db_handle.execute(
+                """
+                INSERT INTO agent_pending_questions (
+                    question_id, chat_id, user_id, session_id, kind, question,
+                    options_json, multi_select, selected_json, allow_free_text,
+                    message_id, payload_json, status, answer, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record["question_id"],
+                    int(record["chat_id"]),
+                    record.get("user_id"),
+                    record.get("session_id"),
+                    record.get("kind") or "question",
+                    record["question"],
+                    options_json,
+                    1 if record.get("multi_select") else 0,
+                    selected_json,
+                    1 if record.get("allow_free_text", True) else 0,
+                    record.get("message_id"),
+                    payload_json,
+                    record.get("status") or "waiting",
+                    record.get("answer"),
+                    now,
+                    updated_at,
+                ),
+            )
+            return
+        self._mem_pending_questions[record["question_id"]] = {
+            "question_id": record["question_id"],
+            "chat_id": int(record["chat_id"]),
+            "user_id": record.get("user_id"),
+            "session_id": record.get("session_id"),
+            "kind": record.get("kind") or "question",
+            "question": record["question"],
+            "options_json": options_json,
+            "multi_select": 1 if record.get("multi_select") else 0,
+            "selected_json": selected_json,
+            "allow_free_text": 1 if record.get("allow_free_text", True) else 0,
+            "message_id": record.get("message_id"),
+            "payload_json": payload_json,
+            "status": record.get("status") or "waiting",
+            "answer": record.get("answer"),
+            "created_at": now,
+            "updated_at": updated_at,
+        }
+
+    async def _pq_get(self, question_id: str) -> Optional[Dict[str, Any]]:
+        if self.db_handle is not None:
+            row = await self.db_handle.fetch_one(
+                "SELECT * FROM agent_pending_questions WHERE question_id = ?",
+                (question_id,),
+            )
+            return self._deserialize_pending_row(row) if row else None
+        row = self._mem_pending_questions.get(question_id)
+        return self._deserialize_pending_row(row) if row else None
+
+    async def _pq_list_waiting(
+        self,
+        chat_id: int,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+        kind: str | None = None,
+        filter_session: bool = False,
+        match_null_session: bool = False,
+    ) -> List[Dict[str, Any]]:
+        if self.db_handle is not None:
+            clauses = ["chat_id = ?", "status = 'waiting'"]
+            params: List[Any] = [int(chat_id)]
+            if user_id is not None:
+                clauses.append("(user_id = ? OR user_id IS NULL)")
+                params.append(int(user_id))
+            if kind is not None:
+                clauses.append("kind = ?")
+                params.append(kind)
+            if filter_session:
+                if session_id is not None:
+                    if match_null_session:
+                        clauses.append("(session_id = ? OR session_id IS NULL)")
+                    else:
+                        clauses.append("session_id = ?")
+                    params.append(session_id)
+                else:
+                    clauses.append("session_id IS NULL")
+            sql = (
+                "SELECT * FROM agent_pending_questions WHERE "
+                + " AND ".join(clauses)
+                + " ORDER BY created_at DESC"
+            )
+            rows = await self.db_handle.fetch_all(sql, tuple(params))
+            return [self._deserialize_pending_row(row) for row in rows]
+
+        matches: List[Dict[str, Any]] = []
+        for row in self._mem_pending_questions.values():
+            if int(row["chat_id"]) != int(chat_id) or row.get("status") != "waiting":
+                continue
+            if user_id is not None and row.get("user_id") is not None and int(row["user_id"]) != int(user_id):
+                continue
+            if kind is not None and (row.get("kind") or "question") != kind:
+                continue
+            if filter_session:
+                row_sid = row.get("session_id")
+                if session_id is not None:
+                    if match_null_session:
+                        if row_sid is not None and row_sid != session_id:
+                            continue
+                    elif row_sid != session_id:
+                        continue
+                elif row_sid is not None:
+                    continue
+            matches.append(self._deserialize_pending_row(row))
+        matches.sort(key=lambda r: r["created_at"], reverse=True)
+        return matches
+
+    async def _pq_has_waiting_question(
+        self,
+        chat_id: int,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+    ) -> bool:
+        rows = await self._pq_list_waiting(
+            chat_id,
+            user_id=user_id,
+            session_id=session_id,
+            kind="question",
+            filter_session=True,
+            match_null_session=True,
+        )
+        return bool(rows)
+
+    async def _pq_toggle_selected(self, question_id: str, index: int) -> Optional[set[int]]:
+        now = int(time.time())
+        if self.db_handle is not None:
+            async with self.db_handle.transaction() as tx:
+                row = await tx.fetch_one(
+                    "SELECT status, selected_json FROM agent_pending_questions WHERE question_id = ?",
+                    (question_id,),
+                )
+                if not row or row.get("status") != "waiting":
+                    return None
+                try:
+                    raw = json.loads(row.get("selected_json") or "[]")
+                    selected = {int(i) for i in raw} if isinstance(raw, list) else set()
+                except Exception:
+                    selected = set()
+                if index in selected:
+                    selected.discard(index)
+                else:
+                    selected.add(index)
+                selected_json = json.dumps(sorted(selected))
+                await tx.execute(
+                    "UPDATE agent_pending_questions SET selected_json = ?, updated_at = ? "
+                    "WHERE question_id = ? AND status = 'waiting'",
+                    (selected_json, now, question_id),
+                )
+            return selected
+        row = self._mem_pending_questions.get(question_id)
+        if not row or row.get("status") != "waiting":
+            return None
+        try:
+            raw = json.loads(row.get("selected_json") or "[]")
+            selected = {int(i) for i in raw} if isinstance(raw, list) else set()
+        except Exception:
+            selected = set()
+        if index in selected:
+            selected.discard(index)
+        else:
+            selected.add(index)
+        row["selected_json"] = json.dumps(sorted(selected))
+        row["updated_at"] = now
+        return selected
+
+    async def _pq_transition_status(
+        self,
+        question_id: str,
+        new_status: str,
+        *,
+        answer: str | None = None,
+    ) -> Optional[Dict[str, Any]]:
+        now = int(time.time())
+        if self.db_handle is not None:
+            async with self.db_handle.transaction() as tx:
+                row = await tx.fetch_one(
+                    "SELECT * FROM agent_pending_questions WHERE question_id = ?",
+                    (question_id,),
+                )
+                if not row or row.get("status") != "waiting":
+                    return None
+                await tx.execute(
+                    "UPDATE agent_pending_questions SET status = ?, answer = ?, updated_at = ? "
+                    "WHERE question_id = ? AND status = 'waiting'",
+                    (new_status, answer, now, question_id),
+                )
+            record = self._deserialize_pending_row(row)
+            record["status"] = new_status
+            record["answer"] = answer
+            record["updated_at"] = now
+            return record
+        row = self._mem_pending_questions.get(question_id)
+        if not row or row.get("status") != "waiting":
+            return None
+        row["status"] = new_status
+        row["answer"] = answer
+        row["updated_at"] = now
+        return self._deserialize_pending_row(row)
+
+    async def _resolve_waiting_questions_on_turn(
+        self,
+        chat_id: int,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+    ) -> None:
+        rows = await self._pq_list_waiting(
+            chat_id,
+            user_id=user_id,
+            session_id=session_id,
+            kind="question",
+            filter_session=True,
+            match_null_session=True,
+        )
+        if not rows:
+            return
+        bot = getattr(getattr(self, "openai", None), "bot", None)
+        for row in rows:
+            transitioned = await self._pq_transition_status(row["question_id"], "answered")
+            if transitioned and bot and transitioned.get("message_id") is not None:
+                await self._clear_question_markup(bot, transitioned["chat_id"], transitioned["message_id"])
+
+    async def _cancel_waiting_questions_for_reset(
+        self,
+        chat_id: int,
+        *,
+        session_id: str | None = None,
+        match_null_session: bool = True,
+    ) -> None:
+        rows = await self._pq_list_waiting(
+            chat_id,
+            session_id=session_id,
+            filter_session=(session_id is not None),
+            match_null_session=match_null_session,
+        )
+        if not rows:
+            return
+        bot = getattr(getattr(self, "openai", None), "bot", None)
+        for row in rows:
+            transitioned = await self._pq_transition_status(row["question_id"], "cancelled")
+            if transitioned and bot and transitioned.get("message_id") is not None:
+                await self._clear_question_markup(bot, transitioned["chat_id"], transitioned["message_id"])
+
+    async def _supersede_waiting_questions(
+        self,
+        bot,
+        chat_id: int,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+    ) -> None:
+        rows = await self._pq_list_waiting(
+            chat_id,
+            user_id=user_id,
+            session_id=session_id,
+            kind="question",
+            filter_session=True,
+            match_null_session=False,
+        )
+        for row in rows:
+            transitioned = await self._pq_transition_status(row["question_id"], "cancelled")
+            if transitioned and bot and transitioned.get("message_id") is not None:
+                await self._clear_question_markup(bot, transitioned["chat_id"], transitioned["message_id"])
+
     async def _ask_telegram_user(self, helper, **kwargs) -> Dict:
         question = str(kwargs.get("question") or "").strip()
         if not question:
@@ -3765,76 +4193,72 @@ class AgentToolsPlugin(Plugin):
         if not bot:
             return {"success": False, "error": self.t("agent_tools_bot_not_configured")}
 
-        self._clear_done_question_for_chat(chat_id)
-        if chat_id in self.pending_by_chat:
-            return {"success": False, "error": self.t("agent_tools_question_already_waiting")}
-
         options = self._normalize_options(kwargs.get("options") or [])
-        if not options:
-            return {"success": False, "error": self.t("agent_tools_options_required")}
-        multi_select = bool(kwargs.get("multi_select", False))
-        allow_free_text = bool(kwargs.get("allow_free_text", True))
-        if multi_select:
-            allow_free_text = False
-        timeout = self._normalize_timeout(kwargs.get("timeout_seconds"))
+        multi_select = bool(kwargs.get("multi_select", False)) if options else False
+        allow_free_text = False if multi_select else bool(kwargs.get("allow_free_text", True))
         user_id = self._normalize_optional_int(kwargs.get("user_id"))
+        raw_session_id = kwargs.get("session_id")
+        session_id = str(raw_session_id) if raw_session_id is not None else None
+        kind = str(kwargs.get("kind") or "question").strip() or "question"
+        payload = kwargs.get("payload")
+        if payload is not None and not isinstance(payload, dict):
+            payload = None
+
+        if kind == "question":
+            await self._supersede_waiting_questions(
+                bot, chat_id, user_id=user_id, session_id=session_id,
+            )
+
         question_id = f"q{uuid.uuid4().hex[:12]}"
-        loop = asyncio.get_running_loop()
-        future = loop.create_future()
-        self.pending_questions[question_id] = {
-            "future": future,
+        markup = self._question_markup(question_id, options, allow_free_text, multi_select=multi_select)
+        document = kwargs.get("document")
+        if document is not None:
+            sent_message = await bot.send_document(
+                chat_id=chat_id,
+                document=InputFile(document, filename="skill-operation.txt"),
+                caption=question,
+                reply_markup=markup,
+            )
+        else:
+            sent_message = await bot.send_message(chat_id=chat_id, text=question, reply_markup=markup)
+
+        message_id = getattr(sent_message, "message_id", None)
+        now = int(time.time())
+        await self._pq_insert({
+            "question_id": question_id,
             "chat_id": chat_id,
             "user_id": user_id,
+            "session_id": session_id,
+            "kind": kind,
             "question": question,
             "options": options,
-            "allow_free_text": allow_free_text,
             "multi_select": multi_select,
             "selected_indices": set(),
-            "created_at": int(time.time()),
-            "bot": bot,
-            "message_id": None,
-        }
-        self.pending_by_chat[chat_id] = question_id
+            "allow_free_text": allow_free_text,
+            "message_id": int(message_id) if message_id is not None else None,
+            "payload": payload,
+            "status": "waiting",
+            "answer": None,
+            "created_at": now,
+            "updated_at": now,
+        })
 
-        try:
-            markup = self._question_markup(question_id, options, allow_free_text, multi_select=multi_select)
-            document = kwargs.get("document")
-            if document is not None:
-                sent_message = await bot.send_document(
-                    chat_id=chat_id, document=InputFile(document, filename="skill-operation.txt"),
-                    caption=question, reply_markup=markup,
-                )
-            else:
-                sent_message = await bot.send_message(chat_id=chat_id, text=question, reply_markup=markup)
-            pending = self.pending_questions.get(question_id)
-            if pending is not None:
-                pending["message_id"] = getattr(sent_message, "message_id", None)
-                self._save_pending_snapshot()
-            answer = await asyncio.wait_for(future, timeout=timeout)
-            return {
-                "success": True,
-                "answer": answer,
-                "output": f"User answered: {answer}",
-            }
-        except asyncio.TimeoutError:
-            pending = self.pending_questions.get(question_id) or {}
-            message_id = pending.get("message_id")
-            if message_id is not None:
-                await self._clear_question_markup(bot, chat_id, message_id)
-                try:
-                    await bot.send_message(
-                        chat_id=chat_id,
-                        text=self.t("agent_tools_question_timeout_notice"),
-                        reply_to_message_id=message_id,
-                    )
-                except Exception:
-                    logging.debug(
-                        "Failed to send ask_telegram_user timeout notification",
-                        exc_info=True,
-                    )
-            return {"success": False, "error": self.t("agent_tools_question_timeout_error")}
-        finally:
-            self._drop_question(question_id)
+        return {
+            "success": True,
+            "pending": True,
+            "question_id": question_id,
+            "direct_result": {
+                "kind": "already_delivered",
+                "question_id": question_id,
+                "question": question,
+                "history_result": {
+                    "status": "waiting_for_user_confirmation" if kind == "skill_confirm" else "waiting_for_user_answer",
+                    "question_id": question_id,
+                    "question": question,
+                    "options": options,
+                },
+            },
+        }
 
     def _normalize_options(self, options: Any) -> List[str]:
         normalized: List[str] = []
@@ -3845,18 +4269,6 @@ class AgentToolsPlugin(Plugin):
             if len(normalized) >= 6:
                 break
         return normalized
-
-    @staticmethod
-    def _normalize_timeout(value: Any) -> int:
-        try:
-            default = int(os.getenv("AGENT_ASK_USER_TIMEOUT_SECONDS", "1800"))
-        except (TypeError, ValueError):
-            default = 1800
-        try:
-            timeout = int(value) if value is not None else default
-        except (TypeError, ValueError):
-            timeout = default
-        return max(1, min(timeout, 86400))
 
     @staticmethod
     def _normalize_optional_int(value: Any) -> int | None:
@@ -3891,35 +4303,66 @@ class AgentToolsPlugin(Plugin):
             rows.append([InlineKeyboardButton("Reply with text", callback_data=f"agentask:{question_id}:text")])
         return InlineKeyboardMarkup(rows) if rows else None
 
-    def is_waiting_for_text(self, chat_id: Any, user_id: Any = None) -> bool:
-        if chat_id is None:
+    async def _dispatch_callback_turn(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        text: str,
+        *,
+        chat_id: int | None = None,
+        user_id: int | None = None,
+        session_id: str | None = None,
+    ) -> bool:
+        dispatcher = getattr(getattr(self, "openai", None), "dispatch_callback_turn", None)
+        if not callable(dispatcher):
             return False
-        self._clear_done_question_for_chat(int(chat_id))
-        question_id = self.pending_by_chat.get(int(chat_id))
-        if not question_id:
-            return False
-        pending = self.pending_questions.get(question_id) or {}
-        return bool(pending.get("allow_free_text")) and self._answerer_allowed(pending, user_id)
 
-    async def handle_text_answer(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        message = update.effective_message
-        if not message or not message.text:
-            return
-        chat_id = int(message.chat.id)
-        question_id = self.pending_by_chat.get(chat_id)
-        if not question_id:
-            return
-        pending = self.pending_questions.get(question_id)
-        if not pending or not pending.get("allow_free_text"):
-            return
-        user = getattr(message, "from_user", None)
-        if not self._answerer_allowed(pending, getattr(user, "id", None)):
-            return
-        answer = message.text.strip()
-        if not answer:
-            return
-        if self._resolve_question(question_id, answer):
-            await message.reply_text(self.t("agent_tools_answer_received"))
+        def _mark_preserve() -> None:
+            if chat_id is not None:
+                scope = compute_session_scope_key(chat_id, user_id, session_id)
+                self._preserve_plan_on_next_request_start.add(scope)
+
+        supports_on_turn_start = False
+        try:
+            supports_on_turn_start = "on_turn_start" in inspect.signature(dispatcher).parameters
+        except (TypeError, ValueError):
+            supports_on_turn_start = False
+
+        if supports_on_turn_start:
+            call_kwargs: Dict[str, Any] = {
+                "session_id": session_id,
+                "on_turn_start": _mark_preserve,
+            }
+        else:
+            _mark_preserve()
+            call_kwargs = {"session_id": session_id}
+
+        app = getattr(context, "application", None)
+        if app is not None and callable(getattr(app, "create_task", None)):
+            coro = dispatcher(update, context, text, **call_kwargs)
+            try:
+                app.create_task(coro, update=update)
+            except TypeError:
+                app.create_task(coro)
+        else:
+            await dispatcher(update, context, text, **call_kwargs)
+        return True
+
+    async def _send_callback_notice(self, query, chat_id: int, text: str) -> None:
+        message = getattr(query, "message", None)
+        reply_text = getattr(message, "reply_text", None) if message is not None else None
+        if callable(reply_text):
+            try:
+                await reply_text(text)
+                return
+            except Exception:
+                logging.debug("Failed to reply with callback notice", exc_info=True)
+        bot = getattr(getattr(self, "openai", None), "bot", None)
+        if bot is not None and callable(getattr(bot, "send_message", None)):
+            try:
+                await bot.send_message(chat_id=chat_id, text=text)
+            except Exception:
+                logging.debug("Failed to send callback notice via bot", exc_info=True)
 
     async def handle_ask_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         query = update.callback_query
@@ -3931,32 +4374,42 @@ class AgentToolsPlugin(Plugin):
             await query.answer()
             return
         _, question_id, answer_key = parts
-        pending = self.pending_questions.get(question_id)
-        if not pending:
+        record = await self._pq_get(question_id)
+        if not record or record.get("status") != "waiting":
             await query.answer(self.t("agent_tools_question_expired"), show_alert=True)
             return
         user = getattr(query, "from_user", None)
-        if not self._answerer_allowed(pending, getattr(user, "id", None)):
+        if not self._answerer_allowed(record, getattr(user, "id", None)):
             await query.answer(self.t("agent_tools_wrong_user"), show_alert=True)
             return
         if answer_key == "text":
             await query.answer(self.t("agent_tools_send_answer_as_message"))
             return
 
-        options = pending.get("options") or []
-        multi_select = bool(pending.get("multi_select"))
+        options = record.get("options") or []
+        multi_select = bool(record.get("multi_select"))
+        kind = record.get("kind") or "question"
 
         if multi_select and answer_key == "confirm":
-            selected = pending.get("selected_indices") or set()
+            selected = set(record.get("selected_indices") or set())
             if not selected:
                 await query.answer(self.t("agent_tools_select_at_least_one"), show_alert=True)
                 return
             chosen = [str(options[i]) for i in sorted(selected) if 0 <= i < len(options)]
             answer = ", ".join(chosen)
-            if not self._resolve_question(question_id, answer):
+            transitioned = await self._pq_transition_status(question_id, "answered", answer=answer)
+            if transitioned is None:
                 await query.answer(self.t("agent_tools_question_expired"), show_alert=True)
                 return
             await self._clear_ask_user_markup(query)
+            await self._dispatch_callback_turn(
+                update,
+                context,
+                answer,
+                chat_id=transitioned["chat_id"],
+                user_id=transitioned.get("user_id") if transitioned.get("user_id") is not None else self._normalize_optional_int(getattr(user, "id", None)),
+                session_id=transitioned.get("session_id"),
+            )
             return
 
         try:
@@ -3968,18 +4421,17 @@ class AgentToolsPlugin(Plugin):
             return
 
         if multi_select:
-            selected = pending.setdefault("selected_indices", set())
-            if index in selected:
-                selected.discard(index)
-            else:
-                selected.add(index)
+            selected = await self._pq_toggle_selected(question_id, index)
+            if selected is None:
+                await query.answer(self.t("agent_tools_question_expired"), show_alert=True)
+                return
             await query.answer()
             try:
                 await query.edit_message_reply_markup(
                     reply_markup=self._question_markup(
                         question_id,
                         options,
-                        bool(pending.get("allow_free_text")),
+                        bool(record.get("allow_free_text")),
                         multi_select=True,
                         selected_indices=selected,
                     )
@@ -3989,10 +4441,75 @@ class AgentToolsPlugin(Plugin):
             return
 
         answer = str(options[index])
-        if not self._resolve_question(question_id, answer):
+        if kind == "skill_confirm":
+            approved = index == 0
+            new_status = "answered" if approved else "cancelled"
+            transitioned = await self._pq_transition_status(question_id, new_status, answer=answer)
+            if transitioned is None:
+                await query.answer(self.t("agent_tools_question_expired"), show_alert=True)
+                return
+            await self._clear_ask_user_markup(query)
+            payload = transitioned.get("payload") or {}
+            fn_name = str(payload.get("function_name") or "operation")
+            if not approved:
+                await self._send_callback_notice(
+                    query,
+                    transitioned["chat_id"],
+                    f"Операция {fn_name} отменена пользователем.",
+                )
+                return
+            manager = getattr(getattr(self, "openai", None), "plugin_manager", None)
+            plugin_id = payload.get("plugin")
+            plugin = manager.get_plugin(plugin_id) if (manager and plugin_id) else None
+            exec_fn = getattr(plugin, "execute_confirmed_operation", None) if plugin is not None else None
+            if not callable(exec_fn):
+                await self._send_callback_notice(
+                    query,
+                    transitioned["chat_id"],
+                    f"Ошибка {fn_name}: плагин {plugin_id!r} недоступен.",
+                )
+                return
+            try:
+                op_result = await exec_fn(
+                    fn_name,
+                    payload.get("kwargs") or {},
+                    helper=self.openai,
+                )
+            except Exception as exc:
+                logging.exception("Confirmed operation %s.%s failed", plugin_id, fn_name)
+                op_result = {"success": False, "error": str(exc)}
+            result_json = json.dumps(op_result, ensure_ascii=False, default=str)
+            turn_text = f"Пользователь подтвердил {fn_name}. Результат операции: {result_json}"
+            dispatched = await self._dispatch_callback_turn(
+                update,
+                context,
+                turn_text,
+                chat_id=transitioned["chat_id"],
+                user_id=transitioned.get("user_id") if transitioned.get("user_id") is not None else self._normalize_optional_int(getattr(user, "id", None)),
+                session_id=transitioned.get("session_id"),
+            )
+            if not dispatched:
+                summary = (
+                    f"Операция {fn_name} выполнена."
+                    if isinstance(op_result, dict) and op_result.get("success")
+                    else f"Ошибка {fn_name}: {(op_result.get('error') if isinstance(op_result, dict) else op_result) or 'unknown error'}"
+                )
+                await self._send_callback_notice(query, transitioned["chat_id"], summary)
+            return
+
+        transitioned = await self._pq_transition_status(question_id, "answered", answer=answer)
+        if transitioned is None:
             await query.answer(self.t("agent_tools_question_expired"), show_alert=True)
             return
         await self._clear_ask_user_markup(query)
+        await self._dispatch_callback_turn(
+            update,
+            context,
+            answer,
+            chat_id=transitioned["chat_id"],
+            user_id=transitioned.get("user_id") if transitioned.get("user_id") is not None else self._normalize_optional_int(getattr(user, "id", None)),
+            session_id=transitioned.get("session_id"),
+        )
 
     async def _clear_ask_user_markup(self, query) -> None:
         await query.answer(self.t("agent_tools_answer_received"))
@@ -4010,15 +4527,28 @@ class AgentToolsPlugin(Plugin):
         except (TypeError, ValueError):
             return {"success": False, "error": self.t("agent_tools_invalid_chat_id")}
 
-        question_id = self.pending_by_chat.get(chat_id_int)
-        if not question_id:
+        user_id = self._normalize_optional_int(kwargs.get("user_id"))
+        raw_session_id = kwargs.get("session_id")
+        session_id = str(raw_session_id) if raw_session_id is not None else None
+        rows = await self._pq_list_waiting(
+            chat_id_int,
+            user_id=user_id,
+            session_id=session_id,
+            filter_session=(session_id is not None),
+            match_null_session=True,
+        )
+        if not rows:
+            rows = await self._pq_list_waiting(chat_id_int)
+        if not rows:
             return {"success": False, "error": self.t("agent_tools_no_pending_question")}
-        pending = self.pending_questions.get(question_id) or {}
-        future = pending.get("future")
-        if future and not future.done():
-            future.cancel()
-        bot = pending.get("bot")
-        message_id = pending.get("message_id")
+
+        target = rows[0]
+        transitioned = await self._pq_transition_status(target["question_id"], "cancelled")
+        if transitioned is None:
+            return {"success": False, "error": self.t("agent_tools_no_pending_question")}
+
+        bot = getattr(helper, "bot", None) or getattr(getattr(self, "openai", None), "bot", None)
+        message_id = transitioned.get("message_id")
         reason = str(kwargs.get("reason") or "").strip()
         if bot and message_id is not None:
             await self._clear_question_markup(bot, chat_id_int, message_id)
@@ -4031,7 +4561,6 @@ class AgentToolsPlugin(Plugin):
                     )
                 except Exception:
                     logging.debug("Failed to send cancel notice", exc_info=True)
-        self._drop_question(question_id)
         return {"success": True, "cancelled": True}
 
     def _answerer_allowed(self, pending: Dict[str, Any], user_id: Any) -> bool:
@@ -4040,31 +4569,3 @@ class AgentToolsPlugin(Plugin):
             return True
         actual_user_id = self._normalize_optional_int(user_id)
         return actual_user_id == expected_user_id
-
-    def _resolve_question(self, question_id: str, answer: str) -> bool:
-        pending = self.pending_questions.get(question_id)
-        if not pending:
-            return False
-        future = pending.get("future")
-        if not future or future.done():
-            return False
-        future.set_result(answer)
-        return True
-
-    def _drop_question(self, question_id: str) -> None:
-        pending = self.pending_questions.pop(question_id, None)
-        if not pending:
-            return
-        chat_id = pending.get("chat_id")
-        if chat_id is not None and self.pending_by_chat.get(int(chat_id)) == question_id:
-            self.pending_by_chat.pop(int(chat_id), None)
-        self._save_pending_snapshot()
-
-    def _clear_done_question_for_chat(self, chat_id: int) -> None:
-        question_id = self.pending_by_chat.get(chat_id)
-        if not question_id:
-            return
-        pending = self.pending_questions.get(question_id)
-        future = (pending or {}).get("future")
-        if pending is None or future is None or future.done():
-            self._drop_question(question_id)

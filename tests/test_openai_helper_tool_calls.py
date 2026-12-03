@@ -770,30 +770,6 @@ async def test_handle_function_call_accepts_provider_response_tool_calls():
 
 
 @pytest.mark.asyncio
-async def test_reply_intent_uses_provider_wrapper_by_default():
-    from bot.session_logger import clear_trace, set_trace
-
-    helper = _make_helper(
-        DummyPluginManager({}),
-        client=DummyClient([FakeResponse(content='{"intent":"image_question"}')]),
-    )
-    helper.session_logger = CaptureSessionLogger()
-
-    token = set_trace(1, "reply-session", "reply-turn")
-    try:
-        intent = await helper.classify_reply_intent("describe it", "photo")
-    finally:
-        clear_trace(token)
-
-    assert intent == "image_describe"
-    provider_events = [
-        event for event in helper.session_logger.events
-        if event["type"] == "ai_provider_response"
-    ]
-    assert [event["kind"] for event in provider_events] == ["reply_intent"]
-
-
-@pytest.mark.asyncio
 async def test_get_chat_response_rate_limit_does_not_duplicate_user_message():
     class AlwaysRateLimitedClient(DummyClient):
         async def _create(self, **kwargs):

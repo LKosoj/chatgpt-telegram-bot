@@ -1,4 +1,5 @@
 from __future__ import annotations
+import base64
 import datetime
 import logging
 import math
@@ -69,6 +70,7 @@ from .chat_response_utils import (
     EMPTY_MODEL_RESPONSE_ERROR,
     StreamingThinkTagFilter,
     aggregate_usage_split,
+    choice_message_text as _choice_message_text,
     finalize_chat_answer,
     first_choice_or_raise as _first_choice_or_raise,
     format_usage_and_plugins_footer,
@@ -87,6 +89,8 @@ from .ai_providers.openai_compatible import (
     stream_chunk_text_delta,
 )
 from .validation import validate_openai_config
+from .session_files import format_session_files_catalog
+from .steering import SteeringMessage, SteeringQueue
 from .openai_tool_handler import DELIVERY_TOOL_NAME, handle_function_call
 from .i18n import get_current_language, language_name, localized_text
 from .request_context import RequestContext
@@ -126,7 +130,7 @@ USAGE_SOURCES = frozenset({"chat", "vision", "subagent", "cron", "hindsight", "p
 def _infer_usage_source(kind: str | None) -> str:
     if kind == "vision":
         return "vision"
-    if kind in {"reply_intent", "session_name", "summary", "auto_chat_mode"}:
+    if kind in {"session_name", "summary", "auto_chat_mode"}:
         return "utility"
     if kind in {"main", "empty_retry", "tool_reentry"}:
         return "chat"
@@ -251,20 +255,6 @@ INFORMATION_ONLY_TOOLS: frozenset[str] = frozenset({
 _SKILLS_AGENT_MODE_KEY = "skills_agent"
 
 
-REPLY_INTENT_CLASSIFIER_PROMPT = """Classify a Telegram user's reply intent.
-Return only JSON in this exact shape: {"intent":"<one of: image_edit, image_describe, text_reply>"}
-
-Definitions:
-- image_edit: the user wants to transform, modify, add to, remove from, redraw, or restyle an image.
-- image_describe: the user asks about visual content in an image, including description, analysis, identification, or questions about what is shown.
-- text_reply: the user asks or clarifies something about text, conversation context, or anything that should continue as normal chat.
-
-Use replied_message_kind as the source context. Do not choose image_edit or image_describe unless the user intent depends on an image.
-If replied_message_kind is "image" and the user asks to transform the image (add, remove, replace, restyle, redraw something in it), classify as image_edit.
-If replied_message_kind is "image" and the user asks about the visual content (description, identification, analysis), classify as image_describe.
-Otherwise classify as text_reply."""
-
-
 @lru_cache(maxsize=128)
 def default_max_tokens(model: str | None = None) -> int:
     """
@@ -333,14 +323,15 @@ class OpenAIHelper:
         self.db = db
         # T11: conversations / loaded_conversation_sessions / last_updated /
         # _chat_request_models / _chat_request_usage_split / _chat_request_extra_tokens /
-        # _gate_fired / _last_summary_at / last_image_file_ids / _per_chat_locks used to be
-        # 9 independent per-chat dicts here. They are now MutableMapping-backed properties
+        # _gate_fired / _last_summary_at / _per_chat_locks used to be
+        # independent per-chat dicts here. They are now MutableMapping-backed properties
         # over a single ChatStateRegistry (bot/conversation_state.py) so every read/write
         # site below keeps working unchanged, but eviction (_clear_chat_state) now drops
         # one whole record instead of pop()ing 7 dicts by hand -- see ConversationState's
         # docstring there for what each field means and why evict() no longer leaks
         # _gate_fired/_last_summary_at.
         self._chat_states = ChatStateRegistry()
+        self._steering_queue = SteeringQueue()
         self._chat_request_tool_routing: dict[Any, Any] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._media_service: MediaService | None = None
@@ -368,7 +359,6 @@ class OpenAIHelper:
         self.config.setdefault('summary_target_keep_ratio', 0.5)
         # Timeouts for the other cheap one-off model utility calls (ModelUtilities);
         # unlike summary_timeout_seconds above, these previously had no timeout at all.
-        self.config.setdefault('reply_intent_timeout_seconds', 10.0)
         self.config.setdefault('session_name_timeout_seconds', 20.0)
         self.config.setdefault('auto_chat_mode_timeout_seconds', 10.0)
         self.config.setdefault('web_research_depth_timeout_seconds', 10.0)
@@ -479,78 +469,6 @@ class OpenAIHelper:
                 source,
                 log_exception_shape(exc),
             )
-
-    async def classify_reply_intent(self, user_text: str, replied_message_kind: str) -> str:
-        """
-        Classifies a Telegram reply intent using the light model.
-        """
-        messages = [
-            {"role": "system", "content": REPLY_INTENT_CLASSIFIER_PROMPT},
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {
-                        "replied_message_kind": replied_message_kind,
-                        "user_reply": user_text,
-                    },
-                    ensure_ascii=False,
-                )
-                + "\n\nReturn the classification as JSON.",
-            },
-        ]
-        try:
-            timeout_seconds = float(self.config.get('reply_intent_timeout_seconds', 10.0))
-        except (TypeError, ValueError):
-            timeout_seconds = 10.0
-        content = await ModelUtilities(self).classify_json(
-            kind='reply_intent',
-            messages=messages,
-            timeout_seconds=timeout_seconds,
-            temperature=0.0,
-            max_tokens=1000,
-        )
-        if content is None:
-            return "unknown"
-        allowed_intents = {"image_edit", "image_describe", "text_reply"}
-        intent_aliases = {
-            "image_description": "image_describe",
-            "describe_image": "image_describe",
-            "image_question": "image_describe",
-            "vision": "image_describe",
-            "edit_image": "image_edit",
-            "image_editing": "image_edit",
-            "image_modify": "image_edit",
-            "modify_image": "image_edit",
-            "redraw_image": "image_edit",
-            "image_redraw": "image_edit",
-            "normal_chat": "text_reply",
-            "text": "text_reply",
-        }
-        start = content.find("{")
-        end = content.rfind("}")
-        if start >= 0 and end > start:
-            try:
-                data = json.loads(content[start:end + 1])
-                intent = str(data.get("intent", "")).strip().lower()
-                if intent in allowed_intents:
-                    return intent
-                if intent in intent_aliases:
-                    return intent_aliases[intent]
-            except json.JSONDecodeError:
-                pass
-
-        normalized_content = content.strip().lower()
-        for intent in allowed_intents:
-            if intent in normalized_content:
-                return intent
-        for alias, intent in intent_aliases.items():
-            if alias in normalized_content:
-                return intent
-        logger.info(
-            "Reply intent classifier returned unrecognized content content_shape=%s",
-            log_json_shape({"content": content}),
-        )
-        return "unknown"
 
     async def get_conversation_stats(self, chat_id: int) -> tuple[int, int]:
         """
@@ -1042,6 +960,30 @@ class OpenAIHelper:
             task.add_done_callback(bg.discard)
         return saved
 
+    async def persist_conversation_for_direct_result(
+        self, chat_id: int, session_id: str | None = None
+    ) -> None:
+        """Persist in-memory conversation state before returning a direct_result."""
+        if self.db is None or not callable(getattr(self.db, "get_conversation_context_async", None)):
+            return
+        state_key = self._chat_state_key(chat_id)
+        if not self.conversations.get(state_key):
+            return
+        _, parse_mode, temperature, max_tokens_percent, resolved_session_id = await self._db_call(
+            "get_conversation_context",
+            chat_id,
+            session_id,
+        )
+        self.loaded_conversation_sessions[state_key] = resolved_session_id
+        await self._persist_conversation_context(
+            chat_id,
+            state_key,
+            parse_mode,
+            temperature,
+            max_tokens_percent,
+            resolved_session_id,
+        )
+
     async def _persist_conversation_context(
         self, chat_id, state_key, parse_mode, temperature, max_tokens_percent, session_id,
     ) -> None:
@@ -1458,6 +1400,7 @@ class OpenAIHelper:
                         tool_routing=tool_routing,
                     )
                     if is_direct_result(response):
+                        await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
                         tokens_used = extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
                         _record_run_end_once("direct_result")
                         yield response, str(tokens_used)
@@ -1475,6 +1418,7 @@ class OpenAIHelper:
             try:
                 async for chunk in response:
                     if is_direct_result(chunk):
+                        await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
                         direct_tokens = str(
                             extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
                         )
@@ -2520,6 +2464,104 @@ class OpenAIHelper:
         """Low-level image-generate call returning the raw SDK response object."""
         return await self._get_media_service().raw_generate_image(**kwargs)
 
+    async def edit_image_bytes(self, prompt: str, image_bytes: bytes) -> tuple[str, str]:
+        """Edits raw image bytes via the LLMGateway image edit endpoint."""
+        return await self._get_media_service().edit_image_bytes(prompt, image_bytes)
+
+    async def inspect_image_bytes(
+        self,
+        image_bytes: bytes,
+        question: str,
+        *,
+        mime_type: str = "image/png",
+        detail: str | None = None,
+    ) -> str:
+        """Stateless vision inspection of raw image bytes without mutating history or acquiring chat locks."""
+        b64 = base64.b64encode(image_bytes).decode("ascii")
+        data_url = f"data:{mime_type};base64,{b64}"
+        model = self.config.get("vision_model") or self.config.get("model")
+        response = await self.chat_completion(
+            model=model,
+            messages=[
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": question},
+                        {
+                            "type": "image_url",
+                            "image_url": {
+                                "url": data_url,
+                                "detail": detail or self.config.get("vision_detail", "auto"),
+                            },
+                        },
+                    ],
+                }
+            ],
+            max_tokens=self.config.get("vision_max_tokens", 1024),
+            temperature=0.2,
+        )
+        choice = _first_choice_or_raise(response)
+        text = _choice_message_text(choice)
+        if text:
+            return text
+        raw_content = getattr(getattr(choice, "message", None), "content", None)
+        if isinstance(raw_content, list):
+            parts: list[str] = []
+            for part in raw_content:
+                part_text = part.get("text") if isinstance(part, dict) else getattr(part, "text", None)
+                if isinstance(part_text, str) and part_text.strip():
+                    parts.append(part_text.strip())
+            return "\n".join(parts)
+        return ""
+
+    async def record_generated_image_turn(
+        self,
+        chat_id: int,
+        prompt: str,
+        short_id: str,
+        *,
+        session_id: str | None = None,
+    ) -> None:
+        """Append a concise /image user+assistant turn into the active session history and persist."""
+        async with self._acquire_chat_lock(chat_id) as state_key:
+            state = self._get_chat_states().get_or_create(state_key)
+            loaded_session_id = state.session_id
+            session_changed = (
+                loaded_session_id is not _UNSET
+                and session_id is not None
+                and loaded_session_id != session_id
+            )
+            if state.history is None or self.__max_age_reached(state_key) or session_changed:
+                saved_context = None
+                resolved_session_id = session_id
+                if self.db is not None and callable(getattr(self.db, "get_conversation_context_async", None)):
+                    saved_context, _, _, _, resolved_session_id = await self._db_call(
+                        "get_conversation_context",
+                        chat_id,
+                        session_id,
+                    )
+                if saved_context and "messages" in saved_context:
+                    state.history = self._messages_without_image_payloads(saved_context["messages"])
+                    state.session_id = resolved_session_id
+                elif self.db is not None and callable(getattr(self.db, "get_conversation_context_async", None)):
+                    await self.reset_chat_history(chat_id, session_id=resolved_session_id)
+                    state = self._get_chat_states().get_or_create(state_key)
+                    if resolved_session_id is not None:
+                        state.session_id = resolved_session_id
+
+            if state.history is None:
+                state.history = []
+            state.last_updated = datetime.datetime.now()
+            state.history.append({"role": "user", "content": f"/image {prompt}"})
+            state.history.append(
+                {
+                    "role": "assistant",
+                    "content": f"Generated image {short_id} for prompt: {prompt}",
+                }
+            )
+            state.message_seq += 2
+            await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
+
     async def edit_telegram_image(self, prompt: str, file_id: str) -> tuple[str, str]:
         """Edits a Telegram image by downloading it and sending it to the LLMGateway image edit endpoint."""
         return await self._get_media_service().edit_telegram_image(
@@ -2671,10 +2713,12 @@ class OpenAIHelper:
             vision_state.usage_split = None
 
             message = {'role':'user', 'content':content}
+            vision_messages = self._messages_with_language_instruction(self.conversations[state_key][:-1] + [message])
+            vision_messages = await self._messages_with_session_files_catalog(vision_messages, session_id)
 
             common_args = {
                 'model': vision_model,
-                'messages': self._messages_with_language_instruction(self.conversations[state_key][:-1] + [message]),
+                'messages': vision_messages,
                 'temperature': temperature,
                 'n': 1, # several choices is not implemented yet
                 'max_tokens': self.config['vision_max_tokens'],
@@ -2901,6 +2945,7 @@ class OpenAIHelper:
                             tool_routing=tool_routing,
                         )
                         if is_direct_result(response):
+                            await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
                             self._get_chat_states().get_or_create(state_key).usage_split = aggregate_usage_split(
                                 token_accumulator, usage_accumulator
                             )
@@ -3045,6 +3090,7 @@ class OpenAIHelper:
                     tool_routing=tool_routing,
                 )
                 if is_direct_result(response):
+                    await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
                     direct_tokens = str(
                         self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
                     )
@@ -3058,6 +3104,7 @@ class OpenAIHelper:
             try:
                 async for chunk in response:
                     if is_direct_result(chunk):
+                        await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
                         direct_tokens = str(
                             self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
                         )
@@ -3141,6 +3188,35 @@ class OpenAIHelper:
             return [messages[0], language_instruction, *messages[1:]]
         return [language_instruction, *messages]
 
+    async def _messages_with_session_files_catalog(
+        self,
+        messages: list[dict[str, Any]],
+        session_id: str | None,
+    ) -> list[dict[str, Any]]:
+        if not session_id or getattr(self, "db", None) is None:
+            return messages
+        list_fn = getattr(self.db, "list_session_files_async", None)
+        if not callable(list_fn):
+            return messages
+        try:
+            files = await list_fn(session_id, limit=15)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                "Failed to load session files catalog session_id=%s error=%s",
+                session_id,
+                log_exception_shape(exc),
+            )
+            return messages
+        if not files:
+            return messages
+        catalog_text = format_session_files_catalog(files, max_items=15)
+        if not catalog_text:
+            return messages
+        catalog_message = {"role": "system", "content": catalog_text}
+        if messages and messages[0].get("role") == "system":
+            return [messages[0], catalog_message, *messages[1:]]
+        return [catalog_message, *messages]
+
     async def _apply_before_chat_request_mutators(
         self,
         chat_id: int,
@@ -3200,6 +3276,7 @@ class OpenAIHelper:
                                 log_exception_shape(exc),
                             )
         base = self._messages_with_language_instruction(self.conversations[state_key])
+        base = await self._messages_with_session_files_catalog(base, session_id)
         payload = BeforeChatRequestPayload(
             chat_id=chat_id, user_id=user_id, request_id=request_id,
             allow_dynamic_recall=persist, session_id=session_id,
@@ -3375,9 +3452,7 @@ class OpenAIHelper:
     def _get_chat_states(self) -> ChatStateRegistry:
         """Lazily creates and returns this instance's ChatStateRegistry, so
         tests that build OpenAIHelper via object.__new__ (bypassing __init__)
-        still get a working registry on first attribute access -- same
-        lazy-default pattern set_last_image_file_id already used for
-        last_image_file_ids before T11.
+        still get a working registry on first attribute access.
 
         Also runs a throttled, cheap-unless-due sweep of idle/over-capacity
         chat states (ChatStateRegistry.maybe_sweep): this accessor is the one
@@ -3468,14 +3543,6 @@ class OpenAIHelper:
         _FieldView(self._get_chat_states(), 'last_summary_at', None).replace(value)
 
     @property
-    def last_image_file_ids(self):
-        return _FieldView(self._get_chat_states(), 'last_image_file_ids', None)
-
-    @last_image_file_ids.setter
-    def last_image_file_ids(self, value):
-        _FieldView(self._get_chat_states(), 'last_image_file_ids', None).replace(value)
-
-    @property
     def _per_chat_locks(self):
         # 'unset' (None) never actually occurs in practice: ConversationState
         # .lock's default_factory always creates a real Lock, so __contains__
@@ -3556,6 +3623,62 @@ class OpenAIHelper:
         back to a blended/legacy price in that case.
         """
         return self._chat_request_usage_split.get(self._chat_state_key(chat_id))
+
+    def _get_steering_queue(self) -> SteeringQueue:
+        queue = self.__dict__.get('_steering_queue')
+        if queue is None:
+            queue = SteeringQueue()
+            self.__dict__['_steering_queue'] = queue
+        return queue
+
+    def enqueue_steering_message(
+        self,
+        chat_id: int,
+        text: str,
+        *,
+        raw_text: str | None = None,
+        user_id: int | None = None,
+        session_id: str | None = None,
+        update: Any = None,
+        context: Any = None,
+        message_id: int | None = None,
+        message_timestamp: float | None = None,
+    ) -> int:
+        item = SteeringMessage(
+            text=text,
+            raw_text=text if raw_text is None else raw_text,
+            chat_id=chat_id,
+            user_id=user_id,
+            session_id=session_id,
+            update=update,
+            context=context,
+            message_id=message_id,
+            message_timestamp=time.time() if message_timestamp is None else message_timestamp,
+        )
+        return self._get_steering_queue().enqueue(chat_id, item)
+
+    def drain_steering_messages(
+        self,
+        chat_id: int,
+        *,
+        session_id: str | None = None,
+    ) -> list[SteeringMessage]:
+        return self._get_steering_queue().drain(chat_id, session_id=session_id)
+
+    def clear_steering_messages(self, chat_id: int) -> None:
+        self._get_steering_queue().clear(chat_id)
+
+    def append_steering_to_history(self, chat_id: int, texts: list[str]) -> None:
+        cleaned = [text.strip() for text in texts if isinstance(text, str) and text.strip()]
+        if not cleaned:
+            return
+        state_key = self._chat_state_key(chat_id)
+        state = self._get_chat_states().get_or_create(state_key)
+        if state.history is None:
+            state.history = []
+        for text in cleaned:
+            state.history.append({"role": "user", "content": text})
+        state.message_seq += len(cleaned)
 
     def _mutable_history(self, chat_id) -> list:
         """Returns the live history list for chat_id, creating an empty one if
@@ -3639,8 +3762,7 @@ class OpenAIHelper:
     def evict(self, chat_id) -> None:
         """Public wrapper for _clear_chat_state: drops all per-chat state for
         chat_id (conversations, last_updated, loaded_conversation_sessions,
-        per-turn usage/model bookkeeping, last_image_file_ids, the per-chat
-        lock).
+        per-turn usage/model bookkeeping, the per-chat lock).
         """
         self._clear_chat_state(chat_id)
 
@@ -3699,7 +3821,7 @@ class OpenAIHelper:
         """Drop all per-chat state for chat_id.
 
         Why: conversations / last_updated / loaded_conversation_sessions /
-        last_image_file_ids / extra token usage share the same chat_id key.
+        extra token usage share the same chat_id key.
         Clearing only one of them leaves the others stale.
 
         T11: this now evicts one whole ConversationState record instead of
@@ -3813,6 +3935,7 @@ class OpenAIHelper:
         content='',
         session_id=None,
         prune_old_sessions: bool = True,
+        clear_steering: bool = False,
     ):
         """
         Resets the conversation history.
@@ -3864,6 +3987,8 @@ class OpenAIHelper:
                 self.conversations[state_key] = [initial_message]
                 self.loaded_conversation_sessions[state_key] = session_id
                 self._get_chat_states().get_or_create(state_key).message_seq = 0
+                if clear_steering:
+                    self.clear_steering_messages(chat_id)
                 # Reset throttle state so the next summarise pass on this state_key
                 # starts from a clean slate (avoids stale "summarised at len=N"
                 # markers carrying over after a fresh /reset). Guarded via
@@ -4261,17 +4386,6 @@ class OpenAIHelper:
     async def download_file_as_bytes(self, file_id: str) -> bytes:
         """Downloads a Telegram file by file_id as bytes."""
         return bytes(await self.get_file_data(file_id))
-
-    def set_last_image_file_id(self, chat_id: int, file_id: str):
-        """Store the last image file ID for the chat"""
-        self.last_image_file_ids = getattr(self, 'last_image_file_ids', {})
-        self.last_image_file_ids[chat_id] = file_id
-
-    def get_last_image_file_id(self, chat_id: int) -> str | None:
-        """
-        Gets the last image file ID for a specific chat
-        """
-        return self.last_image_file_ids.get(chat_id)
 
     async def generate_session_name(
         self, 

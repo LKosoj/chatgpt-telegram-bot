@@ -44,6 +44,11 @@ from .utils import compute_session_scope_key, is_direct_result
 logger = logging.getLogger(__name__)
 
 FRAMEWORK_TOOL_ARGS = {"chat_id", "user_id", "message_id", "request_context"}
+STEERING_REENTRY_PROMPT = (
+    "The user sent an additional clarification while your previous tool step was running "
+    "(included above as the latest user message(s)). Factor this clarification into your "
+    "next step or final answer."
+)
 
 
 def _compact_event_content(value, limit: int = 1000) -> str:
@@ -594,7 +599,7 @@ def _should_defer_direct_result(response, defer_direct_results: bool, tool_name:
     if not defer_direct_results:
         return False
     direct_result = _direct_result_payload(response)
-    if direct_result and direct_result.get("kind") == "final":
+    if direct_result and direct_result.get("kind") in {"final", "already_delivered"}:
         return False
     if tool_name == ASK_USER_TOOL_NAME:
         return False
@@ -1034,6 +1039,40 @@ async def _run_reentry_completion(
     tool_routing=None,
 ):
     session_id, max_tokens_percent = await _reentry_session(helper, chat_id, user_id, request_context)
+    drain_steering = getattr(helper, "drain_steering_messages", None)
+    if callable(drain_steering):
+        steering_items = drain_steering(chat_id, session_id=session_id)
+        if steering_items:
+            steering_texts = [
+                item.text.strip()
+                for item in steering_items
+                if isinstance(getattr(item, "text", None), str) and item.text.strip()
+            ]
+            if steering_texts:
+                append_steering = getattr(helper, "append_steering_to_history", None)
+                if callable(append_steering):
+                    append_steering(chat_id, steering_texts)
+                else:
+                    history = _conversation_messages(helper, chat_id)
+                    for text in steering_texts:
+                        history.append({"role": "user", "content": text})
+                _record_session_event(helper, {
+                    "type": "steering_injected",
+                    "chat_id": chat_id,
+                    "session_id": session_id,
+                    "count": len(steering_texts),
+                    "messages": [_compact_event_content(text) for text in steering_texts],
+                })
+                logger.info(
+                    "Injected mid-run steering messages chat_id=%s session_id=%s count=%d",
+                    chat_id,
+                    session_id,
+                    len(steering_texts),
+                )
+                ephemeral_messages = [*list(ephemeral_messages or ()), {
+                    "role": "user",
+                    "content": STEERING_REENTRY_PROMPT,
+                }]
     if completed_tool_calls_count is not None:
         logger.info(
             "Function calls completed session_id=%s count=%d",
@@ -1785,9 +1824,18 @@ async def handle_function_call(
                 tool_name,
             ):
                 direct_results_collected.append(tool_response)
+                history_result = tool_result.direct_result.get("history_result")
+                if history_result is not None:
+                    history_content = (
+                        history_result
+                        if isinstance(history_result, str)
+                        else json.dumps(history_result, default=str, ensure_ascii=False)
+                    )
+                else:
+                    history_content = json.dumps({'result': 'Direct result returned to Telegram handler for delivery.'})
                 add_tool_result(
                     tool_name,
-                    json.dumps({'result': 'Direct result returned to Telegram handler for delivery.'}),
+                    history_content,
                     tool_call_id,
                 )
             else:

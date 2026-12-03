@@ -45,7 +45,6 @@ COMPAT_VIEW_NAMES = {
     "_chat_request_extra_tokens",
     "_gate_fired",
     "_last_summary_at",
-    "last_image_file_ids",
     "_per_chat_locks",
 }
 
@@ -61,7 +60,6 @@ ALLOWED: Dict[Tuple[str, str], int] = {
     ("bot/openai_helper.py", "_chat_request_extra_tokens"): 10,
     ("bot/openai_helper.py", "_gate_fired"): 3,
     ("bot/openai_helper.py", "_last_summary_at"): 3,
-    ("bot/openai_helper.py", "last_image_file_ids"): 3,
 
     ("bot/openai_tool_handler.py", "conversations"): 1,
 

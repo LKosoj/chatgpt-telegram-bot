@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
 from pathlib import Path
@@ -52,6 +53,43 @@ def artifact_workspace(storage_root: str, scope: str) -> Path:
     return Path(storage_root) / "artifacts" / _safe_scope(scope)
 
 
+def _safe_session_scope(session_id: str) -> str:
+    raw = str(session_id or "").replace(":", "_").replace("/", "_").replace("\\", "_")
+    cleaned = raw.strip(" .")
+    if not cleaned or cleaned in {".", ".."} or ".." in cleaned:
+        digest = hashlib.sha256(str(session_id or "").encode("utf-8")).hexdigest()[:16]
+        return f"session_{digest}"
+    return cleaned
+
+
+def session_files_root(storage_root: str | Path | None = None) -> Path:
+    """<effective_storage_root>/session_files."""
+    effective_storage_root = (
+        Path(storage_root).resolve() if storage_root else _default_storage_root()
+    )
+    return (effective_storage_root / "session_files").resolve()
+
+
+def session_files_workspace(storage_root: str | Path | None, session_id: str) -> Path:
+    """<effective_storage_root>/session_files/<safe_session_id>."""
+    root = session_files_root(storage_root)
+    workspace = (root / _safe_session_scope(session_id)).resolve()
+    if workspace.parent != root:
+        raise ValueError(f"Unsafe session_id path escape: {session_id!r}")
+    return workspace
+
+
+def is_session_file_path(
+    path: str | Path,
+    *,
+    storage_root: str | Path | None = None,
+) -> bool:
+    """True iff resolved(path) is strictly inside <effective_storage_root>/session_files."""
+    resolved = Path(os.path.realpath(os.path.expanduser(str(path))))
+    root = Path(os.path.realpath(session_files_root(storage_root)))
+    return resolved != root and resolved.is_relative_to(root)
+
+
 def _deny_reason(resolved: Path, effective_storage_root: Path) -> str | None:
     db = _default_db_path()
     if resolved in {
@@ -89,6 +127,7 @@ def is_deliverable(
     scope: str,
     request_started_at: float | None = None,
     storage_root: str | None = None,
+    session_id: str | None = None,
 ) -> tuple[bool, str | None]:
     """(allowed, reason). reason всегда None при allowed=True."""
     resolved = Path(os.path.realpath(os.path.expanduser(path)))
@@ -112,6 +151,14 @@ def is_deliverable(
         if len(parts) >= 2 and parts[1] == safe:
             return True, None
         return False, "artifact belongs to a different skills workdir scope"
+
+    sf_root = session_files_root(effective_storage_root)
+    if _is_relative_to(resolved, sf_root):
+        if session_id:
+            allowed_sf = session_files_workspace(effective_storage_root, session_id).resolve()
+            if _is_relative_to(resolved, allowed_sf):
+                return True, None
+        return False, "Session file path is outside the active session workspace."
 
     if _is_relative_to(resolved, effective_storage_root):
         return True, None

@@ -93,39 +93,6 @@ def _make_bot():
 
 
 @pytest.mark.asyncio
-async def test_describe_image_sends_markdown_first():
-    bot = _make_bot()
-    bot._telegram_image_as_png = AsyncMock(return_value=object())
-    bot.openai = SimpleNamespace(interpret_image=AsyncMock(return_value=("**bold** result", 12)))
-    update = FakeUpdate(FakeMessage())
-
-    await bot._describe_image_from_context(update, "describe it", "file-1")
-
-    update.message.reply_text.assert_awaited_once()
-    _, kwargs = update.message.reply_text.call_args
-    assert kwargs["text"] == "**bold** result"
-    assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-
-
-@pytest.mark.asyncio
-async def test_describe_image_falls_back_to_plain_on_bad_request():
-    bot = _make_bot()
-    bot._telegram_image_as_png = AsyncMock(return_value=object())
-    bot.openai = SimpleNamespace(interpret_image=AsyncMock(return_value=("broken *markdown", 12)))
-    update = FakeUpdate(FakeMessage())
-    update.message.reply_text = AsyncMock(side_effect=[BadRequest("bad entities"), None])
-
-    await bot._describe_image_from_context(update, "describe it", "file-1")
-
-    assert update.message.reply_text.await_count == 2
-    first_kwargs = update.message.reply_text.await_args_list[0].kwargs
-    second_kwargs = update.message.reply_text.await_args_list[1].kwargs
-    assert first_kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-    assert "parse_mode" not in second_kwargs
-    assert second_kwargs["text"] == "broken *markdown"
-
-
-@pytest.mark.asyncio
 async def test_send_markdown_or_plain_multi_chunk_reply_to_only_first_chunk(monkeypatch):
     """Direct test of the extracted helper: reply_to_message_id is only set
     on the first chunk, and a BadRequest on one chunk falls back to a plain
@@ -221,4 +188,4 @@ def test_no_duplicate_markdown_or_plain_inline_send_remains():
 
     source = inspect.getsource(telegram_bot)
     assert source.count("def _send_markdown_or_plain(") == 1
-    assert source.count("self._send_markdown_or_plain(") == 2
+    assert source.count("self._send_markdown_or_plain(") == 1

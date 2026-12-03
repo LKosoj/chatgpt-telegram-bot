@@ -646,21 +646,6 @@ async def test_unauthorized_settings_callback_does_not_mutate_user_settings():
 
 
 @pytest.mark.asyncio
-async def test_unauthorized_busy_callback_does_not_touch_pending_queue():
-    bot = _make_bot(allowed_user_ids="111")
-    bot._cleanup_pending_busy_messages = MagicMock()
-    update = FakeCallbackUpdate("busymsg:queue:token-1", user_id=999)
-
-    await bot.handle_busy_message_callback(update, _make_context())
-
-    update.callback_query.answer.assert_awaited_once()
-    update.callback_query.edit_message_text.assert_awaited_once_with(
-        text=localized_text("access_denied_command", "en")
-    )
-    bot._cleanup_pending_busy_messages.assert_not_called()
-
-
-@pytest.mark.asyncio
 async def test_unauthorized_plugins_command_does_not_build_menu():
     bot = _make_bot(allowed_user_ids="111")
     bot.openai.plugin_manager.build_bot_commands = MagicMock(return_value={

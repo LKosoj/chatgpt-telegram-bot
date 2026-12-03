@@ -1473,3 +1473,193 @@ def test_get_connection_op_lock_times_out_instead_of_hanging(db, monkeypatch):
         release_holder.set()
         holder_thread.join(timeout=5)
         assert not holder_thread.is_alive()
+
+
+def test_session_files_table_and_crud_monotonic_short_ids(db):
+    helper = DummyOpenAI()
+    session_id = db.create_session(1, openai_helper=helper)
+    assert session_id is not None
+
+    # Register files and verify monotonic F1, F2, F3 allocation
+    f1 = db.register_session_file(
+        session_id,
+        chat_id=100,
+        user_id=1,
+        kind="document",
+        origin="user_upload",
+        telegram_file_id="tg_1",
+        telegram_message_id=10,
+        file_name="report.pdf",
+        mime_type="application/pdf",
+        size_bytes=1234,
+    )
+    assert f1["short_id"] == "F1"
+
+    # Idempotent registration for same (session_id, chat_id, telegram_message_id, telegram_file_id)
+    f1_dup = db.register_session_file(
+        session_id,
+        chat_id=100,
+        user_id=1,
+        kind="document",
+        origin="user_upload",
+        telegram_file_id="tg_1",
+        telegram_message_id=10,
+        file_name="report.pdf",
+    )
+    assert f1_dup["id"] == f1["id"]
+    assert f1_dup["short_id"] == "F1"
+
+    f2 = db.register_session_file(
+        session_id,
+        chat_id=100,
+        user_id=1,
+        kind="image",
+        origin="user_upload",
+        telegram_file_id="tg_2",
+        telegram_message_id=11,
+        file_name="photo.jpg",
+    )
+    f3 = db.register_session_file(
+        session_id,
+        chat_id=100,
+        user_id=1,
+        kind="image",
+        origin="edited",
+        parent_short_id="f2",
+        file_name="photo_edit.png",
+    )
+    assert f2["short_id"] == "F2"
+    assert f3["short_id"] == "F3"
+    assert f3["parent_short_id"] == "F2"
+
+    # Update fields & case-insensitive lookup
+    updated = db.update_session_file_fields(
+        session_id,
+        "f1",
+        local_path="/tmp/F1_report.pdf",
+        summary="Quarterly report",
+        size_bytes=2048,
+    )
+    assert updated is True
+
+    fetched = db.get_session_file_by_short_id(session_id, " f1 ")
+    assert fetched is not None
+    assert fetched["local_path"] == "/tmp/F1_report.pdf"
+    assert fetched["summary"] == "Quarterly report"
+    assert fetched["size_bytes"] == 2048
+
+    by_msg = db.get_session_file_by_message(100, 11, session_id)
+    assert by_msg is not None
+    assert by_msg["short_id"] == "F2"
+
+    # list_session_files returns last `limit` rows in ascending chronological order
+    last_two = db.list_session_files(session_id, limit=2)
+    assert [row["short_id"] for row in last_two] == ["F2", "F3"]
+
+    # delete_session_files clears rows for that session
+    deleted_count = db.delete_session_files(session_id)
+    assert deleted_count == 3
+    assert db.list_session_files(session_id) == []
+
+
+@pytest.mark.asyncio
+async def test_session_files_async_methods(db):
+    helper = DummyOpenAI()
+    session_id = await db.create_session_async(2, openai_helper=helper)
+    entry = await db.register_session_file_async(
+        session_id,
+        chat_id=200,
+        user_id=2,
+        kind="document",
+        origin="user_upload",
+        telegram_file_id="tg_a",
+        telegram_message_id=21,
+        file_name="notes.txt",
+    )
+    assert entry["short_id"] == "F1"
+
+    assert await db.update_session_file_fields_async(session_id, "F1", summary="Notes") is True
+    got = await db.get_session_file_by_short_id_async(session_id, "f1")
+    assert got is not None and got["summary"] == "Notes"
+    got_msg = await db.get_session_file_by_message_async(200, 21, session_id)
+    assert got_msg is not None and got_msg["short_id"] == "F1"
+    listed = await db.list_session_files_async(session_id, limit=5)
+    assert [r["short_id"] for r in listed] == ["F1"]
+    assert await db.delete_session_files_async(session_id) == 1
+
+
+def test_session_deletion_paths_cleanup_session_files_db_and_disk(db, tmp_path, monkeypatch):
+    from bot.session_files import session_file_path
+
+    storage_root = tmp_path / "storage"
+    monkeypatch.setenv("PLUGIN_STORAGE_ROOT", str(storage_root))
+    helper = DummyOpenAI()
+
+    # Path 1: delete_session
+    s1 = db.create_session(10, openai_helper=helper, max_sessions=5)
+    assert s1 is not None
+    db.register_session_file(s1, chat_id=10, user_id=10, kind="document", origin="user_upload", file_name="a.txt")
+    p1 = session_file_path(s1, "F1", "a.txt")
+    p1.write_text("hello", encoding="utf-8")
+    assert p1.exists()
+
+    db.delete_session(10, s1, openai_helper=helper)
+    assert db.list_session_files(s1) == []
+    assert not p1.parent.exists()
+
+    # Path 2: delete_sessions_by_ids
+    s2 = db.create_session(11, openai_helper=helper, max_sessions=5)
+    s3 = db.create_session(11, openai_helper=helper, max_sessions=5)
+    assert s2 is not None and s3 is not None
+    db.register_session_file(s2, chat_id=11, user_id=11, kind="document", origin="user_upload", file_name="b.txt")
+    p2 = session_file_path(s2, "F1", "b.txt")
+    p2.write_text("world", encoding="utf-8")
+    assert p2.exists()
+
+    assert db.delete_sessions_by_ids(11, [s2]) is True
+    assert db.list_session_files(s2) == []
+    assert not p2.parent.exists()
+
+    # Path 3: create_session with prune_old_sessions=True
+    s4 = db.create_session(12, openai_helper=helper, max_sessions=1)
+    assert s4 is not None
+    db.register_session_file(s4, chat_id=12, user_id=12, kind="image", origin="user_upload", file_name="c.jpg")
+    p4 = session_file_path(s4, "F1", "c.jpg")
+    p4.write_bytes(b"img")
+    assert p4.exists()
+
+    s5 = db.create_session(12, openai_helper=helper, max_sessions=1, prune_old_sessions=True)
+    assert s5 is not None and s5 != s4
+    assert db.list_session_files(s4) == []
+    assert not p4.parent.exists()
+
+
+def test_wrong_user_cannot_delete_another_users_session_files(db, tmp_path, monkeypatch):
+    from bot.session_files import session_file_path
+
+    storage_root = tmp_path / "storage"
+    monkeypatch.setenv("PLUGIN_STORAGE_ROOT", str(storage_root))
+    helper = DummyOpenAI()
+
+    victim_session = db.create_session(100, openai_helper=helper, max_sessions=5)
+    assert victim_session is not None
+    db.register_session_file(
+        victim_session,
+        chat_id=100,
+        user_id=100,
+        kind="document",
+        origin="user_upload",
+        file_name="secret.pdf",
+    )
+    victim_file = session_file_path(victim_session, "F1", "secret.pdf")
+    victim_file.write_bytes(b"secret")
+    assert victim_file.exists()
+
+    # Attacker (user_id=999) tries delete_session and delete_sessions_by_ids
+    db.delete_session(999, victim_session, openai_helper=helper)
+    assert len(db.list_session_files(victim_session)) == 1
+    assert victim_file.exists()
+
+    assert db.delete_sessions_by_ids(999, [victim_session]) is False
+    assert len(db.list_session_files(victim_session)) == 1
+    assert victim_file.exists()

@@ -32,7 +32,6 @@ def _make_helper(**config_overrides) -> OpenAIHelper:
     helper.conversations = {}
     helper.loaded_conversation_sessions = {}
     helper.last_updated = {}
-    helper.last_image_file_ids = {}
     helper._chat_request_extra_tokens = {}
     helper._chat_request_models = {}
     helper._chat_request_usage_split = {}
@@ -206,7 +205,6 @@ def test_evict_clears_every_per_chat_dict():
     helper = _make_helper()
     helper.load_session(42, 'sess-1', [{'role': 'user', 'content': 'hi'}])
     helper.last_updated[42] = 'now'
-    helper.last_image_file_ids[42] = ['file-1']
     helper._chat_request_extra_tokens[42] = 10
     helper._chat_request_models[42] = 'model'
     helper._chat_request_usage_split[42] = (1, 2)
@@ -215,7 +213,7 @@ def test_evict_clears_every_per_chat_dict():
     helper.evict(42)
 
     for name in ('conversations', 'loaded_conversation_sessions', 'last_updated',
-                 'last_image_file_ids', '_chat_request_extra_tokens',
+                 '_chat_request_extra_tokens',
                  '_chat_request_models', '_chat_request_usage_split', '_per_chat_locks'):
         assert getattr(helper, name) == {}, name
     assert helper.history_snapshot(42) is None

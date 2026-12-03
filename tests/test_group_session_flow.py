@@ -347,6 +347,7 @@ async def test_group_session_new_uses_group_key_and_lowercase_max_sessions_confi
         chat_id=-100123,
         content='',
         session_id="session-new",
+        clear_steering=True,
     )
 
 
@@ -524,6 +525,7 @@ async def test_group_session_new_prunes_old_sessions_after_hindsight_enqueue():
         chat_id=-100123,
         content='',
         session_id="session-new",
+        clear_steering=True,
     )
 
 

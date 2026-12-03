@@ -9,6 +9,7 @@ import io
 import base64
 import re
 import time
+from pathlib import Path
 from PIL import Image
 from typing import Any, cast
 import uuid
@@ -19,7 +20,7 @@ from telegram import Message, MessageEntity, Update, User, ChatMember, constants
 from telegram.ext import CallbackContext, ContextTypes
 from .i18n import localized_text
 
-from .artifact_paths import is_deliverable, is_protected_path
+from .artifact_paths import is_deliverable, is_protected_path, is_session_file_path
 from .usage_tracker import UsageTracker
 from .pricing import resolve_chat_cost
 from .html_utils import HTMLVisualizer
@@ -1114,6 +1115,8 @@ def direct_result_inline_fallback_text(response: Any, unavailable_message: str, 
         return f"- {kind}: {value}"
 
     kind = result.get("kind")
+    if kind == "already_delivered":
+        return _clip(result.get("question") or result.get("text") or "")
     if kind == "final":
         text = str(result.get("text") or "").strip()
         artifact_lines = [
@@ -1222,10 +1225,11 @@ def resize_image_if_needed(image_path: str, max_dimension: int = 10000) -> tuple
         
         return output, format
 
-async def handle_direct_result(config, update: Update, response: Any, *, bot=None):
+async def handle_direct_result(config, update: Update, response: Any, *, bot=None, session_id: str | None = None):
     """
     Handles a direct result from a plugin
     """
+    storage_root = config.get("plugin_storage_root") if isinstance(config, dict) else None
     if type(response) is not dict:
         response = json.loads(response)
 
@@ -1242,6 +1246,8 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
             "handle_direct_result payload missing 'kind' payload=%s",
             log_json_shape(result),
         )
+        return []
+    if kind == 'already_delivered':
         return []
     result_format = result.get('format')
     value = (
@@ -1289,7 +1295,9 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                 )
             artifact_payload = dict(artifact)
             artifact_payload["preserve_after_delivery"] = True
-            artifact_messages = await handle_direct_result(config, update, {"direct_result": artifact_payload}, bot=bot)
+            artifact_messages = await handle_direct_result(
+                config, update, {"direct_result": artifact_payload}, bot=bot, session_id=session_id
+            )
             if not artifact_messages:
                 raise RuntimeError(
                     "final artifact was not delivered "
@@ -1307,7 +1315,9 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                     "force_html_file": True,
                 }
             }
-            text_messages = await handle_direct_result(config, update, text_result, bot=bot)
+            text_messages = await handle_direct_result(
+                config, update, text_result, bot=bot, session_id=session_id
+            )
             if text_messages:
                 sent_messages.extend(text_messages)
         return sent_messages
@@ -1320,7 +1330,12 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
             assert value is not None, "direct_result photo/url requires 'value'"
             sent_messages.append(await message.reply_photo(**common_args, **caption_kwargs, photo=value))
         elif result_format == 'path':
-            allowed, reason = is_deliverable(str(value), scope=_artifact_scope_for_update(update))
+            allowed, reason = is_deliverable(
+                str(value),
+                scope=_artifact_scope_for_update(update),
+                storage_root=storage_root,
+                session_id=session_id,
+            )
             if not allowed:
                 logging.warning("Rejected direct_result photo path=%s reason=%s", value, reason)
                 sent_messages.append(await message.reply_text(
@@ -1352,7 +1367,12 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
             assert value is not None, "direct_result gif/url requires 'value'"
             sent_messages.append(await message.reply_animation(**common_args, **caption_kwargs, animation=value))
         elif result_format == 'path':
-            allowed, reason = is_deliverable(str(value), scope=_artifact_scope_for_update(update))
+            allowed, reason = is_deliverable(
+                str(value),
+                scope=_artifact_scope_for_update(update),
+                storage_root=storage_root,
+                session_id=session_id,
+            )
             if not allowed:
                 logging.warning("Rejected direct_result gif path=%s reason=%s", value, reason)
                 sent_messages.append(await message.reply_text(
@@ -1369,7 +1389,12 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
             assert value is not None, "direct_result file/url requires 'value'"
             sent_messages.append(await message.reply_document(**common_args, **caption_kwargs, document=value))
         elif result_format == 'path':
-            allowed, reason = is_deliverable(str(value), scope=_artifact_scope_for_update(update))
+            allowed, reason = is_deliverable(
+                str(value),
+                scope=_artifact_scope_for_update(update),
+                storage_root=storage_root,
+                session_id=session_id,
+            )
             if not allowed:
                 logging.warning("Rejected direct_result file path=%s reason=%s", value, reason)
                 sent_messages.append(await message.reply_text(
@@ -1490,10 +1515,10 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                     ))
 
     if result_format == 'path':
-        cleanup_intermediate_files(response)
+        cleanup_intermediate_files(response, storage_root=storage_root)
     return sent_messages
 
-def cleanup_intermediate_files(response: Any):
+def cleanup_intermediate_files(response: Any, *, storage_root: str | Path | None = None):
     """
     Deletes intermediate files created by plugins
     """
@@ -1506,7 +1531,7 @@ def cleanup_intermediate_files(response: Any):
     if result.get("kind") == "final":
         for artifact in result.get("artifacts") or []:
             if isinstance(artifact, dict):
-                cleanup_intermediate_files({"direct_result": artifact})
+                cleanup_intermediate_files({"direct_result": artifact}, storage_root=storage_root)
         return
     format = result.get('format')
     value = (
@@ -1518,7 +1543,12 @@ def cleanup_intermediate_files(response: Any):
     )
 
     if format == 'path' and value and not result.get("preserve_after_delivery"):
-        if os.path.exists(value) and not is_protected_path(value):
+        storage_root_str = str(storage_root) if storage_root is not None else None
+        if (
+            os.path.exists(value)
+            and not is_protected_path(value, storage_root=storage_root_str)
+            and not is_session_file_path(value, storage_root=storage_root)
+        ):
             os.remove(value)
 
 # Function to encode the image

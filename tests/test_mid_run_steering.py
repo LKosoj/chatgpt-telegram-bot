@@ -1,0 +1,956 @@
+import asyncio
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from bot import openai_tool_handler, telegram_bot
+from bot.i18n import localized_text
+from bot.openai_helper import OpenAIHelper
+from bot.request_context import RequestContext
+from bot.steering import SteeringMessage, SteeringQueue
+from bot.telegram_bot import ChatGPTTelegramBot
+
+
+# ---------------------------------------------------------------------------
+# Minimal fakes
+# ---------------------------------------------------------------------------
+
+class FakeUser:
+    def __init__(self, user_id: int, name: str = "tester"):
+        self.id = user_id
+        self.name = name
+
+
+class FakeChat:
+    def __init__(self, chat_id: int, chat_type: str = "private"):
+        self.id = chat_id
+        self.type = chat_type
+
+
+class FakeMessage:
+    def __init__(
+        self,
+        *,
+        chat_id: int = 1234,
+        user_id: int = 42,
+        message_id: int = 1,
+        text: str = "hello",
+        chat_type: str = "private",
+        reply_to_message=None,
+        timestamp: float = 1000.0,
+        caption: str | None = None,
+        photo=None,
+        effective_attachment=None,
+    ):
+        self.chat_id = chat_id
+        self.from_user = FakeUser(user_id)
+        self.message_id = message_id
+        self.text = text
+        self.caption = caption
+        self.photo = photo if photo is not None else []
+        self.document = None
+        self.effective_attachment = effective_attachment
+        self.reply_to_message = reply_to_message
+        self.via_bot = None
+        self.is_topic_message = False
+        self.message_thread_id = None
+        self.forward_origin = None
+        self.forward_date = None
+        self.forward_from = None
+        self.forward_from_chat = None
+        self.forward_sender_name = None
+        self.media_group_id = None
+        self.chat = FakeChat(chat_id, chat_type=chat_type)
+        self.date = datetime.fromtimestamp(timestamp, tz=timezone.utc)
+        self.reply_text_calls = []
+
+    def parse_entities(self, types=None):
+        return {}
+
+    async def reply_text(self, **kwargs):
+        self.reply_text_calls.append(kwargs)
+        return SimpleNamespace(message_id=kwargs.get("reply_to_message_id") or 999)
+
+
+class FakeUpdate:
+    def __init__(self, message: FakeMessage):
+        self.message = message
+        self.effective_message = message
+        self.effective_chat = message.chat
+        self.effective_user = message.from_user
+        self.edited_message = None
+
+
+def _make_context(bot_id: int = 777):
+    return SimpleNamespace(
+        bot=SimpleNamespace(
+            id=bot_id,
+            send_chat_action=AsyncMock(),
+            send_message=AsyncMock(),
+            get_file=AsyncMock(),
+        )
+    )
+
+
+def _make_bot(openai=None):
+    bot = object.__new__(ChatGPTTelegramBot)
+    bot.config = {
+        "bot_language": "en",
+        "group_trigger_keyword": "@bot",
+        "show_usage": False,
+        "enable_image_generation": False,
+        "enable_vision": True,
+        "enable_vision_follow_up_questions": False,
+        "enable_transcription": True,
+        "ignore_group_transcriptions": True,
+        "ignore_group_vision": False,
+        "enable_quoting": False,
+        "n_choices": 1,
+        "stream": False,
+        "token_price": 0.0,
+        "max_sessions": 5,
+    }
+    bot.db = SimpleNamespace(
+        get_active_session_id=MagicMock(return_value="session-1"),
+        get_active_session_id_async=AsyncMock(return_value="session-1"),
+        get_user_images=MagicMock(return_value=[]),
+        get_user_images_async=AsyncMock(return_value=[]),
+        cleanup_old_images=MagicMock(),
+        cleanup_old_images_async=AsyncMock(),
+        save_image=MagicMock(),
+        save_image_async=AsyncMock(),
+    )
+    if openai is None:
+        helper = object.__new__(OpenAIHelper)
+        helper.config = {"model": "gpt-4o", "max_sessions": 5}
+        helper.plugin_manager = SimpleNamespace(get_plugin=MagicMock(return_value=None))
+        openai = helper
+    bot.openai = openai
+    bot.last_message = {}
+    bot.usage = {}
+    bot.buffer_lock = asyncio.Lock()
+    bot.buffer_timeout = 0.01
+    bot.message_buffer = {}
+    bot._conversation_locks = {}
+    bot._conversation_locks_guard = asyncio.Lock()
+    bot._inflight_session_ids = {}
+    bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
+    return bot
+
+
+# ---------------------------------------------------------------------------
+# 1. SteeringQueue unit tests
+# ---------------------------------------------------------------------------
+
+def test_steering_queue_fifo_and_session_filtering():
+    q = SteeringQueue()
+    m1 = SteeringMessage(text="first", raw_text="first", chat_id=10, session_id="s1")
+    m2 = SteeringMessage(text="other", raw_text="other", chat_id=10, session_id="s2")
+    m3 = SteeringMessage(text="any", raw_text="any", chat_id=10, session_id=None)
+    m4 = SteeringMessage(text="second", raw_text="second", chat_id=10, session_id="s1")
+
+    assert q.enqueue(10, m1) == 1
+    assert q.enqueue(10, m2) == 2
+    assert q.enqueue(10, m3) == 3
+    assert q.enqueue(10, m4) == 4
+
+    assert q.has_pending(10, session_id="s1") is True
+    assert q.has_pending(10, session_id="s2") is True
+    assert q.has_pending(999) is False
+
+    drained_s1 = q.drain(10, session_id="s1")
+    assert [m.text for m in drained_s1] == ["first", "any", "second"]
+    # s2 item remains in place
+    assert q.has_pending(10, session_id="s1") is False
+    assert q.has_pending(10, session_id="s2") is True
+
+    # Draining with session_id=None drains remaining items and cleans empty key
+    drained_rest = q.drain(10)
+    assert [m.text for m in drained_rest] == ["other"]
+    assert q.has_pending(10) is False
+    assert 10 not in q._queues
+
+
+def test_steering_queue_clear():
+    q = SteeringQueue()
+    q.enqueue(10, SteeringMessage(text="a", raw_text="a", chat_id=10))
+    assert q.has_pending(10) is True
+    q.clear(10)
+    assert q.has_pending(10) is False
+    assert q.drain(10) == []
+
+
+# ---------------------------------------------------------------------------
+# 2. OpenAIHelper public steering API
+# ---------------------------------------------------------------------------
+
+def test_openai_helper_steering_api_and_append_to_history():
+    helper = object.__new__(OpenAIHelper)
+    helper.config = {"model": "gpt-4o"}
+
+    count = helper.enqueue_steering_message(
+        100,
+        "use metric units",
+        raw_text="@bot use metric units",
+        user_id=42,
+        session_id="s1",
+    )
+    assert count == 1
+    items = helper.drain_steering_messages(100, session_id="s1")
+    assert len(items) == 1
+    assert items[0].text == "use metric units"
+    assert items[0].raw_text == "@bot use metric units"
+
+    helper.append_steering_to_history(100, ["  first note  ", "", "   ", "second note"])
+    history = helper.history_snapshot(100)
+    assert history == [
+        {"role": "user", "content": "first note"},
+        {"role": "user", "content": "second note"},
+    ]
+    assert helper._get_chat_states().get_or_create(100).message_seq == 2
+
+
+@pytest.mark.asyncio
+async def test_openai_helper_reset_chat_history_preserves_steering_unless_explicit():
+    helper = object.__new__(OpenAIHelper)
+    helper.config = {"model": "gpt-4o", "max_sessions": 5}
+    helper.db = SimpleNamespace(
+        get_conversation_context=MagicMock(return_value=({"messages": [{"role": "system", "content": "sys"}]}, "MARKDOWN", 0.7, 80, 1)),
+        get_conversation_context_async=AsyncMock(return_value=({"messages": [{"role": "system", "content": "sys"}]}, "MARKDOWN", 0.7, 80, 1)),
+        save_conversation_context=MagicMock(),
+        save_conversation_context_async=AsyncMock(),
+    )
+    helper._persist_conversation_context = AsyncMock()
+    helper.enqueue_steering_message(100, "active clarification", session_id="s1")
+
+    # Mid-turn reset_chat_history() must NOT wipe pending steering
+    await helper.reset_chat_history(100, session_id="s1")
+    assert helper._get_steering_queue().has_pending(100, session_id="s1") is True
+
+    # Explicit reset (clear_steering=True) MUST clear pending steering
+    await helper.reset_chat_history(100, session_id="s1", clear_steering=True)
+    assert helper.drain_steering_messages(100) == []
+
+
+# ---------------------------------------------------------------------------
+# 3. prompt() when busy: private + group chats
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_prompt_when_busy_private_chat_enqueues_steering_without_buttons():
+    bot = _make_bot()
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=7, text="actually use Python"))
+
+    await bot.prompt(update, _make_context())
+
+    assert bot.message_buffer[1234]["messages"] == []
+    drained = bot.openai.drain_steering_messages(1234, session_id="session-1")
+    assert len(drained) == 1
+    assert drained[0].text == "actually use Python"
+    assert drained[0].raw_text == "actually use Python"
+    assert len(update.message.reply_text_calls) == 1
+    reply = update.message.reply_text_calls[0]
+    assert reply["text"] == localized_text("steering_message_accepted", "en")
+    assert "reply_markup" not in reply
+
+
+@pytest.mark.asyncio
+async def test_prompt_when_busy_group_chat_filters_unaddressed_and_accepts_addressed():
+    bot = _make_bot()
+    bot.message_buffer[-100] = {"messages": [], "processing": True, "timer": None}
+    ctx = _make_context(bot_id=777)
+
+    # 1) Unaddressed chatter in group -> silently ignored
+    chatter_update = FakeUpdate(
+        FakeMessage(chat_id=-100, user_id=42, message_id=10, text="hey everyone", chat_type="group")
+    )
+    await bot.prompt(chatter_update, ctx)
+    assert bot.openai.drain_steering_messages(-100) == []
+    assert chatter_update.message.reply_text_calls == []
+
+    # 2) Trigger keyword in group -> accepted with stripped text, raw_text preserved
+    triggered_update = FakeUpdate(
+        FakeMessage(chat_id=-100, user_id=42, message_id=11, text="@bot make it shorter", chat_type="group")
+    )
+    await bot.prompt(triggered_update, ctx)
+    drained = bot.openai.drain_steering_messages(-100)
+    assert len(drained) == 1
+    assert drained[0].text == "make it shorter"
+    assert drained[0].raw_text == "@bot make it shorter"
+    assert triggered_update.message.reply_text_calls[0]["text"] == localized_text("steering_message_accepted", "en")
+    assert "reply_markup" not in triggered_update.message.reply_text_calls[0]
+
+    # 3) Reply to bot in group -> accepted
+    reply_to_bot = SimpleNamespace(from_user=FakeUser(777), text="working on it")
+    reply_update = FakeUpdate(
+        FakeMessage(
+            chat_id=-100,
+            user_id=42,
+            message_id=12,
+            text="also add examples",
+            chat_type="group",
+            reply_to_message=reply_to_bot,
+        )
+    )
+    await bot.prompt(reply_update, ctx)
+    drained = bot.openai.drain_steering_messages(-100)
+    assert len(drained) == 1
+    assert drained[0].text == "also add examples"
+    assert reply_update.message.reply_text_calls[0]["text"] == localized_text("steering_message_accepted", "en")
+
+    # 4) Bare trigger keyword with empty body -> rejected silently
+    empty_trigger_update = FakeUpdate(
+        FakeMessage(chat_id=-100, user_id=42, message_id=13, text="@bot   ", chat_type="group")
+    )
+    await bot.prompt(empty_trigger_update, ctx)
+    assert bot.openai.drain_steering_messages(-100) == []
+    assert empty_trigger_update.message.reply_text_calls == []
+
+    # 5) Reply with bot_id=None and from_user.id=None must NOT match via None == None
+    none_bot_ctx = _make_context(bot_id=None)
+    reply_none = SimpleNamespace(from_user=SimpleNamespace(id=None), text="someone")
+    none_update = FakeUpdate(
+        FakeMessage(
+            chat_id=-100,
+            user_id=42,
+            message_id=14,
+            text="random chatter",
+            chat_type="group",
+            reply_to_message=reply_none,
+        )
+    )
+    await bot.prompt(none_update, none_bot_ctx)
+    assert bot.openai.drain_steering_messages(-100) == []
+    assert none_update.message.reply_text_calls == []
+
+
+# ---------------------------------------------------------------------------
+# 4. Mid-run tool-loop injection (non-streaming & streaming)
+# ---------------------------------------------------------------------------
+
+def _make_tool_loop_helper(*, stream: bool):
+    helper = object.__new__(OpenAIHelper)
+    helper.config = {
+        "model": "gpt-4o",
+        "max_tokens": 1000,
+        "functions_max_consecutive_calls": 5,
+        "bot_language": "en",
+    }
+    helper._steering_queue = SteeringQueue()
+    helper.chat_modes_registry = SimpleNamespace(
+        get_mode_by_key=lambda _k: None,
+        get_mode_by_system_prompt=lambda _p: None,
+    )
+    helper.db = SimpleNamespace(
+        get_active_session_id=MagicMock(return_value="session-1"),
+        get_active_session_id_async=AsyncMock(return_value="session-1"),
+        get_conversation_context=MagicMock(return_value=({"messages": []}, "MARKDOWN", 0.7, 80, "session-1")),
+        get_conversation_context_async=AsyncMock(return_value=({"messages": []}, "MARKDOWN", 0.7, 80, "session-1")),
+    )
+    helper._get_current_model = AsyncMock(return_value="gpt-4o")
+    helper._uses_structured_tool_history = MagicMock(return_value=True)
+    helper._defer_direct_tool_results = MagicMock(return_value=False)
+
+    # Seed initial history
+    state = helper._get_chat_states().get_or_create(1234)
+    state.history = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "original task"},
+    ]
+    state.session_id = "session-1"
+
+    def _add_assistant_tool_calls(chat_id, tool_calls):
+        helper._mutable_history(chat_id).append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": tc["id"],
+                    "type": "function",
+                    "function": {"name": tc["name"], "arguments": tc["arguments"]},
+                }
+                for tc in tool_calls
+            ],
+        })
+
+    def _add_tool_result(chat_id, function_name, content, tool_call_id=None, model_to_use=None):
+        helper._mutable_history(chat_id).append({
+            "role": "tool",
+            "tool_call_id": tool_call_id,
+            "name": function_name,
+            "content": str(content),
+        })
+
+    helper._add_assistant_tool_calls_to_history = _add_assistant_tool_calls
+    helper._add_function_call_to_history = _add_tool_result
+
+    async def _apply_mutators(*, chat_id, user_id=None, session_id=None, request_id=None, persist=False):
+        return list(helper._mutable_history(chat_id))
+
+    helper._apply_before_chat_request_mutators = _apply_mutators
+
+    recorded_events = []
+    helper.session_logger = SimpleNamespace(record=lambda event: recorded_events.append(event))
+
+    async def call_function(name, _helper, args, request_context=None):
+        # Simulate user sending steering message while tool is running
+        helper.enqueue_steering_message(
+            1234,
+            "focus only on Q4 numbers",
+            user_id=42,
+            session_id="session-1",
+        )
+        return '{"result": "raw_data"}'
+
+    helper.plugin_manager = SimpleNamespace(
+        filter_allowed_plugins=lambda allowed: allowed,
+        is_function_allowed=lambda name, allowed: True,
+        get_functions_specs=MagicMock(return_value=[{
+            "type": "function",
+            "function": {"name": "demo.fetch", "parameters": {"type": "object", "properties": {}}},
+        }]),
+        call_function=AsyncMock(side_effect=call_function),
+        get_plugin=MagicMock(return_value=None),
+    )
+
+    captured_calls = []
+
+    if not stream:
+        final_response = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Here is Q4.", tool_calls=None), finish_reason="stop")],
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+        )
+
+        async def chat_completion(**kwargs):
+            captured_calls.append(kwargs)
+            return final_response
+
+        helper.chat_completion = AsyncMock(side_effect=chat_completion)
+    else:
+        async def _final_stream():
+            yield SimpleNamespace(
+                choices=[SimpleNamespace(delta=SimpleNamespace(content="Streamed Q4.", tool_calls=None), finish_reason="stop")]
+            )
+
+        async def chat_completion(**kwargs):
+            captured_calls.append(kwargs)
+            return _final_stream()
+
+        helper.chat_completion = AsyncMock(side_effect=chat_completion)
+
+    return helper, captured_calls, recorded_events
+
+
+@pytest.mark.asyncio
+async def test_mid_run_steering_injected_in_non_streaming_tool_loop(monkeypatch):
+    helper, captured_calls, recorded_events = _make_tool_loop_helper(stream=False)
+    monkeypatch.setattr(openai_tool_handler, "get_trace", lambda: SimpleNamespace(turn_id="turn-1"))
+
+    initial_response = SimpleNamespace(
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(
+                content=None,
+                tool_calls=[SimpleNamespace(
+                    id="call_1",
+                    function=SimpleNamespace(name="demo.fetch", arguments="{}"),
+                )],
+            ),
+            finish_reason="tool_calls",
+        )],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+
+    response, tools_used = await openai_tool_handler.handle_function_call(
+        helper,
+        1234,
+        initial_response,
+        stream=False,
+        times=0,
+        tools_used=[],
+        allowed_plugins=["All"],
+        user_id=42,
+        request_context=RequestContext(chat_id=1234, user_id=42, session_id="session-1"),
+        model_to_use="gpt-4o",
+    )
+
+    assert response.choices[0].message.content == "Here is Q4."
+    assert tools_used == ["demo.fetch"]
+    assert len(captured_calls) == 1
+
+    # Persisted history must have exact assistant -> tool -> user ordering (no ephemeral prompt)
+    persisted = helper.history_snapshot(1234)
+    roles = [m["role"] for m in persisted]
+    assert roles == ["system", "user", "assistant", "tool", "user"]
+    assert persisted[-1]["content"] == "focus only on Q4 numbers"
+
+    # Reentry call messages must include ephemeral STEERING_REENTRY_PROMPT at the end
+    sent_messages = captured_calls[0]["messages"]
+    assert [m["role"] for m in sent_messages] == ["system", "user", "assistant", "tool", "user", "user"]
+    assert sent_messages[-2]["content"] == "focus only on Q4 numbers"
+    assert sent_messages[-1]["content"] == openai_tool_handler.STEERING_REENTRY_PROMPT
+
+    # Session event recorded
+    steering_events = [e for e in recorded_events if e.get("type") == "steering_injected"]
+    assert len(steering_events) == 1
+    assert steering_events[0]["count"] == 1
+    assert steering_events[0]["messages"] == ["focus only on Q4 numbers"]
+
+
+@pytest.mark.asyncio
+async def test_mid_run_steering_injected_in_streaming_tool_loop(monkeypatch):
+    helper, captured_calls, _recorded_events = _make_tool_loop_helper(stream=True)
+    monkeypatch.setattr(openai_tool_handler, "get_trace", lambda: SimpleNamespace(turn_id="turn-1"))
+
+    async def _initial_stream():
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(
+                delta=SimpleNamespace(
+                    content=None,
+                    tool_calls=[SimpleNamespace(
+                        index=0,
+                        id="call_stream_1",
+                        function=SimpleNamespace(name="demo.fetch", arguments="{}"),
+                    )],
+                ),
+                finish_reason="tool_calls",
+            )]
+        )
+
+    stream_resp, tools_used = await openai_tool_handler.handle_function_call(
+        helper,
+        1234,
+        _initial_stream(),
+        stream=True,
+        times=0,
+        tools_used=[],
+        allowed_plugins=["All"],
+        user_id=42,
+        request_context=RequestContext(chat_id=1234, user_id=42, session_id="session-1"),
+        model_to_use="gpt-4o",
+    )
+    chunks = [chunk async for chunk in stream_resp]
+    assert len(chunks) == 1
+    assert chunks[0].choices[0].delta.content == "Streamed Q4."
+    assert tools_used == ["demo.fetch"]
+
+    persisted = helper.history_snapshot(1234)
+    assert [m["role"] for m in persisted] == ["system", "user", "assistant", "tool", "user"]
+    assert persisted[-1]["content"] == "focus only on Q4 numbers"
+
+    sent_messages = captured_calls[0]["messages"]
+    assert sent_messages[-1]["content"] == openai_tool_handler.STEERING_REENTRY_PROMPT
+
+
+# ---------------------------------------------------------------------------
+# 5. Post-turn follow-up drain in process_message()
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_process_message_drains_leftover_steering_as_followup_turn():
+    bot = _make_bot()
+    calls = []
+
+    followup_update = FakeUpdate(
+        FakeMessage(chat_id=1234, user_id=42, message_id=20, text="also translate to French", timestamp=2000.0)
+    )
+    followup_ctx = _make_context()
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        calls.append((prompt, update.message.message_id, kwargs["session_id"], kwargs["request_started_at"]))
+        if len(calls) == 1:
+            # User sent two clarifications while the non-tool turn was finishing
+            bot.openai.enqueue_steering_message(
+                1234,
+                "make it brief",
+                raw_text="make it brief",
+                user_id=42,
+                session_id="session-1",
+                update=FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=19, text="make it brief", timestamp=1999.0)),
+                context=_make_context(),
+                message_id=19,
+                message_timestamp=1999.0,
+            )
+            bot.openai.enqueue_steering_message(
+                1234,
+                "also translate to French",
+                raw_text="also translate to French",
+                user_id=42,
+                session_id="session-1",
+                update=followup_update,
+                context=followup_ctx,
+                message_id=20,
+                message_timestamp=2000.0,
+            )
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+
+    initial_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=18, text="hello", timestamp=1000.0))
+    await bot.process_message("hello", initial_update, _make_context(), request_started_at=1000.0)
+
+    assert len(calls) == 2
+    assert calls[0] == ("hello", 18, "session-1", 1000.0)
+    assert calls[1] == ("make it brief\nalso translate to French", 20, "session-1", 2000.0)
+    assert bot.openai.drain_steering_messages(1234) == []
+
+
+# ---------------------------------------------------------------------------
+# 6. 0.1s buffer gap flush in process_buffer()
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_process_buffer_flushes_steering_arriving_during_sleep_gap(monkeypatch):
+    bot = _make_bot()
+    scheduled = []
+
+    def fake_track_task(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+    bot.process_message = AsyncMock()
+
+    gap_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=31, text="late steering", timestamp=1500.0))
+    gap_ctx = _make_context()
+
+    real_sleep = asyncio.sleep
+
+    async def sleep_and_enqueue(delay):
+        if delay == 0.1:
+            bot.openai.enqueue_steering_message(
+                1234,
+                "late steering",
+                raw_text="late steering",
+                user_id=42,
+                session_id="session-1",
+                update=gap_update,
+                context=gap_ctx,
+                message_id=31,
+                message_timestamp=1500.0,
+            )
+        await real_sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", sleep_and_enqueue)
+
+    initial_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=30, text="first", timestamp=1000.0))
+    bot.message_buffer[1234] = {
+        "messages": [{
+            "text": "first",
+            "update": initial_update,
+            "context": _make_context(),
+            "message_id": 30,
+            "message_timestamp": 1000.0,
+        }],
+        "processing": False,
+        "timer": None,
+    }
+
+    await bot.process_buffer(1234)
+
+    assert bot.message_buffer[1234]["processing"] is False
+    assert len(bot.message_buffer[1234]["messages"]) == 1
+    assert bot.message_buffer[1234]["messages"][0]["text"] == "late steering"
+    assert scheduled == ["message_buffer_1234"]
+    assert bot.openai.drain_steering_messages(1234) == []
+
+
+# ---------------------------------------------------------------------------
+# 7. Voice & Vision flush steering to buffer after lock release
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_transcribe_flushes_steering_to_buffer_after_lock_release(monkeypatch):
+    bot = _make_bot()
+    scheduled = []
+
+    def fake_track_task(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+
+    steering_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=51, text="after voice", timestamp=2000.0))
+
+    async def fake_wrap(update, context, coro, action, is_inline=False):
+        # Simulate steering arriving while transcribe holds conversation_lock
+        bot.openai.enqueue_steering_message(
+            1234,
+            "after voice",
+            raw_text="after voice",
+            user_id=42,
+            session_id="session-1",
+            update=steering_update,
+            context=_make_context(),
+            message_id=51,
+            message_timestamp=2000.0,
+        )
+
+    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", fake_wrap)
+
+    voice_msg = FakeMessage(
+        chat_id=1234,
+        user_id=42,
+        message_id=50,
+        text="",
+        effective_attachment=SimpleNamespace(file_unique_id="u1", file_id="f1"),
+    )
+    await bot.transcribe(FakeUpdate(voice_msg), _make_context())
+
+    assert len(bot.message_buffer[1234]["messages"]) == 1
+    assert bot.message_buffer[1234]["messages"][0]["text"] == "after voice"
+    assert scheduled == ["message_buffer_1234"]
+
+
+@pytest.mark.asyncio
+async def test_vision_flushes_steering_to_buffer_after_lock_release(monkeypatch):
+    bot = _make_bot()
+    scheduled = []
+
+    def fake_track_task(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+    bot._dispatch_user_message = AsyncMock()
+    bot._dispatch_session_reset = AsyncMock()
+
+    steering_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=61, text="after photo", timestamp=2000.0))
+
+    async def fake_wrap(update, context, coro, action, is_inline=False):
+        bot.openai.enqueue_steering_message(
+            1234,
+            "after photo",
+            raw_text="after photo",
+            user_id=42,
+            session_id="session-1",
+            update=steering_update,
+            context=_make_context(),
+            message_id=61,
+            message_timestamp=2000.0,
+        )
+
+    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", fake_wrap)
+
+    photo_msg = FakeMessage(
+        chat_id=1234,
+        user_id=42,
+        message_id=60,
+        text="",
+        caption="describe this",
+        photo=[SimpleNamespace(file_id="img1")],
+    )
+    await bot.vision(FakeUpdate(photo_msg), _make_context())
+
+    assert len(bot.message_buffer[1234]["messages"]) == 1
+    assert bot.message_buffer[1234]["messages"][0]["text"] == "after photo"
+    assert scheduled == ["message_buffer_1234"]
+
+
+@pytest.mark.asyncio
+async def test_vision_media_group_flushes_steering_to_buffer_after_lock_release():
+    bot = _make_bot()
+    scheduled = []
+
+    def fake_track_task(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+    bot._dispatch_user_message = AsyncMock()
+    bot._dispatch_session_reset = AsyncMock()
+    bot.application = None
+
+    steering_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=71, text="after album", timestamp=2000.0))
+
+    class FakeBusyStatus:
+        async def start(self):
+            bot.openai.enqueue_steering_message(
+                1234,
+                "after album",
+                raw_text="after album",
+                user_id=42,
+                session_id="session-1",
+                update=steering_update,
+                context=_make_context(),
+                message_id=71,
+                message_timestamp=2000.0,
+            )
+
+        async def stop(self):
+            pass
+
+    bot._build_busy_status = MagicMock(return_value=FakeBusyStatus())
+    ctx = _make_context()
+    ctx.bot.get_file = AsyncMock(side_effect=RuntimeError("stop early"))
+
+    album_msg = FakeMessage(chat_id=1234, user_id=42, message_id=70, text="", caption="compare these")
+    items = [{
+        "update": FakeUpdate(album_msg),
+        "context": ctx,
+        "chat_id": 1234,
+        "user_id": 42,
+        "message_id": 70,
+        "message_timestamp": 1000.0,
+        "file_id": "img_album_1",
+        "caption": "compare these",
+        "is_forwarded": False,
+    }]
+
+    await bot._process_vision_media_group(items)
+
+    assert len(bot.message_buffer[1234]["messages"]) == 1
+    assert bot.message_buffer[1234]["messages"][0]["text"] == "after album"
+    assert scheduled == ["message_buffer_1234"]
+
+
+# ---------------------------------------------------------------------------
+# 8. Additional edge cases (max calls tool_choice=none, direct_result, group mixed followups)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_mid_run_steering_injected_when_max_consecutive_calls_reached_tool_choice_none(monkeypatch):
+    helper, captured_calls, _recorded_events = _make_tool_loop_helper(stream=False)
+    helper.config["functions_max_consecutive_calls"] = 1
+    monkeypatch.setattr(openai_tool_handler, "get_trace", lambda: SimpleNamespace(turn_id="turn-1"))
+
+    initial_response = SimpleNamespace(
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(
+                content=None,
+                tool_calls=[SimpleNamespace(
+                    id="call_last",
+                    function=SimpleNamespace(name="demo.fetch", arguments="{}"),
+                )],
+            ),
+            finish_reason="tool_calls",
+        )],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+
+    response, tools_used = await openai_tool_handler.handle_function_call(
+        helper,
+        1234,
+        initial_response,
+        stream=False,
+        times=1,
+        tools_used=[],
+        allowed_plugins=["All"],
+        user_id=42,
+        request_context=RequestContext(chat_id=1234, user_id=42, session_id="session-1"),
+        model_to_use="gpt-4o",
+    )
+
+    assert response.choices[0].message.content == "Here is Q4."
+    assert tools_used == ["demo.fetch"]
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["tool_choice"] == "none"
+    assert captured_calls[0]["tools"] is None
+    sent_messages = captured_calls[0]["messages"]
+    assert sent_messages[-2] == {"role": "user", "content": "focus only on Q4 numbers"}
+    assert sent_messages[-1] == {"role": "user", "content": openai_tool_handler.STEERING_REENTRY_PROMPT}
+
+
+@pytest.mark.asyncio
+async def test_direct_result_short_circuit_leaves_steering_queued_for_followup(monkeypatch):
+    helper, captured_calls, _recorded_events = _make_tool_loop_helper(stream=False)
+    monkeypatch.setattr(openai_tool_handler, "get_trace", lambda: SimpleNamespace(turn_id="turn-1"))
+
+    async def direct_call(name, _helper, args, request_context=None):
+        helper.enqueue_steering_message(
+            1234,
+            "explain the image too",
+            user_id=42,
+            session_id="session-1",
+        )
+        return '{"direct_result": {"kind": "text", "value": "done directly"}}'
+
+    helper.plugin_manager.call_function = AsyncMock(side_effect=direct_call)
+
+    initial_response = SimpleNamespace(
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(
+                content=None,
+                tool_calls=[SimpleNamespace(
+                    id="call_direct",
+                    function=SimpleNamespace(name="demo.fetch", arguments="{}"),
+                )],
+            ),
+            finish_reason="tool_calls",
+        )],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+
+    response, _tools_used = await openai_tool_handler.handle_function_call(
+        helper,
+        1234,
+        initial_response,
+        stream=False,
+        times=0,
+        tools_used=[],
+        allowed_plugins=["All"],
+        user_id=42,
+        request_context=RequestContext(chat_id=1234, user_id=42, session_id="session-1"),
+        model_to_use="gpt-4o",
+    )
+
+    assert "direct_result" in str(response)
+    # No reentry completion occurred, so steering stays queued for _run_with_steering()
+    assert captured_calls == []
+    remaining = helper.drain_steering_messages(1234, session_id="session-1")
+    assert [m.text for m in remaining] == ["explain the image too"]
+
+
+@pytest.mark.asyncio
+async def test_group_chat_mixed_steering_followups_preserved_without_recheck():
+    bot = _make_bot()
+    ctx = _make_context(bot_id=777)
+    received = []
+
+    reply_to_bot = SimpleNamespace(from_user=FakeUser(777), text="working")
+    u1 = FakeUpdate(
+        FakeMessage(
+            chat_id=-100,
+            user_id=42,
+            message_id=81,
+            text="first via reply",
+            chat_type="group",
+            reply_to_message=reply_to_bot,
+            timestamp=1001.0,
+        )
+    )
+    u2 = FakeUpdate(
+        FakeMessage(
+            chat_id=-100,
+            user_id=42,
+            message_id=82,
+            text="@bot second via trigger",
+            chat_type="group",
+            timestamp=1002.0,
+        )
+    )
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        received.append((prompt, kwargs.get("skip_group_trigger_check", False)))
+        if len(received) == 1:
+            # Enqueue via real prompt() while locked (simulating mixed group steering)
+            bot.message_buffer[-100] = {"messages": [], "processing": True, "timer": None}
+            await bot.prompt(u1, ctx)
+            await bot.prompt(u2, ctx)
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+
+    initial_update = FakeUpdate(
+        FakeMessage(chat_id=-100, user_id=42, message_id=80, text="@bot start task", chat_type="group", timestamp=1000.0)
+    )
+    await bot.process_message("@bot start task", initial_update, ctx, request_started_at=1000.0)
+
+    assert len(received) == 2
+    assert received[0] == ("@bot start task", False)
+    # Both mixed steering items are joined as cleaned text (no @bot prefix) and skip group re-check
+    assert received[1] == ("first via reply\nsecond via trigger", True)

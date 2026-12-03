@@ -146,6 +146,16 @@ class MediaService:
         """Low-level image-generate call returning the raw provider response object."""
         return await self._get_provider().generate_image(**kwargs)
 
+    async def edit_image_bytes(self, prompt: str, image_bytes: bytes) -> tuple[str, str]:
+        """Edits raw image bytes via the LLMGateway image edit endpoint."""
+        config = self._get_config()
+        response = await self._get_gateway_client().image_edit_file(
+            prompt,
+            image_bytes,
+            model=cast(str, config.get("image_model")),
+        )
+        return extract_image_result(response)
+
     async def edit_telegram_image(
         self,
         prompt: str,
@@ -159,12 +169,7 @@ class MediaService:
         try:
             download = download_file_fn or self.download_file_as_bytes
             image_bytes = await download(file_id)
-            response = await self._get_gateway_client().image_edit_file(
-                prompt,
-                image_bytes,
-                model=cast(str, config.get("image_model")),
-            )
-            return extract_image_result(response)
+            return await self.edit_image_bytes(prompt, image_bytes)
         except Exception as e:
             raise Exception(f"⚠️ _{localized_text('error', bot_language)}._ ⚠️\n{str(e)}") from e
 

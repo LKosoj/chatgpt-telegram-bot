@@ -140,6 +140,7 @@ class TextDocumentQAPlugin(Plugin):
             "filters": document_filter,
             "handler": self.handle_document_upload,
             "plugin_name": "text_document_qa",
+            "group": 1,
         }]
 
     def get_spec(self) -> List[Dict]:
@@ -440,6 +441,12 @@ class TextDocumentQAPlugin(Plugin):
         )
 
     async def handle_document_upload(self, update, context):
+        if self._configuration_error():
+            return None
+        chat_id = str(update.effective_chat.id)
+        if not await asyncio.to_thread(self.is_rag_enabled, chat_id):
+            return None
+
         document = update.message.document
         logger.info("Получен документ: %s, mime_type: %s", document.file_name, document.mime_type)
 

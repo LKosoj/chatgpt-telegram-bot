@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from pathlib import Path
 from typing import Any, Sequence
 
 import telegram
@@ -15,7 +16,11 @@ from .telegram_rich import (
     send_rich_markdown,
 )
 from .artifact_paths import is_deliverable
-from .tool_result import direct_result_payload
+from .session_files import (
+    finalize_direct_result_session_files,
+    prepare_direct_result_session_files,
+)
+from .tool_result import direct_result_payload, json_dict
 from .utils import (
     cleanup_intermediate_files,
     compute_scope_key,
@@ -106,10 +111,28 @@ async def send_agent_response(
     message_thread_id: int | None = None,
     title: str | None = None,
     config: dict[str, Any] | None = None,
+    db: Any = None,
+    session_id: str | None = None,
+    user_id: int | None = None,
+    storage_root: str | Path | None = None,
 ):
     if is_direct_result(response):
+        if isinstance(response, str):
+            decoded = json_dict(response)
+            if decoded is not None:
+                response = decoded
+        staged: list[dict[str, Any]] = []
+        if db is not None and session_id:
+            staged = await prepare_direct_result_session_files(
+                db,
+                response,
+                session_id=session_id,
+                chat_id=chat_id,
+                user_id=user_id if user_id is not None else chat_id,
+                storage_root=storage_root,
+            )
         payload = _direct_result_payload(response)
-        return await _send_direct_payload(
+        sent = await _send_direct_payload(
             bot,
             chat_id=chat_id,
             payload=payload or {},
@@ -117,7 +140,12 @@ async def send_agent_response(
             message_thread_id=message_thread_id,
             title=title,
             config=config,
+            session_id=session_id,
+            storage_root=storage_root,
         )
+        if staged and db is not None and session_id:
+            await finalize_direct_result_session_files(db, session_id, staged, sent)
+        return sent
     text = str(response or "").strip()
     if title:
         text = f"{title}\n\n{text}" if text else title
@@ -140,9 +168,13 @@ async def _send_direct_payload(
     message_thread_id: int | None = None,
     title: str | None = None,
     config: dict[str, Any] | None = None,
+    session_id: str | None = None,
+    storage_root: str | Path | None = None,
 ):
     sent = []
     kind = payload.get("kind")
+    if kind == "already_delivered":
+        return sent
     if kind == "final":
         for artifact in payload.get("artifacts") or []:
             if isinstance(artifact, dict):
@@ -155,6 +187,8 @@ async def _send_direct_payload(
                     reply_to_message_id=reply_to_message_id,
                     message_thread_id=message_thread_id,
                     config=config,
+                    session_id=session_id,
+                    storage_root=storage_root,
                 ))
         text = str(payload.get("text") or "").strip()
         if title or text:
@@ -206,7 +240,13 @@ async def _send_direct_payload(
 
     if kind in {"file", "photo", "gif"} and result_format == "path":
         path = os.path.realpath(os.path.expanduser(str(value)))
-        allowed, reason = is_deliverable(path, scope=compute_scope_key(chat_id))
+        storage_root_str = str(storage_root) if storage_root is not None else None
+        allowed, reason = is_deliverable(
+            path,
+            scope=compute_scope_key(chat_id),
+            storage_root=storage_root_str,
+            session_id=session_id,
+        )
         if not allowed:
             logger.warning("Rejected direct_result artifact path=%s reason=%s", path, reason)
             await send_text_chunks(
@@ -237,7 +277,7 @@ async def _send_direct_payload(
                 sent.append(await bot.send_document(**common, document=fh))
         cleanup_payload = dict(payload)
         cleanup_payload["value"] = path
-        cleanup_intermediate_files({"direct_result": cleanup_payload})
+        cleanup_intermediate_files({"direct_result": cleanup_payload}, storage_root=storage_root)
         return sent
 
     if kind == "photo":

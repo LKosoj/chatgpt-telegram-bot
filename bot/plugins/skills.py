@@ -810,6 +810,14 @@ class SkillsPlugin(Plugin):
                 selected = str(kwargs.get("skill_name") or "").strip()
                 install_all = self._bool_arg(kwargs.get("install_all"), default=False)
                 details = f"package: {package}\nskill_name: {selected}\ninstall_all: {install_all}"
+                op_kwargs: Dict[str, Any] = {
+                    "package": package,
+                    "skill_name": selected if kwargs.get("skill_name") is not None else None,
+                    "install_all": install_all,
+                    "chat_id": request_context.plugin_chat_id,
+                    "user_id": request_context.user_id,
+                    "session_id": getattr(request_context, "session_id", None),
+                }
             else:
                 target, error = self._normalize_skill_target_name(str(kwargs.get("skill_name") or ""))
                 if error:
@@ -824,6 +832,15 @@ class SkillsPlugin(Plugin):
                 description = str(kwargs.get("description") or "").strip()
                 details = (f"skill_name: {target}\nname: {display_name}\n"
                            f"description: {description}\ninstructions: {body}")
+                op_kwargs = {
+                    "skill_name": target,
+                    "name": kwargs.get("name"),
+                    "description": kwargs.get("description"),
+                    "instructions": body,
+                    "chat_id": request_context.plugin_chat_id,
+                    "user_id": request_context.user_id,
+                    "session_id": getattr(request_context, "session_id", None),
+                }
             question = f"Подтвердите {function_name}:\n{details}"
             document = None
             if len(question.encode('utf-16-le')) // 2 > 4000:
@@ -833,41 +850,21 @@ class SkillsPlugin(Plugin):
             agent = manager.get_plugin("agent_tools") if manager else None
             if agent is None:
                 return {"success": False, "error": "Telegram user confirmation is unavailable."}
-            answer = await agent._ask_telegram_user(
-                helper, chat_id=request_context.plugin_chat_id, user_id=request_context.user_id,
-                question=question, options=["Разрешить", "Отказать"], allow_free_text=False,
+            return await agent._ask_telegram_user(
+                helper,
+                chat_id=request_context.plugin_chat_id,
+                user_id=request_context.user_id,
+                session_id=getattr(request_context, "session_id", None),
+                question=question,
+                options=["Разрешить", "Отказать"],
+                allow_free_text=False,
                 document=document,
-            )
-            if not answer.get("success") or answer.get("answer") != "Разрешить":
-                return {"success": False, "error": "Skill operation was not approved."}
-            kwargs["confirmed"] = True
-        if function_name == "install_skill":
-            call_kwargs = dict(kwargs)
-            package = str(call_kwargs.pop("package", "") or "")
-            skill_name = call_kwargs.pop("skill_name", None)
-            confirmed = self._bool_arg(call_kwargs.pop("confirmed", False), default=False)
-            install_all = self._bool_arg(call_kwargs.pop("install_all", False), default=False)
-            return await self._install_skill(
-                package,
-                skill_name=str(skill_name or "") if skill_name is not None else None,
-                confirmed=confirmed,
-                install_all=install_all,
-                **call_kwargs,
-            )
-        if function_name == "create_skill":
-            call_kwargs = dict(kwargs)
-            skill_name = str(call_kwargs.pop("skill_name", "") or "")
-            name = call_kwargs.pop("name", None)
-            description = call_kwargs.pop("description", None)
-            instructions = str(call_kwargs.pop("instructions", "") or "")
-            confirmed = self._bool_arg(call_kwargs.pop("confirmed", False), default=False)
-            return self._create_skill(
-                skill_name,
-                name=name,
-                description=description,
-                instructions=instructions,
-                confirmed=confirmed,
-                **call_kwargs,
+                kind="skill_confirm",
+                payload={
+                    "plugin": self.plugin_id,
+                    "function_name": function_name,
+                    "kwargs": op_kwargs,
+                },
             )
         if function_name == "activate_skill":
             call_kwargs = dict(kwargs)
@@ -1552,6 +1549,49 @@ class SkillsPlugin(Plugin):
             "stderr": self._truncate(stderr),
             "returncode": result.get("returncode"),
         }
+
+    async def execute_confirmed_operation(
+        self,
+        function_name: str,
+        op_kwargs: Dict[str, Any],
+        *,
+        helper=None,
+    ) -> Dict[str, Any]:
+        self._ensure_ready()
+        if function_name not in {"install_skill", "create_skill"}:
+            return {"success": False, "error": f"Unsupported confirmed operation: {function_name}"}
+        operation = "installation" if function_name == "install_skill" else "creation"
+        if not self.allow_installs:
+            return {"success": False, "error": f"Skill {operation} is disabled by SKILLS_ALLOW_INSTALLS=false."}
+        call_kwargs = dict(op_kwargs or {})
+        user_id = call_kwargs.get("user_id")
+        if not self._is_install_admin(user_id):
+            return {"success": False, "error": f"Skill {operation} is restricted by the SKILLS_INSTALL_ADMIN_USER_IDS user allow-list."}
+        if function_name == "install_skill":
+            package = str(call_kwargs.pop("package", "") or "")
+            skill_name = call_kwargs.pop("skill_name", None)
+            install_all = self._bool_arg(call_kwargs.pop("install_all", False), default=False)
+            call_kwargs.pop("confirmed", None)
+            return await self._install_skill(
+                package,
+                skill_name=str(skill_name or "") if skill_name is not None else None,
+                confirmed=True,
+                install_all=install_all,
+                **call_kwargs,
+            )
+        skill_name = str(call_kwargs.pop("skill_name", "") or "")
+        name = call_kwargs.pop("name", None)
+        description = call_kwargs.pop("description", None)
+        instructions = str(call_kwargs.pop("instructions", "") or "")
+        call_kwargs.pop("confirmed", None)
+        return self._create_skill(
+            skill_name,
+            name=name,
+            description=description,
+            instructions=instructions,
+            confirmed=True,
+            **call_kwargs,
+        )
 
     async def _install_skill(
         self,
