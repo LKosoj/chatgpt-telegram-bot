@@ -132,6 +132,7 @@ class TerminalPlugin(Plugin):
 
     plugin_id = "terminal"
     function_prefix = "terminal"
+    dangerous_tools = frozenset({"terminal"})
 
     def __init__(self) -> None:
         self._active_processes: set[asyncio.subprocess.Process] = set()

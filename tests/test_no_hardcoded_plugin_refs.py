@@ -29,6 +29,7 @@ CORE_FILES = (
     REPO_ROOT / "bot" / "telegram_bot.py",
     REPO_ROOT / "bot" / "openai_helper.py",
     REPO_ROOT / "bot" / "openai_tool_handler.py",
+    REPO_ROOT / "bot" / "tool_loop_policies.py",
     REPO_ROOT / "bot" / "database.py",
     REPO_ROOT / "bot" / "skill_script_routing.py",
 )
@@ -47,14 +48,12 @@ ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
         "UI: live busy-status plan reader via generic get_plugin('agent_tools') and related log/doc text (3) "
         "+ settings menu reader (has_plugin + get_plugin) for skills submenu (2).",
     ),
-    ("bot/openai_tool_handler.py", "agent_tools"): (
-        11,
-        "Strategy Z delivery contract: skills_agent final delivery is routed through agent_tools.deliver_to_user (3). "
-        "Re-plan trigger bookkeeping: single get_plugin('agent_tools') call (pre-batch in_progress snapshot, reused in post-batch outcome write), "
-        "the 'agent_tools.manage_plan_tasks' skip filter, plus 'agent_tools re-plan pre-snapshot failed' and "
-        "'agent_tools re-plan bookkeeping failed' debug log messages (4). "
-        "T08 prompt-injection taint log: DANGEROUS_TOOL_NAMES lists the four mutating skill tools "
-        "(agent_tools.{install_skill,create_skill,run_skill_script,run_skill_agent}) (4).",
+    ("bot/tool_loop_policies.py", "agent_tools"): (
+        5,
+        "Strategy Z delivery contract: DELIVERY_TOOL_NAME ('agent_tools.deliver_to_user') (1) "
+        "+ delivery repair prompt instructions mentioning agent_tools.ask_telegram_user (1) "
+        "and agent_tools.deliver_to_user (3). Re-plan bookkeeping and dangerous_tools moved "
+        "into the owning plugins.",
     ),
     ("bot/openai_helper.py", "hindsight_memory"): (
         1,

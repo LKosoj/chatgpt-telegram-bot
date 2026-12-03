@@ -629,7 +629,7 @@ class PluginManager:
         plugin = self.__get_plugin_by_function_name(function_name)
         if not plugin:
             error_msg = f'Function {function_name} not found'
-            self._record_tool_call_event(
+            await self._record_tool_call_event(
                 helper,
                 function_name,
                 parsed_args,
@@ -709,7 +709,7 @@ class PluginManager:
             logger.error(error_msg)
             return json.dumps({'error': error_msg}, ensure_ascii=False)
         finally:
-            self._record_tool_call_event(
+            await self._record_tool_call_event(
                 helper,
                 function_name,
                 parsed_args,
@@ -749,7 +749,7 @@ class PluginManager:
     def _elapsed_ms(started: float) -> int:
         return max(0, int((time.monotonic() - started) * 1000))
 
-    def _record_tool_call_event(
+    async def _record_tool_call_event(
         self,
         helper,
         function_name: str,
@@ -762,8 +762,9 @@ class PluginManager:
         request_context=None,
     ) -> None:
         db = getattr(helper, "db", None) if helper is not None else None
+        record_async = getattr(db, "record_tool_call_event_async", None)
         record = getattr(db, "record_tool_call_event", None)
-        if not callable(record):
+        if not callable(record_async) and not callable(record):
             return
 
         chat_id = getattr(request_context, "chat_id", None) if request_context is not None else None
@@ -774,18 +775,22 @@ class PluginManager:
         if user_id is None:
             user_id = parsed_args.get("user_id")
 
+        event_kwargs = dict(
+            function_name=function_name,
+            plugin_name=self.get_plugin_name_by_function_name(function_name),
+            status=status,
+            duration_ms=duration_ms,
+            error=error,
+            direct_result=direct_result,
+            chat_id=chat_id,
+            user_id=user_id,
+            request_id=request_id,
+        )
         try:
-            record(
-                function_name=function_name,
-                plugin_name=self.get_plugin_name_by_function_name(function_name),
-                status=status,
-                duration_ms=duration_ms,
-                error=error,
-                direct_result=direct_result,
-                chat_id=chat_id,
-                user_id=user_id,
-                request_id=request_id,
-            )
+            if callable(record_async):
+                await record_async(**event_kwargs)
+            else:
+                record(**event_kwargs)
         except Exception:
             logger.debug("Failed to record tool-call telemetry for %s", function_name, exc_info=True)
 

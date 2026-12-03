@@ -376,3 +376,443 @@ async def test_route_chat_mode_via_decisions_returns_choice_and_falls_back_on_er
         modes_criteria=criteria,
         instructions="Pick the best chat mode",
     ) is None
+
+
+def _make_fake_tool_handler_helper(responses, *, delivery_mode=False):
+    seen_reentry_tools = []
+    responses_iter = iter(responses)
+
+    class FakePluginManager:
+        def filter_allowed_plugins(self, allowed):
+            return list(allowed or [])
+
+        def get_functions_specs(self, helper, model_to_use, allowed_plugins):
+            return [
+                {"type": "function", "function": {"name": f"{p}.run", "parameters": {"type": "object"}}}
+                for p in (allowed_plugins or [])
+            ]
+
+        def resolve_function_name(self, name):
+            return name
+
+        def get_plugin(self, _name):
+            return None
+
+        def is_function_allowed(self, func_name, allowed_plugins):
+            return func_name == "agent_tools.deliver_to_user" and "agent_tools" in (allowed_plugins or [])
+
+    class FakeHelper:
+        def __init__(self):
+            self.plugin_manager = FakePluginManager()
+            self.db = SimpleNamespace(list_user_sessions_async=AsyncMock(return_value=[]))
+            self.config = {
+                "functions_max_consecutive_calls": 5,
+                "max_tokens_percent": 70,
+                "bot_language": "en",
+            }
+            conv = [{"role": "user", "content": "Help me"}]
+            if delivery_mode:
+                conv.insert(0, {"role": "system", "content": "Always finish with agent_tools.deliver_to_user"})
+            self.conversations = {1: conv}
+
+        def _chat_state_key(self, chat_id):
+            return chat_id
+
+        def _get_chat_states(self):
+            return SimpleNamespace(peek=lambda _k: None)
+
+        def _mode_from_system_message(self, system_message):
+            if delivery_mode:
+                return {
+                    "defer_direct_results": True,
+                    "prompt_start": system_message.get("content", ""),
+                }
+            return None
+
+        def _uses_structured_tool_history(self, _model):
+            return True
+
+        def _tool_arguments_for_history(self, args):
+            return args if isinstance(args, str) else json.dumps(args)
+
+        def _add_function_call_to_history(self, **kwargs):
+            self.conversations[kwargs["chat_id"]].append({
+                "role": "tool",
+                "tool_call_id": kwargs.get("tool_call_id"),
+                "name": kwargs.get("function_name"),
+                "content": kwargs.get("content"),
+            })
+
+        async def _apply_before_chat_request_mutators(self, chat_id, **_kwargs):
+            return list(self.conversations[chat_id])
+
+        def get_max_tokens(self, _model, _pct, _chat_id):
+            return 1000
+
+        def check_chat_request_budget(self, _messages, _tools, _model, max_tokens):
+            return max_tokens
+
+        async def chat_completion(self, *, tools=None, **_kwargs):
+            seen_reentry_tools.append(tools)
+            return next(responses_iter)
+
+    return FakeHelper(), seen_reentry_tools
+
+
+@pytest.mark.asyncio
+async def test_handle_function_call_preserves_tool_routing_on_delivery_repair():
+    routing = ToolRoutingState(
+        routed=True,
+        active_plugins=["agent_tools"],
+        full_allowed_plugins=["agent_tools", "ddg_web_search", "weather"],
+        enabled_domains=set(),
+        remaining_domains={
+            "web": ["ddg_web_search"],
+            "lifestyle": ["weather"],
+        },
+    )
+
+    plain_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(content="Here is a plain narrative.", tool_calls=None),
+            )
+        ],
+        usage=None,
+    )
+    enable_call = SimpleNamespace(
+        id="call_enable_delivery",
+        function=SimpleNamespace(
+            name=ENABLE_DOMAIN_TOOL_NAME,
+            arguments=json.dumps({"domains": ["web"]}),
+        ),
+    )
+    repair_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(content=None, tool_calls=[enable_call]),
+            )
+        ],
+        usage=None,
+    )
+    deliver_call = SimpleNamespace(
+        id="call_deliver_1",
+        function=SimpleNamespace(
+            name="agent_tools.deliver_to_user",
+            arguments=json.dumps({"status": "completed", "text": "Done"}),
+        ),
+    )
+    final_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(content=None, tool_calls=[deliver_call]),
+            )
+        ],
+        usage=None,
+    )
+
+    helper, seen_reentry_tools = _make_fake_tool_handler_helper(
+        [repair_response, final_response],
+        delivery_mode=True,
+    )
+    helper.plugin_manager.call_function = AsyncMock(
+        return_value=json.dumps({"direct_result": {"kind": "text", "value": "Delivered!"}})
+    )
+
+    resp, tools_used = await handle_function_call(
+        helper,
+        chat_id=1,
+        response=plain_response,
+        stream=False,
+        allowed_plugins=["agent_tools"],
+        final_delivery_required=True,
+        model_to_use="llmgateway/high",
+        tool_routing=routing,
+    )
+
+    assert json.loads(resp) == {"direct_result": {"kind": "text", "value": "Delivered!"}}
+    assert ENABLE_DOMAIN_TOOL_NAME in tools_used
+    assert len(seen_reentry_tools) == 2
+    first_names = [t["function"]["name"] for t in seen_reentry_tools[0]]
+    assert ENABLE_DOMAIN_TOOL_NAME in first_names
+    second_names = [t["function"]["name"] for t in seen_reentry_tools[1]]
+    assert "ddg_web_search.run" in second_names
+    assert ENABLE_DOMAIN_TOOL_NAME in second_names
+    meta_spec = next(t for t in seen_reentry_tools[1] if t["function"]["name"] == ENABLE_DOMAIN_TOOL_NAME)
+    assert meta_spec["function"]["parameters"]["properties"]["domains"]["items"]["enum"] == ["lifestyle"]
+
+
+@pytest.mark.asyncio
+async def test_handle_function_call_preserves_tool_routing_on_plain_text_tool_intent_retry():
+    routing = ToolRoutingState(
+        routed=True,
+        active_plugins=[],
+        full_allowed_plugins=["ddg_web_search", "weather"],
+        enabled_domains=set(),
+        remaining_domains={
+            "web": ["ddg_web_search"],
+            "lifestyle": ["weather"],
+        },
+    )
+
+    intent_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(content="Let me call the web tool now.", tool_calls=None),
+            )
+        ],
+        usage=None,
+    )
+    enable_call = SimpleNamespace(
+        id="call_enable_intent",
+        function=SimpleNamespace(
+            name=ENABLE_DOMAIN_TOOL_NAME,
+            arguments=json.dumps({"domains": ["web"]}),
+        ),
+    )
+    repair_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="tool_calls",
+                message=SimpleNamespace(content=None, tool_calls=[enable_call]),
+            )
+        ],
+        usage=None,
+    )
+    final_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop",
+                message=SimpleNamespace(content="Search complete.", tool_calls=None),
+            )
+        ],
+        usage=None,
+    )
+
+    helper, seen_reentry_tools = _make_fake_tool_handler_helper(
+        [repair_response, final_response],
+        delivery_mode=False,
+    )
+
+    resp, tools_used = await handle_function_call(
+        helper,
+        chat_id=1,
+        response=intent_response,
+        stream=False,
+        allowed_plugins=[],
+        retry_plain_text_tool_intent=True,
+        model_to_use="llmgateway/high",
+        tool_routing=routing,
+    )
+
+    assert resp is final_response
+    assert ENABLE_DOMAIN_TOOL_NAME in tools_used
+    assert len(seen_reentry_tools) == 2
+    first_names = [t["function"]["name"] for t in seen_reentry_tools[0]]
+    assert ENABLE_DOMAIN_TOOL_NAME in first_names
+    second_names = [t["function"]["name"] for t in seen_reentry_tools[1]]
+    assert "ddg_web_search.run" in second_names
+    assert ENABLE_DOMAIN_TOOL_NAME in second_names
+
+
+@pytest.mark.asyncio
+async def test_handle_function_call_stream_dispatch_later_preserves_tool_routing():
+    routing = ToolRoutingState(
+        routed=True,
+        active_plugins=[],
+        full_allowed_plugins=["ddg_web_search", "weather"],
+        enabled_domains=set(),
+        remaining_domains={
+            "web": ["ddg_web_search"],
+            "lifestyle": ["weather"],
+        },
+    )
+
+    async def _initial_stream():
+        # First chunk: text delta -> triggers _MixedToolStream with dispatch_later
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="Checking...", tool_calls=None), finish_reason=None)]
+        )
+        # Second chunk: tool_call delta for enable_tool_domain
+        yield SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    delta=SimpleNamespace(
+                        content=None,
+                        tool_calls=[
+                            SimpleNamespace(
+                                index=0,
+                                id="call_enable_stream",
+                                function=SimpleNamespace(
+                                    name=ENABLE_DOMAIN_TOOL_NAME,
+                                    arguments=json.dumps({"domains": ["web"]}),
+                                ),
+                            )
+                        ],
+                    ),
+                    finish_reason="tool_calls",
+                )
+            ]
+        )
+
+    async def _reentry_stream():
+        yield SimpleNamespace(
+            choices=[SimpleNamespace(delta=SimpleNamespace(content="All set!", tool_calls=None), finish_reason="stop")]
+        )
+
+    helper, seen_reentry_tools = _make_fake_tool_handler_helper(
+        [_reentry_stream()],
+        delivery_mode=False,
+    )
+
+    stream_obj, _ = await handle_function_call(
+        helper,
+        chat_id=1,
+        response=_initial_stream(),
+        stream=True,
+        allowed_plugins=[],
+        model_to_use="llmgateway/high",
+        tool_routing=routing,
+    )
+
+    collected_text = []
+    async for chunk in stream_obj:
+        delta = chunk.choices[0].delta
+        if delta.content:
+            collected_text.append(delta.content)
+
+    assert "".join(collected_text) == "Checking...All set!"
+    assert "ddg_web_search" in routing.active_plugins
+    assert len(seen_reentry_tools) == 1
+    reentry_names = [t["function"]["name"] for t in seen_reentry_tools[0]]
+    assert "ddg_web_search.run" in reentry_names
+    assert ENABLE_DOMAIN_TOOL_NAME in reentry_names
+
+
+@pytest.mark.asyncio
+async def test_chat_run_non_stream_propagates_and_pops_tool_routing():
+    from bot.chat_run import ChatRun
+
+    def _make_resp(content=""):
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(content=content, tool_calls=None),
+                    finish_reason="stop",
+                )
+            ],
+            usage=SimpleNamespace(total_tokens=5, prompt_tokens=2, completion_tokens=3),
+        )
+
+    # Case 1: normal non-stream turn pops routing, derives allowed_plugins from routing.active_plugins,
+    # and passes tool_routing to _handle_function_call.
+    routing_normal = ToolRoutingState(
+        routed=True,
+        active_plugins=["terminal"],
+        full_allowed_plugins=["terminal", "ddg_web_search"],
+        enabled_domains={"code_dev"},
+        remaining_domains={"web": ["ddg_web_search"]},
+    )
+
+    class _NormalHelper:
+        def __init__(self):
+            self.config = {
+                "enable_functions": True,
+                "n_choices": 1,
+                "show_usage": False,
+                "show_plugins_used": False,
+                "bot_language": "en",
+            }
+            self._gate_fired = {}
+            self._chat_request_extra_tokens = {}
+            self._chat_request_models = {1: "gpt-test"}
+            self._chat_request_usage_split = {}
+            self._routing_store = {1: routing_normal}
+            self.session_logger = None
+            self.plugin_manager = SimpleNamespace(get_plugin_source_name=lambda p: p)
+            self.resolve_called = False
+            self.hfc_calls = []
+            self.history = []
+
+        def _chat_state_key(self, chat_id):
+            return chat_id
+
+        def _tool_routing_store(self):
+            return self._routing_store
+
+        async def _common_get_chat_response(self, chat_id, query, **kwargs):
+            return _make_resp("ok")
+
+        async def resolve_allowed_plugins(self, chat_id, session_id, user_id):
+            self.resolve_called = True
+            return ["fallback_plugin"]
+
+        async def _handle_function_call(
+            self, chat_id, response, *, allowed_plugins, user_id, request_context,
+            model_to_use, token_accumulator, usage_accumulator, tool_routing=None,
+        ):
+            self.hfc_calls.append((list(allowed_plugins), tool_routing))
+            return response, ()
+
+        async def _add_to_history(self, chat_id, *, role, content, session_id):
+            self.history.append((role, content))
+
+    normal_helper = _NormalHelper()
+    answer, _ = await ChatRun(normal_helper).run_non_stream(
+        chat_id=1, query="hi", session_id="s1", user_id=1, request_context=None,
+    )
+    assert answer == "ok"
+    assert normal_helper._routing_store == {}
+    assert normal_helper.resolve_called is False
+    assert normal_helper.hfc_calls == [(["terminal"], routing_normal)]
+
+    # Case 2: empty-response retry after enable_domains uses updated active_plugins and passes tool_routing.
+    routing_retry = ToolRoutingState(
+        routed=True,
+        active_plugins=[],
+        full_allowed_plugins=["ddg_web_search", "weather"],
+        enabled_domains=set(),
+        remaining_domains={"web": ["ddg_web_search"], "lifestyle": ["weather"]},
+    )
+
+    class _RetryHelper(_NormalHelper):
+        def __init__(self):
+            super().__init__()
+            self._routing_store = {1: routing_retry}
+            self.retry_with_tools_calls = []
+
+        async def _common_get_chat_response(self, chat_id, query, **kwargs):
+            return _make_resp("")
+
+        async def _handle_function_call(
+            self, chat_id, response, *, allowed_plugins, user_id, request_context,
+            model_to_use, token_accumulator, usage_accumulator, tool_routing=None,
+        ):
+            self.hfc_calls.append((list(allowed_plugins), tool_routing))
+            if len(self.hfc_calls) == 1:
+                # Simulate enable_tool_domain expanding active_plugins before returning empty text
+                tool_routing.enable_domains(["web"])
+                return _make_resp(""), (ENABLE_DOMAIN_TOOL_NAME,)
+            return _make_resp("recovered"), ()
+
+        async def _retry_empty_response_with_tools(
+            self, chat_id, user_id, session_id, allowed_plugins, *, model_to_use, tool_routing=None,
+        ):
+            self.retry_with_tools_calls.append((list(allowed_plugins), tool_routing))
+            return _make_resp("retry-in-flight")
+
+    retry_helper = _RetryHelper()
+    answer, _ = await ChatRun(retry_helper).run_non_stream(
+        chat_id=1, query="search", session_id="s1", user_id=1, request_context=None,
+    )
+    assert answer == "recovered"
+    assert retry_helper._routing_store == {}
+    assert retry_helper.retry_with_tools_calls == [(["ddg_web_search"], routing_retry)]
+    assert retry_helper.hfc_calls == [
+        ([], routing_retry),
+        (["ddg_web_search"], routing_retry),
+    ]

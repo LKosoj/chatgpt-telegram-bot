@@ -86,7 +86,7 @@ class FakeHelper:
 
     async def _handle_function_call(
         self, chat_id, response, *, allowed_plugins, user_id, request_context,
-        model_to_use, token_accumulator, usage_accumulator,
+        model_to_use, token_accumulator, usage_accumulator, tool_routing=None,
     ):
         self.handle_function_call_calls.append(model_to_use)
         if not self.handle_function_call_calls[:-1]:
@@ -94,7 +94,9 @@ class FakeHelper:
             return FakeResponse(content=""), self._initial_plugins_used
         return self.handle_function_call_queue.pop(0)
 
-    async def _retry_empty_response_with_tools(self, chat_id, user_id, session_id, allowed_plugins, *, model_to_use):
+    async def _retry_empty_response_with_tools(
+        self, chat_id, user_id, session_id, allowed_plugins, *, model_to_use, tool_routing=None,
+    ):
         self.retry_with_tools_calls.append(model_to_use)
         return self.retry_with_tools_response
 

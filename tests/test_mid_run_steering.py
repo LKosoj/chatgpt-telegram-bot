@@ -477,7 +477,7 @@ async def test_mid_run_steering_injected_in_non_streaming_tool_loop(monkeypatch)
     )
 
     assert response.choices[0].message.content == "Here is Q4."
-    assert tools_used == ["demo.fetch"]
+    assert tools_used == ("demo.fetch",)
     assert len(captured_calls) == 1
 
     # Persisted history must have exact assistant -> tool -> user ordering (no ephemeral prompt)
@@ -534,7 +534,7 @@ async def test_mid_run_steering_injected_in_streaming_tool_loop(monkeypatch):
     chunks = [chunk async for chunk in stream_resp]
     assert len(chunks) == 1
     assert chunks[0].choices[0].delta.content == "Streamed Q4."
-    assert tools_used == ["demo.fetch"]
+    assert tools_used == ("demo.fetch",)
 
     persisted = helper.history_snapshot(1234)
     assert [m["role"] for m in persisted] == ["system", "user", "assistant", "tool", "user"]
@@ -847,7 +847,7 @@ async def test_mid_run_steering_injected_when_max_consecutive_calls_reached_tool
     )
 
     assert response.choices[0].message.content == "Here is Q4."
-    assert tools_used == ["demo.fetch"]
+    assert tools_used == ("demo.fetch",)
     assert len(captured_calls) == 1
     assert captured_calls[0]["tool_choice"] == "none"
     assert captured_calls[0]["tools"] is None

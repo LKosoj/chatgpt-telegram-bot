@@ -330,6 +330,7 @@ def handle_exceptions(func):
 
 class CodeInterpreterPlugin(Plugin):
     returns_untrusted_content = True
+    dangerous_tools = frozenset({"deep_analysis"})
     timeout_seconds = DEFAULT_TIMEOUT_SECONDS
     max_download_bytes = DEFAULT_MAX_DOWNLOAD_BYTES
     subprocess_output_bytes = DEFAULT_SUBPROCESS_OUTPUT_BYTES

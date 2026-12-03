@@ -917,6 +917,38 @@ async def test_call_function_records_tool_telemetry(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_call_function_prefers_async_db_telemetry_without_sync_loop_warning(tmp_path, caplog):
+    import logging
+    from bot.database import Database
+
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    _write_plugin(plugin_dir / "alpha.py", "AlphaPlugin", "do")
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+
+    Database._reset_singleton()
+    Database.configure(db_path=str(tmp_path / "telemetry.db"))
+    db = Database()
+    try:
+        caplog.set_level(logging.WARNING, logger="bot.database")
+        caplog.clear()
+        result = await pm.call_function(
+            "alpha.do",
+            helper=SimpleNamespace(db=db),
+            arguments=json.dumps({"chat_id": 77, "user_id": 42}),
+        )
+        assert json.loads(result) == {"result": "ok"}
+        assert "Sync Database call from the event loop thread" not in caplog.text
+
+        events = await db._run_db_method("list_tool_call_events", limit=10)
+        assert len(events) == 1
+        assert events[0]["function_name"] == "alpha.do"
+        assert events[0]["status"] == "success"
+    finally:
+        Database._reset_singleton()
+
+
+@pytest.mark.asyncio
 async def test_call_function_records_ok_false_as_error(tmp_path):
     plugin_dir = tmp_path / "plugins"
     plugin_dir.mkdir()

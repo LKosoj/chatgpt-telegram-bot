@@ -43,7 +43,7 @@ class ChatRun:
 
     async def _retry_after_empty_response(
         self, *, chat_id, user_id, session_id, allowed_plugins, request_context,
-        model_to_use, token_accumulator, usage_accumulator,
+        model_to_use, token_accumulator, usage_accumulator, tool_routing=None,
     ) -> tuple[Any | None, tuple]:
         """Retry once with tool specs after an empty model response.
 
@@ -53,15 +53,31 @@ class ChatRun:
         caller must treat a None first element as "no retry happened" and
         leave its own `response` untouched.
         """
+        retry_allowed_plugins = (
+            list(tool_routing.active_plugins)
+            if tool_routing is not None
+            else allowed_plugins
+        )
         retry_response = await self.helper._retry_empty_response_with_tools(
-            chat_id, user_id, session_id, allowed_plugins, model_to_use=model_to_use,
+            chat_id,
+            user_id,
+            session_id,
+            retry_allowed_plugins,
+            model_to_use=model_to_use,
+            tool_routing=tool_routing,
         )
         if retry_response is None:
             return None, ()
         return await self.helper._handle_function_call(
-            chat_id, retry_response, allowed_plugins=allowed_plugins, user_id=user_id,
-            request_context=request_context, model_to_use=model_to_use,
-            token_accumulator=token_accumulator, usage_accumulator=usage_accumulator,
+            chat_id,
+            retry_response,
+            allowed_plugins=retry_allowed_plugins,
+            user_id=user_id,
+            request_context=request_context,
+            model_to_use=model_to_use,
+            token_accumulator=token_accumulator,
+            usage_accumulator=usage_accumulator,
+            tool_routing=tool_routing,
         )
 
     async def run_non_stream(
@@ -93,10 +109,16 @@ class ChatRun:
             extra_tokens = helper._chat_request_extra_tokens.pop(state_key, 0)
             if extra_tokens:
                 token_accumulator.append(extra_tokens)
+            store_fn = getattr(helper, "_tool_routing_store", None)
+            tool_routing = store_fn().pop(state_key, None) if callable(store_fn) else None
 
             if helper.config["enable_functions"]:
                 plugin_user_id = user_id or chat_id
-                allowed_plugins = await helper.resolve_allowed_plugins(chat_id, session_id, plugin_user_id)
+                allowed_plugins = (
+                    list(tool_routing.active_plugins)
+                    if tool_routing is not None
+                    else await helper.resolve_allowed_plugins(chat_id, session_id, plugin_user_id)
+                )
                 response, plugins_used = await helper._handle_function_call(
                     chat_id,
                     response,
@@ -106,6 +128,7 @@ class ChatRun:
                     model_to_use=helper._chat_request_models.get(state_key),
                     token_accumulator=token_accumulator,
                     usage_accumulator=usage_accumulator,
+                    tool_routing=tool_routing,
                 )
                 if is_direct_result(response):
                     logger.debug("Direct result returned, skipping further processing")
@@ -131,6 +154,7 @@ class ChatRun:
                         model_to_use=helper._chat_request_models.get(state_key),
                         token_accumulator=token_accumulator,
                         usage_accumulator=usage_accumulator,
+                        tool_routing=tool_routing,
                     )
                     if retry_response is not None:
                         response = retry_response
@@ -176,6 +200,7 @@ class ChatRun:
                         model_to_use=helper._chat_request_models.get(state_key),
                         token_accumulator=token_accumulator,
                         usage_accumulator=usage_accumulator,
+                        tool_routing=tool_routing,
                     )
                     if retry_response is not None:
                         response = retry_response
@@ -230,7 +255,11 @@ class ChatRun:
             self._record(AIRunEnd(reason="completed"))
             return answer, total_tokens
         except Exception as e:
-            helper._chat_request_extra_tokens.pop(helper._chat_state_key(chat_id), None)
+            state_key = helper._chat_state_key(chat_id)
+            helper._chat_request_extra_tokens.pop(state_key, None)
+            store_fn = getattr(helper, "_tool_routing_store", None)
+            if callable(store_fn):
+                store_fn().pop(state_key, None)
             self._record(AIRunEnd(reason="error"))
             logger.error("Error in get_chat_response error=%s", type(e).__name__)
             raise

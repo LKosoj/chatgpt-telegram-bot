@@ -1256,7 +1256,9 @@ class OpenAIHelper:
                 **kwargs,
             )
         except Exception as e:
-            self._chat_request_extra_tokens.pop(self._chat_state_key(chat_id), None)
+            state_key = self._chat_state_key(chat_id)
+            self._chat_request_extra_tokens.pop(state_key, None)
+            self._tool_routing_store().pop(state_key, None)
             logger.error("Error in get_chat_response error=%s", type(e).__name__)
             raise
     async def get_chat_response_stream(
@@ -2364,11 +2366,13 @@ class OpenAIHelper:
         session_id: str | None,
         allowed_plugins,
         model_to_use: str | None = None,
+        tool_routing=None,
     ):
         model_owner = chat_id if session_id else (user_id if user_id is not None else chat_id)
         model_to_use = model_to_use or await self.get_current_model_async(model_owner, session_id=session_id)
 
         tools = self.plugin_manager.get_functions_specs(self, model_to_use, allowed_plugins)
+        tools = append_enable_domain_tool(tools, tool_routing)
         if not tools:
             return None
 

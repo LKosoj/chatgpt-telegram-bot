@@ -20,7 +20,7 @@ from ... import net_safety
 from ...agent_delivery import send_agent_response, send_text_chunks
 from ...ai_events import AIToolCall
 from ...artifact_paths import is_deliverable
-from ...openai_tool_handler import DANGEROUS_TOOL_NAMES, _tainted_plugin_ids
+from ...tool_loop_policies import _tainted_plugin_ids, is_dangerous_tool
 from ...request_context import RequestContext
 from ...session_files import resolve_effective_session_id, resolve_session_file_path
 from ...skill_script_routing import _skill_script_routing_error
@@ -250,6 +250,13 @@ class AgentToolsPlugin(
 
     plugin_id = "agent_tools"
     function_prefix = "agent_tools"
+    dangerous_tools = frozenset({
+        "install_skill",
+        "create_skill",
+        "run_skill_script",
+        "run_skill_agent",
+        "deliver_to_user",
+    })
 
     DELIVERY_DEDUP_WINDOW_SECONDS = 60
     DELIVERY_MAX_ARTIFACT_BYTES = 49 * 1024 * 1024
@@ -2232,6 +2239,42 @@ class AgentToolsPlugin(
                     continue
                 self._schedule_verify_locked(scope, str(item.get("task_id") or ""))
 
+    async def on_tool_batch_start(
+        self, *, chat_id: Any, user_id: Any, session_id: Any
+    ) -> tuple[str, Optional[str]] | None:
+        scope = compute_session_scope_key(chat_id, user_id, session_id)
+        pre_task_id = await asyncio.to_thread(
+            self._current_in_progress_task_id,
+            scope,
+        )
+        return (scope, pre_task_id)
+
+    async def on_tool_batch_end(
+        self, context: Any, tool_outcomes: list[tuple[str, bool]]
+    ) -> None:
+        if context is None or not tool_outcomes:
+            return
+        replan_scope, in_progress_task_id = context
+        planner_tool = f"{self.get_function_prefix()}.manage_plan_tasks"
+        exec_outcomes = [
+            (name, success)
+            for name, success in tool_outcomes
+            if name != planner_tool
+        ]
+        if not exec_outcomes:
+            return
+        batch_success = all(success for _, success in exec_outcomes)
+        representative_name = next(
+            (name for name, success in exec_outcomes if not success),
+            exec_outcomes[0][0],
+        )
+        await self._record_tool_outcome(
+            replan_scope,
+            in_progress_task_id,
+            batch_success,
+            representative_name,
+        )
+
     async def _record_tool_outcome(
         self,
         scope: str,
@@ -3582,7 +3625,7 @@ class AgentToolsPlugin(
                         )
                         continue
                     call_name = call.get("name") or ""
-                    if call_name in DANGEROUS_TOOL_NAMES:
+                    if is_dangerous_tool(helper, call_name):
                         tainted = _tainted_plugin_ids(helper, run_tools_used)
                         if tainted:
                             logging.warning(

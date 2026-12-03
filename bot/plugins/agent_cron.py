@@ -44,6 +44,7 @@ AGENT_CRON_JOB_LEASE_SECONDS = 1800
 class AgentCronPlugin(Plugin):
     plugin_id = "agent_cron"
     function_prefix = "agent_cron"
+    dangerous_tools = frozenset({"create_cron_job"})
 
     def __init__(self):
         self.jobs_file = os.path.join(os.path.dirname(__file__), "agent_cron_jobs.json")

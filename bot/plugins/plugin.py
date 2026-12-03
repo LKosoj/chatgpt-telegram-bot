@@ -12,6 +12,7 @@ class Plugin(ABC):
     plugin_id: str | None = None
     function_prefix: str | None = None
     returns_untrusted_content: bool = False
+    dangerous_tools: frozenset[str] = frozenset()
     has_dynamic_specs: bool = False
     mode_scoped_hooks: bool = False
 
@@ -80,6 +81,26 @@ class Plugin(ABC):
         Returns ``str`` for prompt-string slots (consumed by ``collect_fragments``),
         or any non-None object for richer slots (consumed by ``collect_objects``).
         Returning ``None`` opts out of the slot.
+        """
+        return None
+
+    async def on_tool_batch_start(
+        self, *, chat_id: Any, user_id: Any, session_id: Any
+    ) -> Any:
+        """Lifecycle hook called before a tool-call batch executes.
+
+        May return an opaque context object that will be passed back to
+        ``on_tool_batch_end`` after the batch finishes.
+        """
+        return None
+
+    async def on_tool_batch_end(
+        self, context: Any, tool_outcomes: list[tuple[str, bool]]
+    ) -> None:
+        """Lifecycle hook called after a tool-call batch finishes.
+
+        Receives the ``context`` returned by ``on_tool_batch_start`` and a list
+        of ``(canonical_tool_name, success)`` pairs for the batch.
         """
         return None
 

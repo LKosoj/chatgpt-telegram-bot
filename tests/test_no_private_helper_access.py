@@ -33,6 +33,7 @@ TELEGRAM_BOT_FILE = REPO_ROOT / "bot" / "telegram_bot.py"
 PLUGINS_DIR = REPO_ROOT / "bot" / "plugins"
 SKILL_ROUTING_FILE = REPO_ROOT / "bot" / "skill_script_routing.py"
 OPENAI_TOOL_HANDLER_FILE = REPO_ROOT / "bot" / "openai_tool_handler.py"
+TOOL_LOOP_POLICIES_FILE = REPO_ROOT / "bot" / "tool_loop_policies.py"
 
 # Names that are not underscore-prefixed but are still considered private
 # per-chat state, mirroring OpenAIHelper._clear_chat_state's docstring.
@@ -57,8 +58,8 @@ ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
         1, "per-loop semaphore cache write, :99"),
     ("bot/openai_tool_handler.py", "_without_chat_lock"): (
         1, "re-entrant tool-call context manager, via getattr(), :129"),
-    ("bot/openai_tool_handler.py", "_mode_from_system_message"): (
-        1, "skills-agent mode detection, via getattr(), :925"),
+    ("bot/tool_loop_policies.py", "_mode_from_system_message"): (
+        1, "delivery-contract mode detection, via getattr()"),
     ("bot/openai_tool_handler.py", "_apply_before_chat_request_mutators"): (
         3, "on_before_chat_request hook dispatch, :1020/:1099/:1728"),
     ("bot/openai_tool_handler.py", "_chat_state_key"): (
@@ -171,6 +172,17 @@ def test_skill_script_routing_does_not_add_helper_privates() -> None:
 def test_openai_tool_handler_does_not_touch_new_helper_privates() -> None:
     violations = _check_file(OPENAI_TOOL_HANDLER_FILE, {"helper"})
     rel = "bot/openai_tool_handler.py"
+    failures = _assert_against_allowlist(rel, violations)
+    assert not failures, (
+        f"{rel} reaches into OpenAIHelper privates:\n" + "\n".join(failures)
+        + "\n\nOnly the already-allow-listed internals may be touched from here; add a "
+        "documented ALLOWED entry if a new one is genuinely needed."
+    )
+
+
+def test_tool_loop_policies_does_not_touch_new_helper_privates() -> None:
+    violations = _check_file(TOOL_LOOP_POLICIES_FILE, {"helper"})
+    rel = "bot/tool_loop_policies.py"
     failures = _assert_against_allowlist(rel, violations)
     assert not failures, (
         f"{rel} reaches into OpenAIHelper privates:\n" + "\n".join(failures)

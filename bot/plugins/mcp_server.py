@@ -77,6 +77,7 @@ class MCPServerPlugin(Plugin):
     """
 
     returns_untrusted_content = True
+    dangerous_tools = frozenset({"register_mcp_server"})
     has_dynamic_specs = True
 
     def __init__(self):

@@ -105,6 +105,7 @@ def test_touched_runtime_logs_do_not_use_raw_exception_logging_patterns():
         root / "bot" / "utils.py",
         root / "bot" / "openai_helper.py",
         root / "bot" / "openai_tool_handler.py",
+        root / "bot" / "tool_loop_policies.py",
         root / "bot" / "telegram_bot.py",
     ]
 
