@@ -224,6 +224,10 @@ class FakeApplicationBuilder:
         self.concurrent_updates_value = enabled
         return self
 
+    def defaults(self, defaults):
+        self.defaults_value = defaults
+        return self
+
     def local_mode(self, enabled):
         self.local_mode_calls.append(enabled)
         return self
@@ -362,6 +366,30 @@ def test_default_telegram_builder_uses_local_bot_api(monkeypatch):
     assert builder.base_url_calls == ["http://localhost:8081/bot"]
     assert application.run_polling_calls == 1
     assert application.run_polling_kwargs == [{"close_loop": True}]
+
+
+def test_telegram_builder_allows_sending_without_reply_by_default(monkeypatch):
+    builder, _application = _run_bot_with_fake_builder(monkeypatch)
+
+    assert builder.defaults_value.allow_sending_without_reply is True
+
+
+@pytest.mark.asyncio
+async def test_defaults_add_allow_sending_without_reply_to_plain_replies():
+    # Ответ на удалённое сообщение не должен падать: PTB подставляет флаг из Defaults
+    from telegram.ext import Defaults, ExtBot
+
+    captured = {}
+
+    class _CapturingBot(ExtBot):
+        async def _do_post(self, endpoint, data, *args, **kwargs):
+            captured.update(data)
+            return {"message_id": 1, "date": 0, "chat": {"id": 1, "type": "private"}}
+
+    bot = _CapturingBot("1:token", defaults=Defaults(allow_sending_without_reply=True))
+    await bot.send_message(chat_id=1, text="x", reply_to_message_id=5)
+
+    assert captured["reply_parameters"].allow_sending_without_reply is True
 
 
 def test_telegram_builder_reuses_existing_current_loop_without_closing_it(monkeypatch):

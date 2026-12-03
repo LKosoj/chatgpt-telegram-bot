@@ -192,7 +192,6 @@ def make_helper():
         "tts_voice": "kseniya",
         "tts_response_format": "wav",
         "transcription_model": "llmgateway/whisper-large-v3",
-        "yandex_api_token": "",
         "assemblyai_api_key": "",
         "big_model_to_use": "llmgateway/big_context",
         "light_model": "llmgateway/light_model",

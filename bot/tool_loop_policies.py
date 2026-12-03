@@ -22,6 +22,18 @@ DELIVERY_PLUGIN_PREFIX = DELIVERY_TOOL_NAME.rsplit(".", 1)[0] + "."
 MANAGE_PLAN_TOOL_NAME = DELIVERY_PLUGIN_PREFIX + "manage_plan_tasks"
 ASK_USER_TOOL_NAME = DELIVERY_PLUGIN_PREFIX + "ask_telegram_user"
 
+# Skill-инструменты бывшего плагина skills живут в agent_tools, но не относятся к агентскому
+# workflow доставки; их вызов сам по себе не включает отложенную доставку.
+SKILL_TOOL_NAMES = frozenset(
+    DELIVERY_PLUGIN_PREFIX + name
+    for name in (
+        "list_skills", "get_skill", "get_skill_reference", "get_skill_resource",
+        "find_installable_skills", "install_skill", "create_skill", "activate_skill",
+        "get_skill_status", "list_active_skills", "update_skill_progress",
+        "run_skill_script", "run_skill_agent", "record_skill_reflection", "deactivate_skill",
+    )
+)
+
 # Fallback set of dangerous tools used only when a plugin instance is unavailable
 # (e.g. minimal test doubles without real Plugin subclasses). Real plugins declare
 # their own ``dangerous_tools`` frozenset on the Plugin class.
@@ -334,6 +346,7 @@ class ToolLoopPolicy:
         return any(
             name.startswith(self.delivery_plugin_prefix)
             and name != self.delivery_tool_name
+            and name not in SKILL_TOOL_NAMES
             for name in names
         )
 

@@ -4,8 +4,8 @@ REAL ``openai.AsyncOpenAI`` client, so the LLM-as-judge cases in
 traffic uses (chat mode prompt -> model -> tool call -> tool result -> model).
 
 Only the DB and PluginManager are faked. The fakes below are modeled on
-``tests/test_openai_helper_tool_calls.py:81`` (``DummyDB``) and
-``tests/test_openai_helper_tool_calls.py:220`` (``DummyPluginManager``), but
+``DummyDB`` and ``DummyPluginManager`` from
+``tests/test_openai_helper_tool_calls.py``, but
 are NOT imported from that file: ``evals/`` is intentionally outside
 ``pytest.ini``'s ``testpaths`` (see ``evals/README.md``), so importing private
 names from a 159KB test file would let a refactor there break this eval
@@ -13,7 +13,7 @@ silently. Each fake here implements only the methods actually invoked along
 ``OpenAIHelper.get_chat_response`` -> ``ChatRun.run_non_stream`` ->
 ``handle_function_call`` (bot/chat_run.py, bot/openai_tool_handler.py), plus
 ``has_plugin`` which ``ChatModesRegistry.validate_tools()`` calls once at
-``OpenAIHelper.__init__`` time (bot/chat_modes_registry.py:91).
+``OpenAIHelper.__init__`` time (``ChatModesRegistry.validate_tools`` in bot/chat_modes_registry.py).
 """
 
 from __future__ import annotations
@@ -34,13 +34,13 @@ class TurnResult:
 class _FakeDB:
     """Minimal DB stub. OpenAIHelper only talks to the DB through the
     ``*_async`` methods routed by ``OpenAIHelper._db_call``
-    (bot/openai_helper.py:711-715); the sync methods are never called on this
-    path, so they are intentionally omitted (sample: DummyDB,
-    tests/test_openai_helper_tool_calls.py:81-109).
+    (bot/openai_helper.py); the sync methods are never called on this
+    path, so they are intentionally omitted (sample: DummyDB in
+    tests/test_openai_helper_tool_calls.py).
 
     ``get_conversation_context_async`` returns an empty context on purpose:
     with no saved 'messages', ``OpenAIHelper.resolve_allowed_plugins``
-    (bot/openai_helper.py:1270, default set at :1272) short-circuits to ``['All']``
+    (bot/openai_helper.py) short-circuits to ``['All']``
     instead of trying to recover a chat mode from a DB-stored system
     message -- the chat mode here is carried by ``build_real_helper`` seeding
     ``helper.conversations`` directly, not by the DB.
@@ -56,7 +56,7 @@ class _FakeDB:
         # Returning None (falsy) keeps OpenAIHelper._save_conversation_context
         # from spawning the background session-naming task, which would
         # otherwise fire an extra, untracked LLM call
-        # (bot/openai_helper.py:696-702).
+        # (``OpenAIHelper._save_conversation_context`` in bot/openai_helper.py).
         return None
 
     async def list_user_sessions_async(self, user_id, is_active=1):
@@ -67,8 +67,8 @@ class _FakeDB:
 
 
 class _FakePluginManager:
-    """Minimal plugin-manager stub (sample: DummyPluginManager,
-    tests/test_openai_helper_tool_calls.py:220-278). ``tool_specs`` are
+    """Minimal plugin-manager stub (sample: DummyPluginManager in
+    tests/test_openai_helper_tool_calls.py). ``tool_specs`` are
     handed back verbatim from ``get_functions_specs`` regardless of
     ``allowed_plugins`` -- the eval cases decide which tools are on the table
     by constructing ``tool_specs``, not by chat-mode restriction.
@@ -130,9 +130,9 @@ def build_real_helper(
     """Build an ``OpenAIHelper`` wired to a REAL ``openai.AsyncOpenAI`` client.
 
     Client construction mirrors ``OpenAIHelper.__init__``
-    (bot/openai_helper.py:260-268): ``api_key`` from ``OPENAI_API_KEY``,
-    ``base_url`` from ``OPENAI_BASE_URL`` when set (:267-268). Model ids follow the same
-    env vars the real bot entrypoint uses (bot/__main__.py:189,248:
+    (bot/openai_helper.py): ``api_key`` from ``OPENAI_API_KEY``,
+    ``base_url`` from ``OPENAI_BASE_URL`` when set. Model ids follow the same
+    env vars the real bot entrypoint uses (bot/__main__.py:
     ``OPENAI_MODEL``, ``LIGHT_MODEL``), falling back to a plain default so a
     missing var fails at the (skipped-by-default) network call rather than at
     import time.
@@ -175,7 +175,6 @@ def build_real_helper(
         "tts_voice": "",
         "tts_response_format": "wav",
         "transcription_model": "",
-        "yandex_api_token": "",
         "assemblyai_api_key": "",
         "big_model_to_use": "",
         "light_model": light_model,
@@ -192,7 +191,7 @@ async def run_turn(helper: OpenAIHelper, *, user_message: str, chat_id: int = 1,
     """Send one user message through the real ``get_chat_response`` path.
 
     Same entry point production code calls per Telegram message
-    (bot/openai_helper.py:828).
+    (``OpenAIHelper.get_chat_response`` in bot/openai_helper.py).
     """
     reply, total_tokens = await helper.get_chat_response(
         chat_id=chat_id,
@@ -201,7 +200,7 @@ async def run_turn(helper: OpenAIHelper, *, user_message: str, chat_id: int = 1,
     )
     if not isinstance(reply, str):
         # A dict here means a plugin direct_result short-circuited the model
-        # (bot/openai_tool_handler.py:1602, bot/utils.py is_direct_result) --
+        # (bot/openai_tool_handler.py, bot/utils.py ``is_direct_result``) --
         # that is a case setup bug (a tool_response shaped as a direct result),
         # not something the judge can score. Fail loudly instead of coercing.
         raise TypeError(

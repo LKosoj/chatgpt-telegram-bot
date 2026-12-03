@@ -954,3 +954,307 @@ async def test_group_chat_mixed_steering_followups_preserved_without_recheck():
     assert received[0] == ("@bot start task", False)
     # Both mixed steering items are joined as cleaned text (no @bot prefix) and skip group re-check
     assert received[1] == ("first via reply\nsecond via trigger", True)
+
+
+# ---------------------------------------------------------------------------
+# 8. Застревание буфера, background-контекст, flush после кнопок меню
+# ---------------------------------------------------------------------------
+
+def _steering_item_kwargs(text: str, message_id: int, chat_id: int = 1234):
+    return dict(
+        chat_id=chat_id,
+        text=text,
+        raw_text=text,
+        user_id=42,
+        session_id="session-1",
+        update=FakeUpdate(FakeMessage(chat_id=chat_id, user_id=42, message_id=message_id, text=text)),
+        context=_make_context(),
+        message_id=message_id,
+        message_timestamp=1000.0 + message_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_process_buffer_restarts_timer_for_steering_flushed_during_run():
+    bot = _make_bot()
+    bot._track_task = ChatGPTTelegramBot._track_task.__get__(bot)
+    bot._wait_until_conversation_idle = AsyncMock()
+    processed = []
+
+    async def fake_process_message(text, update, context, **kwargs):
+        processed.append(text)
+        if text == "A":
+            # Пока идёт A, обработчик медиа отпустил лок и переложил steering B в буфер
+            bot._enqueue_steering_message(**_steering_item_kwargs("B", 2))
+            await bot._flush_steering_to_buffer(1234)
+
+    bot.process_message = fake_process_message
+
+    first = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=1, text="A", timestamp=1000.0))
+    bot.message_buffer[1234] = {
+        "messages": [{
+            "text": "A",
+            "update": first,
+            "context": _make_context(),
+            "message_id": 1,
+            "message_timestamp": 1000.0,
+        }],
+        "processing": False,
+        "timer": None,
+    }
+    bot.message_buffer[1234]["timer"] = bot._track_task(
+        bot._delayed_process_buffer(1234), name="message_buffer_1234"
+    )
+
+    await asyncio.sleep(0.5)
+
+    assert processed == ["A", "B"]
+    assert bot.message_buffer[1234]["messages"] == []
+    assert bot.message_buffer[1234]["processing"] is False
+
+
+@pytest.mark.asyncio
+async def test_process_buffer_timer_not_restarted_when_buffer_empty():
+    bot = _make_bot()
+    tracked = []
+
+    def fake_track_task(coro, name=None):
+        tracked.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+    bot._wait_until_conversation_idle = AsyncMock()
+    bot.process_message = AsyncMock()
+
+    first = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=1, text="A", timestamp=1000.0))
+    bot.message_buffer[1234] = {
+        "messages": [{
+            "text": "A",
+            "update": first,
+            "context": _make_context(),
+            "message_id": 1,
+            "message_timestamp": 1000.0,
+        }],
+        "processing": False,
+        "timer": None,
+    }
+
+    await bot.process_buffer(1234)
+
+    assert bot.process_message.await_count == 1
+    assert tracked == []
+    assert bot.message_buffer[1234]["processing"] is False
+
+
+@pytest.mark.asyncio
+async def test_flush_steering_inside_timer_task_restarts_timer():
+    bot = _make_bot()
+    tracked = []
+
+    def fake_track_task(coro, name=None):
+        tracked.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+    bot._enqueue_steering_message(**_steering_item_kwargs("B", 2))
+
+    async def inside_timer():
+        # Задача сама является «таймером» буфера: done() у неё ещё False
+        bot.message_buffer[1234] = {
+            "messages": [],
+            "processing": False,
+            "timer": asyncio.current_task(),
+        }
+        await bot._flush_steering_to_buffer(1234)
+
+    await asyncio.create_task(inside_timer())
+
+    assert tracked == ["message_buffer_1234"]
+    assert [m["text"] for m in bot.message_buffer[1234]["messages"]] == ["B"]
+
+
+@pytest.mark.asyncio
+async def test_background_request_context_does_not_drain_steering(monkeypatch):
+    assert RequestContext(chat_id=1, user_id=1).background is False
+
+    helper, captured_calls, recorded_events = _make_tool_loop_helper(stream=False)
+    monkeypatch.setattr(openai_tool_handler, "get_trace", lambda: SimpleNamespace(turn_id="turn-1"))
+
+    initial_response = SimpleNamespace(
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(
+                content=None,
+                tool_calls=[SimpleNamespace(
+                    id="call_1",
+                    function=SimpleNamespace(name="demo.fetch", arguments="{}"),
+                )],
+            ),
+            finish_reason="tool_calls",
+        )],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+
+    await openai_tool_handler.handle_function_call(
+        helper,
+        1234,
+        initial_response,
+        stream=False,
+        times=0,
+        tools_used=[],
+        allowed_plugins=["All"],
+        user_id=42,
+        request_context=RequestContext(
+            chat_id=1234, user_id=42, session_id="session-1", background=True
+        ),
+        model_to_use="gpt-4o",
+    )
+
+    assert len(captured_calls) == 1
+    assert len(helper.drain_steering_messages(1234)) == 1
+    persisted = helper.history_snapshot(1234)
+    assert all(m.get("content") != "focus only on Q4 numbers" for m in persisted)
+    assert all(
+        m.get("content") != openai_tool_handler.STEERING_REENTRY_PROMPT
+        for m in captured_calls[0]["messages"]
+    )
+    assert [e for e in recorded_events if e.get("type") == "steering_injected"] == []
+
+
+def _make_menu_bot():
+    from tests.test_group_session_flow import _make_bot as make_group_bot
+
+    bot = make_group_bot()
+    bot.buffer_lock = asyncio.Lock()
+    bot.buffer_timeout = 0.01
+    bot.message_buffer = {}
+    bot.tracked = []
+
+    def fake_track_task(coro, name=None):
+        bot.tracked.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: False)
+
+    bot._track_task = fake_track_task
+    return bot
+
+
+def _menu_update(data):
+    from tests.test_group_session_flow import _private_update
+
+    return _private_update(data)
+
+
+def _enqueue_menu_steering(bot, chat_id=42):
+    bot._enqueue_steering_message(**_steering_item_kwargs("clarify", 7, chat_id=chat_id))
+
+
+@pytest.mark.asyncio
+async def test_session_menu_flushes_steering_to_buffer_after_lock_release():
+    bot = _make_menu_bot()
+    bot.db.switch_active_session.side_effect = lambda *a, **k: _enqueue_menu_steering(bot)
+
+    await bot.handle_session_callback(_menu_update("session:switch:session-2"), _make_context())
+
+    assert [m["text"] for m in bot.message_buffer[42]["messages"]] == ["clarify"]
+    assert bot.tracked == ["message_buffer_42"]
+    assert bot._drain_steering_messages(42) == []
+
+
+@pytest.mark.asyncio
+async def test_session_new_moves_pending_steering_to_buffer_instead_of_clearing():
+    bot = _make_menu_bot()
+    bot.openai.reset_chat_history.side_effect = lambda **kwargs: _enqueue_menu_steering(bot)
+
+    await bot.handle_session_callback(_menu_update("session:new"), _make_context())
+
+    bot.openai.reset_chat_history.assert_called_once_with(
+        chat_id=42, content='', session_id="session-new"
+    )
+    assert [m["text"] for m in bot.message_buffer[42]["messages"]] == ["clarify"]
+    assert bot.tracked == ["message_buffer_42"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_selection_flushes_steering_to_buffer_after_lock_release():
+    bot = _make_menu_bot()
+    bot.db.create_session.side_effect = lambda *a, **k: (_enqueue_menu_steering(bot), "session-new")[1]
+
+    await bot.handle_prompt_selection(_menu_update("prompt:assistant"), _make_context())
+
+    assert [m["text"] for m in bot.message_buffer[42]["messages"]] == ["clarify"]
+    assert bot.tracked == ["message_buffer_42"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_selection_flushes_steering_even_when_handler_fails():
+    bot = _make_menu_bot()
+
+    def boom(*a, **k):
+        _enqueue_menu_steering(bot)
+        raise RuntimeError("db down")
+
+    bot.db.create_session.side_effect = boom
+
+    # Обработчик сам логирует ошибку и не пробрасывает её — flush всё равно обязан сработать
+    await bot.handle_prompt_selection(_menu_update("prompt:assistant"), _make_context())
+
+    assert [m["text"] for m in bot.message_buffer[42]["messages"]] == ["clarify"]
+
+
+@pytest.mark.asyncio
+async def test_process_message_failure_flushes_pending_steering():
+    bot = _make_bot()
+    bot._track_task = lambda coro, name=None: (coro.close(), SimpleNamespace(done=lambda: False))[1]
+
+    async def failing_locked(prompt, update, context, **kwargs):
+        bot._enqueue_steering_message(**_steering_item_kwargs("late", 9))
+        raise RuntimeError("model failed")
+
+    bot._process_message_locked = AsyncMock(side_effect=failing_locked)
+
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=8, text="hello"))
+    with pytest.raises(RuntimeError, match="model failed"):
+        await bot.process_message("hello", update, _make_context(), request_started_at=1000.0)
+
+    assert [m["text"] for m in bot.message_buffer[1234]["messages"]] == ["late"]
+    assert bot.openai.drain_steering_messages(1234) == []
+    assert bot.message_buffer[1234]["processing"] is False
+
+
+@pytest.mark.asyncio
+async def test_process_message_followup_failure_flushes_second_steering_batch():
+    bot = _make_bot()
+    bot._track_task = lambda coro, name=None: (coro.close(), SimpleNamespace(done=lambda: False))[1]
+    calls = []
+
+    async def locked(prompt, update, context, **kwargs):
+        calls.append(prompt)
+        if len(calls) == 1:
+            bot._enqueue_steering_message(**_steering_item_kwargs("first", 9))
+        else:
+            bot._enqueue_steering_message(**_steering_item_kwargs("second", 10))
+            raise RuntimeError("followup failed")
+
+    bot._process_message_locked = AsyncMock(side_effect=locked)
+
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=8, text="hello"))
+    with pytest.raises(RuntimeError, match="followup failed"):
+        await bot.process_message("hello", update, _make_context(), request_started_at=1000.0)
+
+    assert len(calls) == 2
+    assert [m["text"] for m in bot.message_buffer[1234]["messages"]] == ["second"]
+    assert bot.openai.drain_steering_messages(1234) == []
+
+
+@pytest.mark.asyncio
+async def test_process_message_success_does_not_flush_extra():
+    bot = _make_bot()
+    bot._flush_steering_to_buffer = AsyncMock()
+    bot._process_message_locked = AsyncMock()
+
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=8, text="hello"))
+    await bot.process_message("hello", update, _make_context(), request_started_at=1000.0)
+
+    bot._flush_steering_to_buffer.assert_not_awaited()

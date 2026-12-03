@@ -13,7 +13,7 @@ from typing import Any, Dict, List, cast
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from ..agent_delivery import send_agent_response, send_text_chunks
+from ..agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
 from ..request_context import RequestContext
 from ..utils import compute_scope_key, get_thread_id, message_text
 from .background import BackgroundTask
@@ -400,11 +400,15 @@ class AgentCronPlugin(Plugin):
             helper = getattr(self, "openai", None)
             if not helper or not hasattr(helper, "get_chat_response"):
                 raise RuntimeError("OpenAI helper is not available for agent cron")
+            # Сессию закрепляем до запуска: и инструменты, и доставка файлов видят одну и ту же
+            session_id = await resolve_delivery_session_id(helper, int(job["chat_id"]))
             request_context = RequestContext(
                 chat_id=int(job["chat_id"]),
                 user_id=int(job["user_id"]),
                 request_id=f"agent_cron_{job_id}",
                 autonomous=True,
+                background=True,
+                session_id=session_id,
             )
             response, total_tokens = await helper.get_chat_response(
                 chat_id=int(job["chat_id"]),
@@ -434,6 +438,10 @@ class AgentCronPlugin(Plugin):
                     message_thread_id=job.get("message_thread_id"),
                     title=f"Cron job `{job_id}` completed.",
                     config=getattr(helper, "config", None),
+                    db=getattr(helper, "db", None),
+                    session_id=session_id,
+                    user_id=job.get("user_id"),
+                    storage_root=getattr(self, "storage_root", None),
                 )
             except Exception:
                 logger.exception("Failed to deliver response for completed agent cron job %s", job_id)

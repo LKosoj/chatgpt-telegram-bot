@@ -1526,6 +1526,43 @@ class OpenAIHelper:
             ]
         return [plugin_name for plugin_name in allowed_plugins if plugin_name not in disabled_plugins]
 
+    def _plugins_without_dangerous_tools(self) -> list[str]:
+        """Имена загруженных плагинов, у которых нет опасных инструментов."""
+        plugins = getattr(self.plugin_manager, 'plugins', None) or {}
+        return [
+            name for name, plugin in plugins.items()
+            if not getattr(plugin, 'dangerous_tools', None)
+        ]
+
+    def _is_unrecognized_mode(self, system_message: dict[str, Any] | None, current_mode) -> bool:
+        """system-сообщение претендует на режим, но реестр его не знает.
+
+        Пустой content без mode_key (сессия без режима) и сводки истории режимом не считаются.
+        """
+        if current_mode is not None or not system_message:
+            return False
+        if system_message.get('mode_key'):
+            return True
+        content = system_message.get('content')
+        if not isinstance(content, str) or not content.strip():
+            return False
+        return not content.startswith(self._PRIOR_SUMMARY_PREFIX)
+
+    def _warn_unrecognized_mode(self, chat_id: int, session_id: str | None, system_message: dict[str, Any]) -> None:
+        # Один раз на сессию; текст промпта не логируем.
+        warned = self.__dict__.setdefault('_unknown_mode_warned', set())
+        key = (chat_id, session_id)
+        if key in warned:
+            return
+        warned.add(key)
+        content = system_message.get('content')
+        logger.warning(
+            'Unrecognized chat mode for chat_id=%s session_id=%s mode_key=%r content_len=%d: '
+            'plugins with dangerous tools are withheld',
+            chat_id, session_id, system_message.get('mode_key'),
+            len(content) if isinstance(content, str) else 0,
+        )
+
     async def resolve_allowed_plugins(self, chat_id: int, session_id: str | None = None, user_id: int | None = None):
         saved_context, _, _, _, _ = await self._db_call("get_conversation_context", chat_id, session_id)
         allowed_plugins = ['All']
@@ -1561,6 +1598,9 @@ class OpenAIHelper:
 
             if current_mode and 'tools' in current_mode:
                 allowed_plugins = current_mode['tools']
+            elif self._is_unrecognized_mode(system_message, current_mode):
+                self._warn_unrecognized_mode(chat_id, session_id, system_message)
+                allowed_plugins = self._plugins_without_dangerous_tools()
 
         allowed_plugins = self._apply_user_disabled_plugins(allowed_plugins, user_id)
         return self.plugin_manager.filter_allowed_plugins(allowed_plugins)

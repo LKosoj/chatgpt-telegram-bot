@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from ...utils import compute_session_scope_key
-from ...user_settings import USER_DISABLED_SKILLS_SETTING, get_user_settings, normalize_string_list
+from ...user_settings import USER_DISABLED_PLUGINS_SETTING, USER_DISABLED_SKILLS_SETTING, get_user_settings, normalize_string_list
 from ..background import BackgroundTask
 from .skills_installer import SKILLS_CLI_TIMEOUT_SECONDS
 from .skills_registry import TRUE_VALUES
@@ -204,6 +204,8 @@ class _SkillsMixin:
 
         chat_id = getattr(payload, "chat_id", None)
         user_id = getattr(payload, "user_id", None)
+        if self._skills_disabled_by_legacy_plugin_id(getattr(self, "openai", None), user_id):
+            return None
         disabled_skills = self._disabled_skills_for_user(getattr(self, "openai", None), user_id)
         scope = compute_session_scope_key(chat_id, user_id, getattr(payload, "session_id", None)) if chat_id is not None else None
         active_scope_state = self.active_skills.get(scope, {}) if scope is not None else {}
@@ -764,6 +766,8 @@ class _SkillsMixin:
         request_context = kwargs.pop("request_context", None)
         kwargs["session_id"] = getattr(request_context, "session_id", None)
         user_id = kwargs.get("user_id")
+        if self._skills_disabled_by_legacy_plugin_id(helper, user_id):
+            return {"success": False, "error": "Skills are disabled in your user settings."}
         disabled_skills = self._disabled_skills_for_user(helper, user_id)
         if function_name == "list_skills":
             return self._list_skills(
@@ -1022,9 +1026,27 @@ class _SkillsMixin:
         self.skills_dir.mkdir(parents=True, exist_ok=True)
         return self.skills_dir
 
+    def _skills_disabled_by_legacy_plugin_id(self, helper, user_id) -> bool:
+        """Пользователь отключил плагин под старым именем `skills` -> навыки выключены целиком."""
+        legacy_ids = getattr(self, "legacy_plugin_ids", frozenset())
+        if user_id is None or helper is None or not legacy_ids:
+            return False
+        plugin_manager = getattr(helper, "plugin_manager", None)
+        disabled_plugins_for_user = getattr(plugin_manager, "disabled_plugins_for_user", None)
+        if callable(disabled_plugins_for_user):
+            disabled = set(disabled_plugins_for_user(user_id) or set())
+        elif getattr(helper, "db", None):
+            settings = get_user_settings(helper.db, user_id)
+            disabled = set(normalize_string_list(settings.get(USER_DISABLED_PLUGINS_SETTING)))
+        else:
+            return False
+        return bool(disabled & legacy_ids)
+
     def _disabled_skills_for_user(self, helper, user_id: int | None) -> set[str]:
         if user_id is None or helper is None:
             return set()
+        if self._skills_disabled_by_legacy_plugin_id(helper, user_id):
+            return set(self.available_skills or {})
         plugin_manager = getattr(helper, "plugin_manager", None)
         disabled_skills_for_user = getattr(plugin_manager, "disabled_skills_for_user", None)
         if callable(disabled_skills_for_user):

@@ -123,13 +123,14 @@ LLMGateway-маршрутизации, управляемых tool calls, име
   новый артефакт. Reply на изображения остаётся в отдельной маршрутизации
   image-edit / vision.
 - **Рантайм агентов**: плагин `agent_tools` экспонирует `run_subagents`,
-  `ask_telegram_user`, `deliver_to_user` и единый инструмент
-  `manage_plan_tasks` для трекинга плана; есть жёсткие лимиты на количество
-  раундов, скоуп и размер артефактов.
-- **Рантайм skills**: плагин `skills` сканирует локальные папки скилов в стиле
-  Codex, экспонирует их как инструменты и (по согласию оператора) выполняет
-  их скрипты с allowlist’ом операторов, watchdog-индикатором typing
-  и потоковым прогрессом.
+  `ask_telegram_user`, `deliver_to_user`, `update_working_checkpoint`,
+  `manage_goal_runs` и единый инструмент `manage_plan_tasks` для трекинга
+  плана; есть жёсткие лимиты на количество раундов, скоуп и размер артефактов.
+- **Рантайм skills**: тот же плагин `agent_tools` (бывший плагин `skills`,
+  теперь влитый в пакет `bot/plugins/agent_tools/`) сканирует локальные папки
+  скилов в стиле Codex, экспонирует их как инструменты и (по согласию
+  оператора) выполняет их скрипты с allowlist’ом операторов,
+  watchdog-индикатором typing и потоковым прогрессом.
 - **Интеграция с MCP**: встроенный MCP-клиент-плагин подключается к удалённым
   MCP-серверам и пробрасывает их инструменты модели.
 - **Hindsight (долговременная память)**: опциональный авто-recall на первом
@@ -151,8 +152,10 @@ LLMGateway-маршрутизации, управляемых tool calls, име
 2. Проверить `TELEGRAM_BOT_TOKEN` и `OPENAI_API_KEY` (если хоть одна
    отсутствует — процесс завершается).
 3. Собрать конфиги (OpenAI, Telegram, плагины).
-4. Создать `PluginManager` (находит `bot/plugins/*.py` и грузит то, что
-   указано в allow-list’е `PLUGINS`).
+4. Создать `PluginManager` (находит `bot/plugins/*.py` и пакеты плагинов —
+   каталоги с `__init__.py`, например `agent_tools/` и `hindsight_memory/`;
+   если `PLUGINS` не задан или пуст, грузятся все плагины, иначе применяется
+   allow-list через запятую).
 5. Создать `Database` (singleton, SQLite, по умолчанию WAL, thread-local
    соединения, foreign keys включены).
 6. Создать `OpenAIHelper` (OpenAI-совместимый / LLMGateway-клиент, vision-
@@ -175,7 +178,9 @@ LLMGateway-маршрутизации, управляемых tool calls, име
 | `bot/database.py` | Singleton SQLite, сессии, контекст разговора, image-references, учёт использования |
 | `bot/usage_tracker.py` | Учёт стоимости токенов / изображений / TTS / транскрипции и окна бюджетов |
 | `bot/pricing.py` | Цены токенов чата по моделям и `price_source` (`model_split` / `model_blended` / `legacy_fallback`), по которому посчитана стоимость одного completion |
-| `bot/plugins/hindsight_memory.py` | Hindsight-плагин и встроенный HTTP-клиент (recall, retain, list, stats, clear) |
+| `bot/plugins/agent_tools/` | Пакет плагина `agent_tools`: агенты / субагенты / планы (`__init__.py`) плюс слой skills (`skills_mixin.py`, `skills_registry.py`, `skills_runner.py`, `skills_storage.py`, `skills_installer.py`) |
+| `bot/plugins/hindsight_memory/` | Пакет Hindsight-плагина (`__init__.py`, `client.py` — HTTP-клиент, `storage.py`, `workers.py`, `consolidation.py`, `ui.py`) |
+| `bot/session_files.py` | Реестр файлов сессии: файлы получают короткие id `F#`, на которые могут ссылаться модель и инструменты |
 | `bot/request_context.py` | Frozen-dataclass `RequestContext`, передаётся в инструменты при выполнении |
 | `bot/skill_script_routing.py` | Роутер, нацеливающий запуск скилов на `terminal` или `codeinterpreter` |
 | `bot/utils.py` | `BusyStatusMessage`, `compute_scope_key`, разбиение сообщений, отдача файлов, утилиты |
@@ -183,7 +188,7 @@ LLMGateway-маршрутизации, управляемых tool calls, име
 | `bot/conversation_key.py` | Ключ `(chat_id, thread_id)` для пер-чатовой сериализации |
 | `bot/i18n.py` | Локализация UI |
 | `bot/html_utils.py` | Конвертация Markdown / HTML |
-| `bot/model_constants.py` | Legacy-константы семейств моделей для capability checks и лимитов токенов |
+| `bot/model_constants.py` | Константы отдельных имён моделей (алиасы LLMGateway) и запасной `MAX_OUTPUT_TOKENS` |
 | `bot/session_logger.py` | Структурная диагностика по каждому turn'у: события сессии в JSONL, summary по сессии, ротация и retention |
 | `bot/session_otel.py` | Опциональный мост в OpenTelemetry, экспортирующий те же события сессии как span'ы; no-op, пока не задан `SESSION_LOG_OTEL_ENDPOINT` |
 | `bot/prompts/subagent_system.md` | Системный промпт для субагентов |
@@ -207,6 +212,18 @@ LLMGateway-маршрутизации, управляемых tool calls, име
 - **`ffmpeg`** для аудио / видео.
 - **Java runtime + Graphviz `dot`** (только если включён плагин `show_me_diagrams` —
   он вызывает отслеживаемый `bot/plugins/plantuml.jar`).
+- **`bubblewrap` (`bwrap`)** (опционально, рекомендуется) — плагин
+  `codeinterpreter` выполняет написанный моделью Python внутри песочницы
+  bubblewrap (без сети, без доступа к файлам бота), если `bwrap` доступен.
+  Установить на хосте, например `apt-get install bubblewrap`. Без него код всё
+  равно выполняется, но **без какой-либо изоляции**, а плагин пишет один
+  WARNING при старте / первом запуске. Штатный `Dockerfile` ставит `bubblewrap`,
+  но стандартные профили seccomp/AppArmor в Docker запрещают создавать
+  namespaces, поэтому в контейнере песочница может заработать только после того, как
+  раскомментировать `security_opt` в `docker-compose.yml` (это ослабляет
+  изоляцию самого контейнера; хватит ли этого, зависит от хоста — проверь, нет ли
+  в логе при старте WARNING об отсутствии изоляции); иначе код выполняется без
+  изоляции.
 - Рекомендуется **локальный Telegram Bot API** (бот по умолчанию идёт на
   `TELEGRAM_LOCAL_MODE=true`, base URL `http://localhost:8081/bot`).
   Для хостируемого Telegram API — `TELEGRAM_LOCAL_MODE=false`.
@@ -263,8 +280,9 @@ Bot API сервер недоступен из контейнера, задай 
 ## Конфигурация
 
 Вся конфигурация — через переменные окружения (обычно файл `.env` в корне,
-загружается через `python-dotenv`). Таблицы ниже покрывают каждую переменную,
-которую читает рантайм. **Жирные** строки — обязательные.
+загружается через `python-dotenv`). Таблицы ниже покрывают основные переменные,
+которые читает рантайм (`.env.example` перечисляет ещё несколько настроек тюнинга).
+**Жирные** строки — обязательные.
 
 ### Обязательные переменные
 
@@ -344,7 +362,6 @@ Bot API сервер недоступен из контейнера, задай 
 | `TTS_RESPONSE_FORMAT` | `wav` | string | Формат аудио на выходе (`wav`, `mp3`, …). |
 | `VOICE_REPLY_WITH_TRANSCRIPT_ONLY` | `false` | bool | Отвечать на голосовое только транскриптом. |
 | `VOICE_REPLY_PROMPTS` | `` | список через `;` | Триггер-фразы, форсирующие путь голосового ответа. |
-| `YANDEX_API_TOKEN` | `` | string | Опциональный Yandex-токен для `text_summarizer`. |
 | `ASSEMBLYAI_API_KEY` | `` | string | Опциональный AssemblyAI-ключ для путей транскрипции. |
 
 ### Сессии, разговоры, поведение
@@ -383,41 +400,48 @@ Bot API сервер недоступен из контейнера, задай 
 
 | Переменная | По умолчанию | Тип | Назначение |
 |---|---|---|---|
-| `PLUGINS` | `` | csv | Allow-list имён модулей плагинов (имя файла без `.py`). Пустой — плагины не грузятся. |
+| `PLUGINS` | `` | csv | Опциональный allow-list имён плагинов (имя файла без `.py` или имя каталога пакета, например `agent_tools`). Пустой / не задан — грузятся все плагины из `bot/plugins`. Старое имя `skills` по-прежнему принимается как устаревший синоним `agent_tools`: оно включает весь плагин `agent_tools` и пишет WARNING (`LEGACY_PLUGIN_ALIASES` в `bot/plugin_manager.py`). Тот же синоним действует и в `tools:` файла `bot/chat_modes.yml`. |
 | `PLUGIN_STRICT_VALIDATION` | `false` | bool | Если `true`, дублирующиеся имена функций между плагинами роняют старт; если `false` — лог + пропуск второй регистрации. |
-| `PLUGIN_STORAGE_ROOT` | `<repo>/data` | path | Корень состояния плагинов (skills workdir, висящие вопросы агента, MCP-конфиг, conversation analytics, …). Создаётся при старте. |
+| `PLUGIN_STORAGE_ROOT` | `<repo>/data` | path | Корень состояния плагинов (skills workdir, висящие вопросы агента, MCP-конфиг, …). Создаётся при старте. |
 | `PLUGIN_MENU_PAGE_SIZE` | `8` | int | Размер страницы для меню `/plugins`. |
 
 ### Agent tools / субагенты
 
 Плагин `agent_tools` хранит ряд жёстких лимитов прямо в коде; они не
 конфигурируются через env, кроме указанных ниже. См.
-[`bot/plugins/agent_tools.py`](bot/plugins/agent_tools.py).
+[`bot/plugins/agent_tools/__init__.py`](bot/plugins/agent_tools/__init__.py).
 
 | Параметр | Значение | Тип | Источник |
 |---|---|---|---|
-| `AGENT_ASK_USER_TIMEOUT_SECONDS` | `1800` | int (env) | Сколько секунд агент ждёт ответ в `ask_telegram_user`. |
+| `SUBAGENT_DEFAULT_TOOL_ROUNDS` | `20` | int (env) | Число tool-раундов на субагента по умолчанию, если `max_rounds` не передан; кламп в диапазон `10`–`50`. |
 | `MAX_SUBAGENTS` | `5` | константа | Максимум субагентов на один `run_subagents`. |
 | `MIN_SUBAGENT_TOOL_ROUNDS` / `MAX_SUBAGENT_TOOL_ROUNDS` | `10` / `50` | константа | Лимит tool-раундов на субагента, кламп в этот диапазон. |
 | `DELIVERY_DEDUP_WINDOW_SECONDS` | `60` | константа | Окно идемпотентности для `deliver_to_user`. |
 | `DELIVERY_MAX_ARTIFACT_BYTES` | `49 МиБ` | константа | Жёсткий потолок на артефакты в `deliver_to_user`. |
 | `TASKS_TTL_SECONDS` | `2 дня` | константа | TTL, после которого задачи плана удаляются. |
-| `SUBAGENT_BLOCKED_FUNCTIONS` | 5 self-protection-инструментов | константа | Какие инструменты субагент вызвать не может (`agent_tools.run_subagents`, `…ask_telegram_user`, `…deliver_to_user`, `…cancel_pending_question`, `skills.run_skill_agent`). |
+| `SUBAGENT_BLOCKED_FUNCTIONS` | self-protection-инструменты | константа | Какие инструменты субагент вызвать не может: управление планом / чекпоинтом / goal runs, `agent_tools.run_subagents`, `…ask_telegram_user`, `…cancel_pending_question`, `…deliver_to_user`, а также инструменты установки/создания скилов, `run_skill_agent` и прогресса скилов (полный набор — в `bot/plugins/agent_tools/__init__.py`). |
 
 ### Плагин Skills
+
+Скилы — часть плагина `agent_tools` (`bot/plugins/agent_tools/skills_*.py`);
+инструменты называются `agent_tools.<tool>`.
 
 | Переменная | По умолчанию | Тип | Назначение |
 |---|---|---|---|
 | `SKILLS_DIR` | `<storage_root>/skills` | path | Папка, в которой ищутся `SKILL.md`. |
 | `SKILLS_WORKDIR` | `<storage_root>/skill_workdir` | path | Рабочая директория для скриптов скилов. |
-| `SKILLS_ALLOW_SCRIPTS` | `false` | bool | Включить `skills.run_skill_script`. |
-| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Включить `skills.install_skill` для установки пакетов из `npx skills find/add`; поставь `false`, чтобы запретить установки. |
+| `SKILLS_ALLOW_SCRIPTS` | `false` | bool | Включить `agent_tools.run_skill_script`. |
+| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Включить `agent_tools.install_skill` / `create_skill` для установки пакетов из `npx skills find/add` или создания локальных скилов; поставь `false`, чтобы запретить и то и другое. |
 | `SKILLS_INSTALL_ADMIN_USER_IDS` | `*` | csv | User ID, которым разрешено устанавливать новые скилы. `*` — всем пользователям. |
 | `SKILLS_INSTALL_TIMEOUT` | `180` | int | Таймаут операций `npx skills` search/install в секундах. |
 | `SKILLS_SCRIPT_TIMEOUT` | `120` | int | Таймаут скрипта в секундах. |
 | `SKILLS_SCRIPT_OUTPUT_MAX_CHARS` | `12000` | int | Максимум символов вывода скрипта. |
 | `SKILLS_SCRIPT_INTERIM_AFTER_SECONDS` | `20` | int | После скольких секунд бот шлёт «всё ещё работаю». |
-| `SKILLS_SCRIPT_ADMIN_USER_IDS` | `` | csv | User ID, которым разрешено запускать скрипты. `*` — всем админам. |
+| `SKILLS_INSTALL_MAX_BYTES` | `50000000` | int | Максимальный размер устанавливаемого пакета скила (минимум `1000000`). |
+| `SKILLS_WORKDIR_TTL_DAYS` | `7` | int | Возраст в днях, после которого старые рабочие каталоги скилов очищаются. |
+| `SKILLS_AUDIT_MAX_BYTES` | `5000000` | int | Ротировать журнал аудита скилов (`skills_audit.jsonl`), когда он превысит этот размер. |
+| `SKILLS_AUDIT_BACKUP_COUNT` | `2` | int | Сколько ротированных копий журнала аудита хранить. |
+| `SKILLS_SCRIPT_ADMIN_USER_IDS` | `*` | csv | User ID, которым разрешено запускать скрипты. `*` (по умолчанию) — всем, поэтому при включении `SKILLS_ALLOW_SCRIPTS` задай явные ID. |
 
 > **Безопасность.** Скрипты скилов запускаются с правами процесса бота.
 > Включай `SKILLS_ALLOW_SCRIPTS=true` только с доверенными скилами и
@@ -465,6 +489,10 @@ Hindsight включается автоматически, когда задан
 | `HINDSIGHT_RETRIEVAL_GATE_ENABLED` | `true` | bool | Спрашивать лёгкую модель, нужна ли долговременная память на этом ходу, пропуская recall для приветствий, благодарностей и вопросов, на которые отвечает текущий чат. Fail-open: любая ошибка гейта трактуется как «делать recall». Задайте `LIGHT_MODEL`, иначе гейт падает на `OPENAI_MODEL` и тратит больше, чем экономит. |
 | `HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS` | `3.0` | float | Таймаут вызова гейта; по истечении recall выполняется. |
 | `HINDSIGHT_RETRIEVAL_GATE_MAX_TOKENS` | `600` | int | Лимит выходных токенов для JSON-вердикта гейта. |
+| `HINDSIGHT_BURST_ENABLED` | `true` | bool | Сбрасывать накопленные ходы в retain-задачу посреди сессии, не дожидаясь удаления сессии. |
+| `HINDSIGHT_BURST_MAX_TURNS` | `10` | int | Число ходов, при котором срабатывает burst-сброс. |
+| `HINDSIGHT_BURST_QUIET_SECONDS` | `180` | float | Время тишины после последнего хода, при котором срабатывает burst-сброс. |
+| `HINDSIGHT_AUTONOMOUS_CAPTURE_ENABLED` | `false` | bool | Пускать ходы по расписанию (`agent_cron`) в memory-хуки (извлекаются отдельно от живых ходов). По умолчанию выключено: cron-ходы в память не попадают. |
 
 ### Ключи отдельных плагинов
 
@@ -473,11 +501,8 @@ Hindsight включается автоматически, когда задан
 
 | Переменная | Плагин | Назначение |
 |---|---|---|
-| `JINA_API_KEY` | `jina_web_search` | Ключ Jina Search API. |
-| `GOOGLE_API_KEY`, `GOOGLE_CSE_ID` | `google_web_search` | Google Programmable Search. |
 | `WOLFRAM_APP_ID` | `wolfram_alpha` | App ID WolframAlpha. |
 | `TMDB_API_KEY` | `movie_info` | Ключ TMDb. |
-| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI` | `spotify` | OAuth Spotify. |
 | `EDAMAM_APP_ID`, `EDAMAM_APP_KEY` | `chief` | Edamam (рецепты). |
 | `ANYTHINGLLM_BASE_URL`, `ANYTHINGLLM_API_KEY` | `text_document_qa` | API workspace AnythingLLM. |
 | `ANYTHINGLLM_TIMEOUT` (`120`) | `text_document_qa` | Таймаут запроса в секундах. |
@@ -486,6 +511,10 @@ Hindsight включается автоматически, когда задан
 | `ANYTHINGLLM_SIMILARITY_THRESHOLD` (`0.25`) | `text_document_qa` | Порог сходства. |
 | `ANYTHINGLLM_VECTOR_SEARCH_MODE` (`rerank`) | `text_document_qa` | Режим поиска. |
 | `ANYTHINGLLM_WORKSPACE_PREFIX` (`telegram-chat`) | `text_document_qa` | Один workspace на чат, имя начинается с этого префикса. |
+| `CODEINTERPRETER_MAX_DOWNLOAD_BYTES` (`50000000`) | `codeinterpreter` | Максимальный размер файла с данными, скачиваемого для песочницы. |
+| `CODEINTERPRETER_SUBPROCESS_OUTPUT_BYTES` (`65536`) | `codeinterpreter` | Максимум байт stdout/stderr, захватываемых у подпроцесса с кодом. |
+| `CODEINTERPRETER_MAX_RESULT_CHARS` (`16000`) | `codeinterpreter` | Максимум символов результата, возвращаемого модели. |
+| `CODEINTERPRETER_ARTIFACT_TTL_SECONDS` (`86400`) | `codeinterpreter` | Сколько хранятся сгенерированные артефакты. |
 
 ### Настройка БД
 
@@ -581,8 +610,7 @@ RAG.
 ### Известные ограничения
 
 - Если самый первый чанк ответа при стриминге длиннее 4096 символов, хвостовое сообщение
-  отправляется без `reply_to_message_id`. Подробности —
-  `docs/remediation_2026-09-04/T12-telegram-stream.md`.
+  отправляется без `reply_to_message_id`..
 - Ветка потоковой отправки rich-drafts (`sendRichMessage`/`sendRichMessageDraft`,
   `bot/telegram_rich.py`) — это **режим по умолчанию** для приватных чатов
   (`TELEGRAM_RICH_MESSAGES=auto` вместе с `TELEGRAM_RICH_DRAFTS=true`), и переработка стриминга
@@ -591,9 +619,8 @@ RAG.
   `TELEGRAM_RICH_MESSAGES=required` пробрасывает исключение и обрывает ответ; режим `auto`
   ошибку поглощает и переключается на легаси-редактирование, но повторно публикует текст только
   если черновик ещё не был отправлен — уже отправленный черновик может остаться с устаревшим
-  содержимым (`bot/telegram_bot.py:4310-4347`). Учтите также, что большинство тестов стриминга
-  настроены на легаси-режим, поэтому эта ветка покрыта слабо. Вынесено в отдельный тикет — см.
-  `docs/remediation_2026-09-04/T12-telegram-stream.md`.
+  содержимым (`bot/telegram_bot.py`). Учтите также, что большинство тестов стриминга
+  настроены на легаси-режим, поэтому эта ветка покрыта слабо.
 
 ---
 
@@ -631,22 +658,25 @@ RAG.
 `OpenAIHelper` валидирует `tools` против набора загруженных плагинов
 при инициализации; отсутствующие имена логируются. Когда готовится запрос,
 активный режим ограничивает `allowed_plugins` (по умолчанию `["All"]`,
-если режим не задаёт `tools`). Wiring — в `bot/openai_helper.py:520`.
+если режим не задаёт `tools`). Wiring — в `OpenAIHelper.resolve_allowed_plugins()` в `bot/openai_helper.py`.
+Если системный промпт сессии указывает на чат-режим, которого реестр больше не
+знает (например, режим удалён из `chat_modes.yml`), бот один раз за сессию пишет
+WARNING и отключает для этой сессии все плагины, объявляющие `dangerous_tools`
+(`terminal`, `codeinterpreter`, `agent_cron`, `mcp_server`, `agent_tools`, …);
+остальные остаются доступны, пока пользователь не выберет допустимый режим.
 Пользовательские отключения плагинов из `/settings` применяются после allow-list
 чат-режима, то есть могут только сузить набор доступных tools.
 
 Текущий каталог чат-режимов сгруппирован так:
 
-- **Общие**: `assistant`, `text_improver`, `travel_guide`, `content_creator`,
-  `technical_writer`, `summary_assistant`, `primitives`.
-- **Программирование**: `code_assistant`, `sql_assistant`.
-- **Обучение**: `artist`, `english_tutor`, `psychologist`, `movie_expert`.
-- **Бизнес**: `code_interpreter`, `startup_idea_generator`, `money_maker`,
-  `accountant`, `project_manager`, `meta_writer`, `chief_assistant`.
-- **Агенты**: `skills_agent`.
+- **1. Основные**: `assistant`, `skills_agent` (агент skills; заменил прежний
+  режим улучшения текста).
+- **2. Диалог и обучение**: `school_tutor`, `english_tutor`, `psychologist`.
 
-Имена в `tools` должны совпадать с **plugin ID** (имена файлов без `.py`),
-а не с человекочитаемыми именами из `get_source_name()`.
+Имена в `tools` должны совпадать с **plugin ID** (имена файлов без `.py` или
+имена каталогов пакетов), а не с человекочитаемыми именами из `get_source_name()`.
+Устаревшее имя `skills` в `tools:` режима по-прежнему работает как синоним
+`agent_tools` (включает весь плагин и пишет WARNING).
 
 ---
 
@@ -668,10 +698,10 @@ JSON-Schema до выполнения; чат-режимы могут допол
 Включи плагины через allow-list `PLUGINS`:
 
 ```env
-PLUGINS=ddg_web_search,ddg_image_search,ddg_translate,auto_tts,\
-website_content,stable_diffusion,github_analysis,youtube_transcript,\
-prompt_perfect,reminders,show_me_diagrams,chief,vkusvill,codeinterpreter,\
-mcp_server,text_document_qa,hindsight_memory,skills,terminal,agent_tools,\
+PLUGINS=ddg_web_search,ddg_image_search,auto_tts,\
+website_content,stable_diffusion,\
+reminders,show_me_diagrams,chief,vkusvill,codeinterpreter,\
+mcp_server,text_document_qa,hindsight_memory,terminal,agent_tools,\
 agent_cron,web_research
 ```
 
@@ -681,48 +711,31 @@ agent_cron,web_research
 |---|---|---|
 | `ddg_web_search` | `web_search` | Gateway-поиск (`llmgateway/web-search`), поддержка hint’а языка. |
 | `ddg_image_search` | `search_images` | Gateway image-search. |
-| `google_web_search` | `web_search` | Google Programmable Search; нужны `GOOGLE_API_KEY` + `GOOGLE_CSE_ID`. |
-| `jina_web_search` | `web_search` | Jina Search; нужен `JINA_API_KEY`. |
 | `website_content` | `website_content` | Gateway-ридер страниц (`llmgateway/web-read`); YouTube тоже идёт через gateway. |
 | `web_research` | `research_articles` | Многошаговое исследование; light-модель выбирает `web-research` или `web-deep-research`. |
 | `webshot` | `screenshot_website` | Скриншоты через thum.io. |
-
-### Перевод
-
-| Плагин | Инструменты | Заметки |
-|---|---|---|
-| `ddg_translate` | `translate` | DuckDuckGo translate (gateway-совместимый путь). |
 
 ### Изображения, видео, речь
 
 | Плагин | Инструменты | Заметки |
 |---|---|---|
-| `stable_diffusion` | `stable_diffusion`, `edit_image` | Gateway-генерация и edit (Klein). |
-| `haiper_image_to_video` | `generate_video` | Image-to-video через vsegpt.ru. |
-| `auto_tts` | `translate_text_to_speech` | Авто-TTS для ответов (через OpenAI-совместимое audio API). |
+| `stable_diffusion` | `stable_diffusion`, `edit_image`, `inspect_image` | Gateway-генерация, edit и осмотр изображений (Klein). |
+| `auto_tts` | `text_to_speech` | Авто-TTS для ответов (через OpenAI-совместимое audio API). |
 
 ### Знания и данные
 
 | Плагин | Инструменты | Заметки |
 |---|---|---|
-| `wolfram_alpha` | `answer_with_wolfram_alpha` | Нужен `WOLFRAM_APP_ID`. |
-| `crypto` | `get_crypto_rate` | Курсы CoinCap. |
-| `iplocation` | `iplocation` | Geo / ASN по IP. |
+| `wolfram_alpha` | `answer_with_wolfram_alpha` | Нужен `WOLFRAM_APP_ID`; без него инструментов не экспонирует. |
 | `weather` | `get_current_weather`, `get_forecast_weather` | Open Meteo. |
 | `pravo_gov_ru_api` | `search_documents` | Поиск правовых актов на publication.pravo.gov.ru; API-ключ не нужен. |
-| `text_summarizer` | `summarize_text` | Yandex-суммаризация; нужен `YANDEX_API_TOKEN`. |
-| `prompt_perfect` | `optimize_prompt` | Переписывает промпты через хелпер. |
-| `movie_info` | `get_new_movies`, `get_movie_recommendations` | TMDb; нужен `TMDB_API_KEY`. |
-| `spotify` | `spotify_get_currently_playing_song`, `spotify_get_users_top_artists`, `spotify_get_users_top_tracks` | Нужен Spotify OAuth. |
+| `movie_info` | `get_new_movies`, `get_movie_recommendations` | TMDb; нужен `TMDB_API_KEY`; без него инструментов не экспонирует. |
 
 ### Документы
 
 | Плагин | Инструменты | Заметки |
 |---|---|---|
-| `ask_your_pdf` | `analyze_pdf`, `upload_pdf` | Локальное извлечение текста из PDF. |
 | `text_document_qa` | `upload_document`, `ask_question`, `ask_workspace`, `list_documents`, `delete_document`, `set_rag_mode`, `get_rag_status` | Один workspace AnythingLLM на чат; `/rag` открывает UX RAG-режима. |
-| `youtube_transcript` | `youtube_video_transcript` | Gateway-транскрипты. |
-| `youtube_audio_extractor` | `extract_youtube_audio` | Извлечение аудио через pytube. |
 
 `/rag` открывает меню RAG-режима для текущего чата: статус, количество
 документов, кнопку списка документов и переключатель включить/выключить.
@@ -730,28 +743,26 @@ agent_cron,web_research
 обычные текстовые сообщения в этом Telegram-чате отвечаются через AnythingLLM
 workspace этого чата вместо стандартного assistant flow. Загрузка
 поддерживаемого документа всегда добавляет его в тот же workspace; выключение
-RAG в меню `/rag` возвращает текстовые сообщения к обычному режиму.
+RAG в меню `/rag` возвращает текстовые сообщения к обычному режиму. RAG никогда не
+«проглатывает» сообщение, на которое не может ответить: если AnythingLLM не настроен,
+в чате нет загруженных документов или запрос к workspace упал / выбросил исключение,
+текст уходит в обычный assistant flow (а включение RAG при ненастроенном AnythingLLM
+отклоняется).
 
 ### Агент / автоматизация / система
 
 | Плагин | Инструменты | Заметки |
 |---|---|---|
-| `agent_tools` | `manage_plan_tasks`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents` | См. [Рантайм агентов](#рантайм-агентов--субагентов); `/background` запускает фоновые agent jobs с доставкой в тот же чат. |
+| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, а также инструменты skills: `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `find_installable_skills`, `install_skill`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | Один плагин (бывшие `agent_tools` + `skills`). См. [Рантайм агентов](#рантайм-агентов--субагентов) и [Рантайм skills](#рантайм-skills); `/background` запускает фоновые agent jobs с доставкой в тот же чат. |
 | `agent_cron` | `create_cron_job` | Отдельные scheduled agent tasks через `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove. |
-| `skills` | `list_skills`, `get_skill`, `find_installable_skills`, `install_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | См. [Рантайм skills](#рантайм-skills). |
-| `mcp_server` | динамические | См. [Интеграция с MCP](#интеграция-с-mcp). |
+| `mcp_server` | `register_mcp_server`, `list_mcp_servers`, `remove_mcp_server`, а также динамические инструменты зарегистрированных серверов | См. [Интеграция с MCP](#интеграция-с-mcp). |
 | `hindsight_memory` | `recall`, `list_memories`, `stats` | Ручная инспекция Hindsight; `/memory` показывает статус, поиск, отчёт, экспорт и очистку, когда Hindsight настроен. |
-| `terminal` | `terminal` | Прямой shell; пара к `skills.run_skill_script`. |
-| `codeinterpreter` | `deep_analysis` | Sandboxed Python с pandas / numpy / matplotlib / plotly. |
-| `github_analysis` | `analyze_github_code` | Читает и суммирует репозитории GitHub с подсветкой. |
-| `show_me_diagrams` | `create_diagram` | Диаграммы PlantUML; нужны Java, Graphviz `dot` и `bot/plugins/plantuml.jar`. |
-| `chief` | `get_recipe`, `plan_menu` | Рецепты и меню Edamam. |
-| `vkusvill` | `shops`, `products_search`, `recipes`, `basket_create_link` | Интеграция с ВкусВиллом. |
-| `reaction` | `react_with_emoji` | Реакции на ответы ассистента. |
+| `terminal` | `terminal` | Прямой shell; пара к `agent_tools.run_skill_script`. |
+| `codeinterpreter` | `deep_analysis` | Python с pandas / numpy / matplotlib / plotly. Выполняется в песочнице bubblewrap (`bwrap`) — без сети и без доступа к файлам бота, — если `bwrap` установлен и работает; иначе выполняется **без изоляции** и пишет WARNING (см. [Требования](#требования)). |
+| `show_me_diagrams` | `generate_diagram` | Диаграммы PlantUML; нужны Java, Graphviz `dot` и `bot/plugins/plantuml.jar`. |
+| `chief` | `get_recipe`, `plan_menu` | Рецепты и меню Edamam; нужны `EDAMAM_APP_ID` + `EDAMAM_APP_KEY`, без них инструментов не экспонирует. |
+| `vkusvill` | `shops`, `products_search`, `product_details`, `product_analogs`, `products_discount`, `cart_link_create`, `recipes` | Интеграция с ВкусВиллом. |
 | `reminders` | `set_reminder`, `list_reminders`, `delete_reminder` | Одноразовые и повторяющиеся напоминания в SQLite. |
-| `task_management` | `create_task`, `list_tasks`, `update_task` | Пользовательский task-list (отдельный от `agent_tools.manage_plan_tasks`). |
-| `language_learning` | `daily_practice`, `track_progress` | Vocabulary / grammar / conversation. |
-| `conversation_analytics` | `analyze_conversation`, `get_personalized_recommendations` | Скользящая аналитика разговоров. |
 
 Для `reminders` можно написать, например: «Напоминай каждый день в 09:00 выпить воду,
 всего 10 раз» или «Напоминай раз в месяц 31 числа до 31 декабря 2030 года».
@@ -765,9 +776,9 @@ RAG в меню `/rag` возвращает текстовые сообщени�
 и оставшееся число отправок. После успешной отправки одноразовая запись удаляется;
 при сбое удаления она остаётся с отметкой «отправлено» и очищается позже без повторной отправки.
 
-> **Замечание.** Имена tool-функций неймспейснутые: `ddg_translate` объявляет
-> спеку с именем `translate`, внутри она получает каноническое имя
-> `ddg_translate.translate`, а до модели доходит как `ddg_translate_translate`:
+> **Замечание.** Имена tool-функций неймспейснутые: `ddg_web_search` объявляет
+> спеку с именем `web_search`, внутри она получает каноническое имя
+> `ddg_web_search.web_search`, а до модели доходит как `ddg_web_search_web_search`:
 > имя для модели обязано соответствовать `^[A-Za-z0-9_-]+$`, поэтому точка
 > заменяется. Два плагина с одинаковым коротким именем не сталкиваются.
 
@@ -784,14 +795,16 @@ RAG в меню `/rag` возвращает текстовые сообщени�
 - **`run_subagents`** — параллельно запускает до 5 ограниченных субагентов.
   Каждый идёт по собственному tool-циклу с `max_rounds`, заклампленным в
   `[10, 50]`, и использует `bot/prompts/subagent_system.md` как системный
-  промпт. Субагенты наследуют `allowed_plugins` родителя и не могут
-  рекурсивно вызывать `run_subagents`, `ask_telegram_user`,
-  `deliver_to_user`, `cancel_pending_question`. Финальный вывод субагента
-  должен кратко возвращать родителю выводы, проверенные evidence, изменённые
+  промпт. Субагенты наследуют `allowed_plugins` родителя и не могут вызывать
+  self-protection-инструменты из `SUBAGENT_BLOCKED_FUNCTIONS` (например,
+  `run_subagents`, `ask_telegram_user`, `deliver_to_user`,
+  `cancel_pending_question`, `manage_plan_tasks`, `manage_goal_runs`,
+  установку/создание скилов). Финальный вывод субагента должен кратко возвращать родителю выводы, проверенные evidence, изменённые
   файлы, артефакты и оставшиеся риски.
-- **`ask_telegram_user`** — посылает пользователю вопрос и ждёт до
-  `AGENT_ASK_USER_TIMEOUT_SECONDS` ответа в Telegram (текст или inline-кнопки).
-  Висящие вопросы персистятся под `data/`, поэтому рестарт не теряет промпт.
+- **`ask_telegram_user`** — посылает пользователю вопрос (опционально с
+  вариантами в inline-кнопках, свободным текстом и мультивыбором) и приостанавливает
+  текущий ход до ответа. Висящие вопросы персистятся в таблице SQLite
+  `agent_pending_questions`, поэтому рестарт не теряет промпт.
 - **`cancel_pending_question`** — программно закрывает висящий вопрос.
 - **`deliver_to_user`** — публикует артефакт в чат пользователя
   (текст, файл, изображение, аудио, …). Плагин обеспечивает:
@@ -805,9 +818,20 @@ RAG в меню `/rag` возвращает текстовые сообщени�
   Done-контрактом (`goal`, `success_criteria`, `verification`, `constraints`)
   и DAG задач. У каждой задачи есть `id` вида `T1`, свободный `content`,
   `status` и опциональные зависимости `depends_on`. Статусы: `pending`,
-  `in_progress`, `completed`, `cancelled`. Runtime-состояние хранится только в
+  `in_progress`, `completed`, `cancelled`, `blocked`. Runtime-состояние хранится только в
   SQLite (`agent_plan_tasks` и `agent_plan_contracts`). Задачи старше
   `TASKS_TTL_SECONDS` (2 дня) удаляются при загрузке.
+- **`update_working_checkpoint`** — сохраняет, показывает или очищает короткий
+  рабочий чекпоинт (оперативное «черновое» состояние) текущей agent-задачи.
+- **`manage_goal_runs`** — `action ∈ {start, list, status, cancel, clear}`:
+  долгие фоновые goal runs для чата, запускаются с Definition of Done и явными
+  лимитами по времени / токенам.
+
+Файлы, созданные фоновой работой (`/background` jobs, goal runs и задачи
+`agent_cron`), регистрируются в списке файлов сессии и получают id `F#` ровно как
+файлы из обычного ответа, так что последующие ходы могут на них ссылаться. Сессия
+фиксируется при старте фоновой задачи, поэтому инструменты и доставка файлов видят
+одну и ту же сессию.
 
 Telegram UX:
 
@@ -843,16 +867,20 @@ duration, текст ошибки и direct-result flag. Это операцио
 
 ## Рантайм skills
 
-Плагин `skills` экспонирует локальные скилы в стиле Codex (одна папка на
-скил с файлом `SKILL.md`, описывающим намерение, опциональными скриптами и
-опциональными specialist-профилями `agents/*.yaml`) как инструменты, которые
-модель может вызывать.
+Слой skills плагина `agent_tools` (`bot/plugins/agent_tools/skills_*.py`;
+отдельного плагина `skills` больше нет) экспонирует локальные скилы в стиле Codex
+(одна папка на скил с файлом `SKILL.md`, описывающим намерение, опциональными
+скриптами и опциональными specialist-профилями `agents/*.yaml`) как инструменты,
+которые модель может вызывать. Имена инструментов — `agent_tools.<tool>`. Старое имя
+плагина `skills` в `PLUGINS` или в `tools:` режима — устаревший синоним `agent_tools`.
 
 Инструменты:
 
 - `list_skills` — посмотреть доступные скиллы или обновить каталог с диска.
   Для выбора скилла режим `skills_agent` уже получает краткий каталог.
 - `get_skill` — полное содержимое `SKILL.md` одного скила.
+- `get_skill_reference` / `get_skill_resource` — прочитать один markdown-референс
+  или один другой ресурсный файл (шаблоны, ассеты) скила.
 - `find_installable_skills` — поиск installable skills через
   `npx skills find`.
 - `install_skill` — бот запрашивает подтверждение конкретного источника в Telegram, затем
@@ -868,7 +896,7 @@ duration, текст ошибки и direct-result flag. Это операцио
   (гейтится через `SKILLS_ALLOW_SCRIPTS=true` и allow-list
   `SKILLS_SCRIPT_ADMIN_USER_IDS`).
 - `run_skill_agent` — лениво создать сабагента из профиля `agents/*.yaml`
-  внутри скила и запустить его через `agent_tools.run_subagents` только тогда,
+  внутри скила и запустить его через раннер субагентов только тогда,
   когда модель явно решила использовать этого специалиста.
 - `update_skill_progress` — записать прогресс по скилу для будущих сессий.
 - `record_skill_reflection` — накапливает повторяющиеся предложения по
@@ -892,8 +920,9 @@ Watchdog обновляет typing-индикатор каждые 4 секун�
 
 Плагин `mcp_server` действует как MCP-**клиент**: подключается к одному или
 нескольким удалённым MCP-серверам, забирает их каталог инструментов и
-пробрасывает каждый удалённый инструмент модели под неймспейснутым ID
-(вид `mcp_<server>_<tool>`).
+пробрасывает каждый удалённый инструмент модели под неймспейснутым ID:
+удалённый инструмент называется `<server>_<tool>` и неймспейсится как любой плагинный
+(`mcp_server.<server>_<tool>`).
 
 - Авторегистрация серверов: `DEFAULT_MCP_SERVERS=name1:url1,name2:url2`.
 - Доступ ограничивается `MCP_SERVERS_ALLOWED_USERS`.
@@ -915,6 +944,12 @@ Watchdog обновляет typing-индикатор каждые 4 секун�
 2. **Auto-save**: при удалении сессии бот делает снапшот удаляемой сессии,
    возвращает управление Telegram и в фоне запускает извлечение фактов и
    retain (с учётом `HINDSIGHT_MAX_AUTO_SAVE_ITEMS`).
+
+Пока сессия ещё идёт, фоновая задача `burst_sweep` тоже сбрасывает накопленные ходы
+в retain-задачу, как только набирается `HINDSIGHT_BURST_MAX_TURNS` ходов или чат
+молчит `HINDSIGHT_BURST_QUIET_SECONDS` (`HINDSIGHT_BURST_ENABLED`). Ходы по расписанию
+`agent_cron` попадают в память только при `HINDSIGHT_AUTONOMOUS_CAPTURE_ENABLED=true` и
+извлекаются отдельно.
 
 Извлечение фактов сознательно строгое: оно сохраняет долгоиграющие
 предпочтения, текущие проекты, долгосрочные ограничения и явные «запомни это»,
@@ -962,7 +997,7 @@ JSON-дамп: report прогоняет каждый элемент через 
 .
 ├── bot/
 │   ├── chat_modes.yml          # Каталог чат-режимов
-│   ├── plugins/                # Встроенные плагины (~43 модуля)
+│   ├── plugins/                # Встроенные плагины (модули и пакеты)
 │   ├── prompts/
 │   │   └── subagent_system.md  # Системный промпт субагентов
 │   ├── user_data.db            # SQLite (сессии, история, image-refs, usage)
@@ -970,11 +1005,14 @@ JSON-дамп: report прогоняет каждый элемент через 
 ├── data/                       # Дефолтный PLUGIN_STORAGE_ROOT
 │   ├── skills/                 # Определения скилов (если не переопределён SKILLS_DIR)
 │   ├── skill_workdir/          # Workdir для скриптов скилов
-│   ├── agent_pending_questions.json
-│   ├── conversation_analytics/
-│   ├── document_metadata/
-│   ├── language_data/
-│   ├── pdf_cache/
+│   ├── session_files/          # Файлы из списка файлов сессии (id F#)
+│   ├── artifacts/              # Сгенерированные артефакты по scope
+│   ├── mcp_servers.json        # Зарегистрированные MCP-серверы
+│   ├── reminders.json
+│   ├── agent_cron_jobs.json
+│   ├── agent_background_jobs.json
+│   ├── document_metadata/      # Метаданные text_document_qa
+│   ├── anythingllm_workspaces.json
 │   └── …
 ├── examples/                   # Пример MCP-сервера / клиента
 ├── tests/                      # Основной набор pytest
@@ -1025,7 +1063,6 @@ python -m pytest -q bot/tests/
 | Skills | `tests/test_skills_plugin.py` |
 | `text_document_qa` (AnythingLLM) | `tests/test_text_document_qa_anythingllm.py` |
 | `vkusvill` | `tests/test_vkusvill_plugin.py` |
-| `ask_your_pdf` | `tests/test_ask_your_pdf.py` |
 | `codeinterpreter` | `tests/test_codeinterpreter_plugin.py` |
 | MCP | `bot/tests/test_mcp_server.py` |
 
@@ -1089,7 +1126,7 @@ python -m py_compile bot/openai_helper.py bot/telegram_bot.py
 документы бот скачивает файл через Telegram, добавляет временный `local_path`
 в запрос к модели и удаляет эту исходную копию после хода. В активном
 чат-режиме всё равно должны быть включены инструменты, умеющие работать с
-файлами, например `terminal`, `agent_tools`, `skills` или форматный плагин,
+файлами, например `terminal`, `agent_tools` или форматный плагин,
 чтобы изменить файл и отправить обновлённый артефакт.
 
 ### Hindsight видит документы, но без memory
@@ -1108,9 +1145,22 @@ Hindsight хранит сырые документы и сам гонит экс
 
 ### Скрипты скилов не запускаются
 
-- Проверь, что `SKILLS_ALLOW_SCRIPTS=true` и user id вызывающего лежит в
-  `SKILLS_SCRIPT_ADMIN_USER_IDS`.
+- Проверь, что `SKILLS_ALLOW_SCRIPTS=true` и, если ты ограничивал
+  `SKILLS_SCRIPT_ADMIN_USER_IDS` (по умолчанию `*` — все), user id вызывающего
+  лежит в нём.
+- Убедись, что `agent_tools` загружен: при allow-list `PLUGINS` включи
+  `agent_tools` (старое имя `skills` ещё работает, но пишет WARNING об устаревании).
 - Проверь, что `SKILLS_DIR` существует и содержит `SKILL.md`.
+
+### Code interpreter выполняется без изоляции
+
+Если в логе есть `Код deep_analysis выполняется БЕЗ изоляции файловой системы и сети`,
+`bwrap` не найден или не прошёл стартовую пробу, и `codeinterpreter` выполняет код
+без песочницы. Установи `bubblewrap` на хосте (в Docker-образе он уже есть; в Docker
+раскомментируй `security_opt` в `docker-compose.yml`) и убедись, что
+непривилегированные user namespaces разрешены, затем перезапусти бота:
+окончательный провал пробы кэшируется на всё время жизни процесса (проба, завершившаяся по
+таймауту или ошибкой запуска, повторяется через 5 минут).
 
 ---
 

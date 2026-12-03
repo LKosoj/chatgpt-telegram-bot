@@ -117,11 +117,14 @@ Context Protocol (MCP) integrations.
   analyze it and return a new artifact. Image replies keep the dedicated
   image-edit / vision routing.
 - **Agent runtime**: `agent_tools` plugin exposes `run_subagents`,
-  `ask_telegram_user`, `deliver_to_user`, and a unified `manage_plan_tasks`
-  tool for plan tracking, with safety caps on rounds, scope, and artifact size.
-- **Skills runtime**: `skills` plugin scans local Codex-style skill folders,
-  exposes them as tools, and (opt-in) executes their scripts under operator
-  allowlists, with watchdog typing indicators and progress streaming.
+  `ask_telegram_user`, `deliver_to_user`, `update_working_checkpoint`,
+  `manage_goal_runs`, and a unified `manage_plan_tasks` tool for plan tracking,
+  with safety caps on rounds, scope, and artifact size.
+- **Skills runtime**: the same `agent_tools` plugin (the former `skills` plugin,
+  now merged into the `bot/plugins/agent_tools/` package) scans local
+  Codex-style skill folders, exposes them as tools, and (opt-in) executes their
+  scripts under operator allowlists, with watchdog typing indicators and
+  progress streaming.
 - **MCP integration**: built-in MCP client plugin connects to remote MCP servers
   and re-exposes their tools to the model.
 - **Hindsight long-term memory**: optional auto-recall on first request of a
@@ -143,9 +146,10 @@ Startup order:
 2. Validate `TELEGRAM_BOT_TOKEN` and `OPENAI_API_KEY` (exits if either is
    missing).
 3. Build configuration dictionaries (OpenAI, Telegram, plugins).
-4. Instantiate `PluginManager` (discovers `bot/plugins/*.py`; when `PLUGINS` is
-   unset or empty it loads all plugins, otherwise it applies the comma-separated
-   allow-list).
+4. Instantiate `PluginManager` (discovers `bot/plugins/*.py` and plugin
+   packages — directories with an `__init__.py`, e.g. `agent_tools/` and
+   `hindsight_memory/`; when `PLUGINS` is unset or empty it loads all plugins,
+   otherwise it applies the comma-separated allow-list).
 5. Instantiate `Database` (singleton SQLite, WAL by default, thread-local
    connections, foreign keys).
 6. Instantiate `OpenAIHelper` (LLMGateway/OpenAI-compatible client, vision and
@@ -168,7 +172,9 @@ Startup order:
 | `bot/database.py` | SQLite singleton, sessions, conversation context, image refs, usage tracking |
 | `bot/usage_tracker.py` | Token / image / TTS / transcription cost tracking and budget windows |
 | `bot/pricing.py` | Per-model chat token prices and the `price_source` (`model_split` / `model_blended` / `legacy_fallback`) behind one completion's cost |
-| `bot/plugins/hindsight_memory.py` | Hindsight plugin and embedded HTTP client (recall, retain, list, stats, clear) |
+| `bot/plugins/agent_tools/` | `agent_tools` plugin package: agents / subagents / plans (`__init__.py`) plus the skills layer (`skills_mixin.py`, `skills_registry.py`, `skills_runner.py`, `skills_storage.py`, `skills_installer.py`) |
+| `bot/plugins/hindsight_memory/` | Hindsight plugin package (`__init__.py`, `client.py` HTTP client, `storage.py`, `workers.py`, `consolidation.py`, `ui.py`) |
+| `bot/session_files.py` | Session file registry: files get short `F#` ids that the model and tools can refer to |
 | `bot/request_context.py` | Frozen `RequestContext` dataclass passed through tool execution |
 | `bot/skill_script_routing.py` | Router that nudges skill scripts toward `terminal` vs. `codeinterpreter` |
 | `bot/utils.py` | `BusyStatusMessage`, `compute_scope_key`, message splitting, file delivery, helpers |
@@ -176,7 +182,7 @@ Startup order:
 | `bot/conversation_key.py` | `(chat_id, thread_id)` keying for per-conversation locking |
 | `bot/i18n.py` | Bot localization helper |
 | `bot/html_utils.py` | Markdown / HTML conversion utilities |
-| `bot/model_constants.py` | Legacy model family constants used for capability checks and token limits |
+| `bot/model_constants.py` | Individual model-name constants (LLMGateway aliases) and the fallback `MAX_OUTPUT_TOKENS` |
 | `bot/session_logger.py` | Structured per-turn diagnostics: JSONL session events, per-session summaries, rotation and retention |
 | `bot/session_otel.py` | Optional OpenTelemetry bridge exporting the same session events as spans; a no-op unless `SESSION_LOG_OTEL_ENDPOINT` is set |
 | `bot/prompts/subagent_system.md` | System prompt for spawned subagents |
@@ -200,6 +206,17 @@ The repository also keeps a generated codebase map under
 - **`ffmpeg`** for audio / video processing.
 - **Java runtime + Graphviz `dot`** (only if the `show_me_diagrams` plugin is
   enabled — it invokes the tracked `bot/plugins/plantuml.jar`).
+- **`bubblewrap` (`bwrap`)** (optional, recommended) — the `codeinterpreter`
+  plugin runs model-written Python inside a bubblewrap sandbox (no network, no
+  access to the bot's files) when `bwrap` is available. Install it on the host,
+  e.g. `apt-get install bubblewrap`. Without it the code still runs, but
+  **without any isolation**, and the plugin logs a single WARNING at startup /
+  first run. The bundled `Dockerfile` installs `bubblewrap`, but Docker's default
+  seccomp/AppArmor profiles forbid creating namespaces, so the sandbox can work in
+  the container only after uncommenting `security_opt` in `docker-compose.yml`
+  (this loosens container confinement; whether it suffices depends on the host —
+  check the startup log for the no-isolation WARNING); otherwise code runs
+  without isolation.
 - A **local Telegram Bot API server** is recommended (the bot defaults to
   `TELEGRAM_LOCAL_MODE=true`, base URL `http://localhost:8081/bot`). To use
   Telegram's hosted API, set `TELEGRAM_LOCAL_MODE=false`.
@@ -255,8 +272,9 @@ cleanup needed.
 ## Configuration
 
 All configuration is environment-driven (typically a `.env` file at the repo
-root, loaded via `python-dotenv`). The tables below cover every variable read
-by the runtime. **Bold** rows are required.
+root, loaded via `python-dotenv`). The tables below cover the main variables
+read by the runtime (`.env.example` lists a few more tuning knobs). **Bold**
+rows are required.
 
 ### Required Variables
 
@@ -336,7 +354,6 @@ by the runtime. **Bold** rows are required.
 | `TTS_RESPONSE_FORMAT` | `wav` | string | TTS output format (`wav`, `mp3`, …). |
 | `VOICE_REPLY_WITH_TRANSCRIPT_ONLY` | `false` | bool | Reply to voice messages with the transcript only. |
 | `VOICE_REPLY_PROMPTS` | `` | semicolon list | Trigger phrases that force a voice-reply path. |
-| `YANDEX_API_TOKEN` | `` | string | Optional Yandex token used by `text_summarizer`. |
 | `ASSEMBLYAI_API_KEY` | `` | string | Optional AssemblyAI key for transcription paths. |
 
 ### Sessions, Conversations, Behaviour
@@ -375,7 +392,7 @@ by the runtime. **Bold** rows are required.
 
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
-| `PLUGINS` | `` | csv | Optional allow-list of plugin module names (filenames without `.py`). Empty/unset means every plugin in `bot/plugins` is loaded. |
+| `PLUGINS` | `` | csv | Optional allow-list of plugin names (filenames without `.py`, or package directory names such as `agent_tools`). Empty/unset means every plugin in `bot/plugins` is loaded. The old name `skills` is still accepted as a deprecated alias of `agent_tools`: it enables the whole `agent_tools` plugin and logs a WARNING (`LEGACY_PLUGIN_ALIASES` in `bot/plugin_manager.py`). The same alias applies to `tools:` in `bot/chat_modes.yml`. |
 | `PLUGIN_STRICT_VALIDATION` | `false` | bool | When `true`, duplicate function names across plugins raise at registration; when `false`, duplicates are logged and the second registration is dropped. |
 | `PLUGIN_STORAGE_ROOT` | `<repo>/data` | path | Root directory for plugin state (skills workdir, pending agent questions, MCP config, conversation analytics, etc.). Created on startup if missing. |
 | `PLUGIN_MENU_PAGE_SIZE` | `8` | int | Page size for the `/plugins` menu. |
@@ -384,32 +401,39 @@ by the runtime. **Bold** rows are required.
 
 The `agent_tools` plugin enforces several hard limits in code; they are not
 configurable through env vars unless noted. See
-[`bot/plugins/agent_tools.py`](bot/plugins/agent_tools.py).
+[`bot/plugins/agent_tools/__init__.py`](bot/plugins/agent_tools/__init__.py).
 
 | Setting | Default | Type | Source |
 |---|---|---|---|
-| `AGENT_ASK_USER_TIMEOUT_SECONDS` | `1800` | int (env) | Seconds the agent waits for a Telegram answer in `ask_telegram_user`. |
+| `SUBAGENT_DEFAULT_TOOL_ROUNDS` | `20` | int (env) | Default per-subagent tool-call rounds when `max_rounds` is not passed; clamped to `10`–`50`. |
 | `MAX_SUBAGENTS` | `5` | constant | Max subagents per `run_subagents` call. |
 | `MIN_SUBAGENT_TOOL_ROUNDS` / `MAX_SUBAGENT_TOOL_ROUNDS` | `10` / `50` | constants | Per-subagent tool-call cap, clamped to this band. |
 | `DELIVERY_DEDUP_WINDOW_SECONDS` | `60` | constant | Idempotency window for `deliver_to_user`. |
 | `DELIVERY_MAX_ARTIFACT_BYTES` | `49 MiB` | constant | Hard cap on artifacts pushed via `deliver_to_user`. |
 | `TASKS_TTL_SECONDS` | `2 days` | constant | TTL after which agent plan tasks are pruned. |
-| `SUBAGENT_BLOCKED_FUNCTIONS` | 5 self-protection tools | constant | Tool names a subagent cannot call (`agent_tools.run_subagents`, `…ask_telegram_user`, `…deliver_to_user`, `…cancel_pending_question`, `skills.run_skill_agent`). |
+| `SUBAGENT_BLOCKED_FUNCTIONS` | self-protection tools | constant | Tool names a subagent cannot call: plan/checkpoint/goal-run management, `agent_tools.run_subagents`, `…ask_telegram_user`, `…cancel_pending_question`, `…deliver_to_user`, and the skill install/create/agent/progress tools (full set in `bot/plugins/agent_tools/__init__.py`). |
 
 ### Skills Plugin
+
+Skills are part of the `agent_tools` plugin (`bot/plugins/agent_tools/skills_*.py`);
+the tools are named `agent_tools.<tool>`.
 
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `SKILLS_DIR` | `<storage_root>/skills` | path | Directory scanned for `SKILL.md` files. |
 | `SKILLS_WORKDIR` | `<storage_root>/skill_workdir` | path | Working directory used when running skill scripts. |
-| `SKILLS_ALLOW_SCRIPTS` | `false` | bool | Enable `skills.run_skill_script`. |
-| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Enable `skills.install_skill` to install packages from `npx skills find/add`; set `false` to disable installs. |
+| `SKILLS_ALLOW_SCRIPTS` | `false` | bool | Enable `agent_tools.run_skill_script`. |
+| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Enable `agent_tools.install_skill` / `create_skill` to install packages from `npx skills find/add` or create local skills; set `false` to disable both. |
 | `SKILLS_INSTALL_ADMIN_USER_IDS` | `*` | csv | User IDs allowed to install new skills. `*` allows everyone. |
 | `SKILLS_INSTALL_TIMEOUT` | `180` | int | Timeout in seconds for `npx skills` search/install operations. |
 | `SKILLS_SCRIPT_TIMEOUT` | `120` | int | Per-script timeout in seconds. |
 | `SKILLS_SCRIPT_OUTPUT_MAX_CHARS` | `12000` | int | Max characters captured from script output. |
 | `SKILLS_SCRIPT_INTERIM_AFTER_SECONDS` | `20` | int | Threshold after which a watchdog "still running" notice is sent. |
-| `SKILLS_SCRIPT_ADMIN_USER_IDS` | `` | csv | User IDs allowed to invoke skill scripts. `*` allows all admins. |
+| `SKILLS_INSTALL_MAX_BYTES` | `50000000` | int | Max size of an installed skill package (minimum `1000000`). |
+| `SKILLS_WORKDIR_TTL_DAYS` | `7` | int | Age in days after which old skill work directories are cleaned up. |
+| `SKILLS_AUDIT_MAX_BYTES` | `5000000` | int | Rotate the skills audit log (`skills_audit.jsonl`) when it exceeds this size. |
+| `SKILLS_AUDIT_BACKUP_COUNT` | `2` | int | Number of rotated audit-log backups kept. |
+| `SKILLS_SCRIPT_ADMIN_USER_IDS` | `*` | csv | User IDs allowed to invoke skill scripts. `*` (the default) allows everyone, so set explicit IDs when enabling `SKILLS_ALLOW_SCRIPTS`. |
 
 > **Security.** Skill scripts run with the same OS permissions as the bot
 > process. Only enable `SKILLS_ALLOW_SCRIPTS=true` with trusted skills and
@@ -458,6 +482,10 @@ Hindsight is auto-enabled when both `HINDSIGHT_BASE_URL` and
 | `HINDSIGHT_RETRIEVAL_GATE_ENABLED` | `true` | bool | Ask the light model whether a turn needs long-term memory at all, skipping recall for greetings, thanks, and questions answerable from the current chat. Fail-open: any gate failure resolves to recalling. Set `LIGHT_MODEL`, or the gate falls back to `OPENAI_MODEL` and costs more than it saves. |
 | `HINDSIGHT_RETRIEVAL_GATE_TIMEOUT_SECONDS` | `3.0` | float | Timeout for the gate call; on expiry the recall proceeds. |
 | `HINDSIGHT_RETRIEVAL_GATE_MAX_TOKENS` | `600` | int | Max output tokens for the gate's JSON verdict. |
+| `HINDSIGHT_BURST_ENABLED` | `true` | bool | Flush accumulated turns into a retain job mid-session instead of waiting for session deletion. |
+| `HINDSIGHT_BURST_MAX_TURNS` | `10` | int | Turn count that triggers a burst flush. |
+| `HINDSIGHT_BURST_QUIET_SECONDS` | `180` | float | Quiet time after the last turn that triggers a burst flush. |
+| `HINDSIGHT_AUTONOMOUS_CAPTURE_ENABLED` | `false` | bool | Let scheduled `agent_cron` turns reach the memory hooks (they are extracted separately from live turns). Off by default: cron turns never reach memory. |
 
 ### Plugin-Specific Keys
 
@@ -467,11 +495,8 @@ non-empty `PLUGINS`, only listed plugins are loaded.
 
 | Variable | Plugin | Purpose |
 |---|---|---|
-| `JINA_API_KEY` | `jina_web_search` | Jina Search API key. |
-| `GOOGLE_API_KEY`, `GOOGLE_CSE_ID` | `google_web_search` | Google Programmable Search. |
 | `WOLFRAM_APP_ID` | `wolfram_alpha` | WolframAlpha App ID. |
 | `TMDB_API_KEY` | `movie_info` | TMDb API key. |
-| `SPOTIFY_CLIENT_ID`, `SPOTIFY_CLIENT_SECRET`, `SPOTIFY_REDIRECT_URI` | `spotify` | Spotify OAuth. |
 | `EDAMAM_APP_ID`, `EDAMAM_APP_KEY` | `chief` | Edamam recipes. |
 | `ANYTHINGLLM_BASE_URL`, `ANYTHINGLLM_API_KEY` | `text_document_qa` | AnythingLLM workspace API. |
 | `ANYTHINGLLM_TIMEOUT` (`120`) | `text_document_qa` | Request timeout in seconds. |
@@ -480,6 +505,10 @@ non-empty `PLUGINS`, only listed plugins are loaded.
 | `ANYTHINGLLM_SIMILARITY_THRESHOLD` (`0.25`) | `text_document_qa` | Similarity threshold. |
 | `ANYTHINGLLM_VECTOR_SEARCH_MODE` (`rerank`) | `text_document_qa` | Search mode. |
 | `ANYTHINGLLM_WORKSPACE_PREFIX` (`telegram-chat`) | `text_document_qa` | One workspace per Telegram chat, prefixed with this string. |
+| `CODEINTERPRETER_MAX_DOWNLOAD_BYTES` (`50000000`) | `codeinterpreter` | Max size of a data file downloaded for the sandbox. |
+| `CODEINTERPRETER_SUBPROCESS_OUTPUT_BYTES` (`65536`) | `codeinterpreter` | Max stdout/stderr bytes captured from the code subprocess. |
+| `CODEINTERPRETER_MAX_RESULT_CHARS` (`16000`) | `codeinterpreter` | Max characters of the result returned to the model. |
+| `CODEINTERPRETER_ARTIFACT_TTL_SECONDS` (`86400`) | `codeinterpreter` | How long generated artifacts are kept. |
 
 ### Database Tuning
 
@@ -575,7 +604,7 @@ is patched in place once ready.
 ### Known limitations
 
 - If the very first streamed chunk exceeds 4096 characters, the tail message is sent without
-  `reply_to_message_id`. See `docs/remediation_2026-09-04/T12-telegram-stream.md` for details.
+  `reply_to_message_id`.
 - The rich-drafts streaming path (`sendRichMessage`/`sendRichMessageDraft`, `bot/telegram_rich.py`)
   is the **default** for private chats (`TELEGRAM_RICH_MESSAGES=auto` plus
   `TELEGRAM_RICH_DRAFTS=true`), and the streaming rework did not touch it: it uses a different
@@ -583,9 +612,8 @@ is patched in place once ready.
   handling. On a delivery failure `TELEGRAM_RICH_MESSAGES=required` re-raises and aborts the
   answer; `auto` swallows the error and falls back to legacy editing, but re-publishes the text
   only when no draft had been sent yet — an already-sent draft can be left showing stale content
-  (`bot/telegram_bot.py:4310-4347`). Note that most streaming tests configure the legacy mode, so
-  this path is thinly covered. Tracked separately — see
-  `docs/remediation_2026-09-04/T12-telegram-stream.md`.
+  (`bot/telegram_bot.py`). Note that most streaming tests configure the legacy mode, so
+  this path is thinly covered.
 
 ---
 
@@ -623,22 +651,26 @@ declares:
 `OpenAIHelper` validates the `tools` list against the loaded plugin set during
 initialisation; missing references are logged. When a request is prepared, the
 active mode constrains `allowed_plugins` (defaulting to `["All"]` when the
-mode declares no `tools`). See `bot/openai_helper.py:520` for the wiring.
+mode declares no `tools`). See `OpenAIHelper.resolve_allowed_plugins()` in
+`bot/openai_helper.py` for the wiring. If a session's system prompt claims a
+chat mode that the registry no longer knows (for example a mode removed from
+`chat_modes.yml`), the bot logs a WARNING once per session and disables every
+plugin that declares `dangerous_tools` (`terminal`, `codeinterpreter`,
+`agent_cron`, `mcp_server`, `agent_tools`, …) for that session; the rest stay
+available until the user picks a valid mode.
 User-level plugin disables from `/settings` are applied after the chat-mode
 allow-list, so they can only narrow the available tools.
 
 The current chat-mode catalogue is grouped as follows:
 
-- **Общие**: `assistant`, `text_improver`, `travel_guide`, `content_creator`,
-  `technical_writer`, `summary_assistant`, `primitives`.
-- **Программирование**: `code_assistant`, `sql_assistant`.
-- **Обучение**: `artist`, `english_tutor`, `psychologist`, `movie_expert`.
-- **Бизнес**: `code_interpreter`, `startup_idea_generator`, `money_maker`,
-  `accountant`, `project_manager`, `meta_writer`, `chief_assistant`.
-- **Агенты**: `skills_agent`.
+- **1. Основные**: `assistant`, `skills_agent` (skills agent; it replaced the
+  former text-improvement mode).
+- **2. Диалог и обучение**: `school_tutor`, `english_tutor`, `psychologist`.
 
-Mode tool names must match plugin **IDs** (filenames without `.py`), not the
-human-readable plugin names from `get_source_name()`.
+Mode tool names must match plugin **IDs** (filenames without `.py`, or package
+directory names), not the human-readable plugin names from `get_source_name()`.
+The legacy name `skills` in a mode's `tools:` still works as a deprecated alias
+of `agent_tools` (it enables the whole plugin and logs a WARNING).
 
 ---
 
@@ -661,10 +693,10 @@ By default every plugin in `bot/plugins` is loaded. Set `PLUGINS` only to
 restrict loading to an allow-list:
 
 ```env
-PLUGINS=ddg_web_search,ddg_image_search,ddg_translate,auto_tts,\
-website_content,stable_diffusion,github_analysis,youtube_transcript,\
-prompt_perfect,reminders,show_me_diagrams,chief,vkusvill,codeinterpreter,\
-mcp_server,text_document_qa,hindsight_memory,skills,terminal,agent_tools,\
+PLUGINS=ddg_web_search,ddg_image_search,auto_tts,\
+website_content,stable_diffusion,\
+reminders,show_me_diagrams,chief,vkusvill,codeinterpreter,\
+mcp_server,text_document_qa,hindsight_memory,terminal,agent_tools,\
 agent_cron,web_research
 ```
 
@@ -674,48 +706,31 @@ agent_cron,web_research
 |---|---|---|
 | `ddg_web_search` | `web_search` | Gateway-backed search (`llmgateway/web-search`), language hint support. |
 | `ddg_image_search` | `search_images` | Gateway-backed image search. |
-| `google_web_search` | `web_search` | Google Programmable Search; needs `GOOGLE_API_KEY` + `GOOGLE_CSE_ID`. |
-| `jina_web_search` | `web_search` | Jina Search; needs `JINA_API_KEY`. |
 | `website_content` | `website_content` | Gateway page reader (`llmgateway/web-read`); also handles YouTube via gateway. |
 | `web_research` | `research_articles` | Multi-step research; uses the light model to pick `web-research` vs. `web-deep-research`. |
 | `webshot` | `screenshot_website` | thum.io snapshots. |
-
-### Translation
-
-| Plugin | Tools | Notes |
-|---|---|---|
-| `ddg_translate` | `translate` | DuckDuckGo translation library (gateway-backed compatibility). |
 
 ### Images, Video, Speech
 
 | Plugin | Tools | Notes |
 |---|---|---|
-| `stable_diffusion` | `stable_diffusion`, `edit_image` | Gateway image generation/edit (Klein backends). |
-| `haiper_image_to_video` | `generate_video` | vsegpt.ru-backed image-to-video. |
-| `auto_tts` | `translate_text_to_speech` | Auto-TTS for outputs (uses OpenAI-compatible audio API). |
+| `stable_diffusion` | `stable_diffusion`, `edit_image`, `inspect_image` | Gateway image generation/edit/inspection (Klein backends). |
+| `auto_tts` | `text_to_speech` | Auto-TTS for outputs (uses OpenAI-compatible audio API). |
 
 ### Knowledge And Data
 
 | Plugin | Tools | Notes |
 |---|---|---|
-| `wolfram_alpha` | `answer_with_wolfram_alpha` | Needs `WOLFRAM_APP_ID`. |
-| `crypto` | `get_crypto_rate` | CoinCap rates. |
-| `iplocation` | `iplocation` | IP geolocation / ASN. |
+| `wolfram_alpha` | `answer_with_wolfram_alpha` | Needs `WOLFRAM_APP_ID`; exposes no tools without it. |
 | `weather` | `get_current_weather`, `get_forecast_weather` | Open Meteo. |
 | `pravo_gov_ru_api` | `search_documents` | Official publication.pravo.gov.ru legal act search; no API key required. |
-| `text_summarizer` | `summarize_text` | Yandex summarisation; needs `YANDEX_API_TOKEN`. |
-| `prompt_perfect` | `optimize_prompt` | Self-rewrites prompts via the helper. |
-| `movie_info` | `get_new_movies`, `get_movie_recommendations` | TMDb; needs `TMDB_API_KEY`. |
-| `spotify` | `spotify_get_currently_playing_song`, `spotify_get_users_top_artists`, `spotify_get_users_top_tracks` | Needs Spotify OAuth credentials. |
+| `movie_info` | `get_new_movies`, `get_movie_recommendations` | TMDb; needs `TMDB_API_KEY`; exposes no tools without it. |
 
 ### Documents
 
 | Plugin | Tools | Notes |
 |---|---|---|
-| `ask_your_pdf` | `analyze_pdf`, `upload_pdf` | Local PDF text extraction. |
 | `text_document_qa` | `upload_document`, `ask_question`, `ask_workspace`, `list_documents`, `delete_document`, `set_rag_mode`, `get_rag_status` | One AnythingLLM workspace per Telegram chat; `/rag` opens the RAG mode UX. |
-| `youtube_transcript` | `youtube_video_transcript` | Gateway transcript path. |
-| `youtube_audio_extractor` | `extract_youtube_audio` | pytube audio extraction. |
 
 `/rag` opens a chat-scoped RAG menu with status, document count, a document
 list button, and an enable/disable toggle. The toggle is stored in SQLite as a
@@ -723,28 +738,25 @@ chat setting. When RAG mode is on, ordinary text messages in that Telegram chat
 are answered through the chat's AnythingLLM workspace instead of the normal
 assistant flow. Uploading a supported document always adds it to the same
 workspace; turning RAG off in the `/rag` menu returns text messages to the
-standard conversation path.
+standard conversation path. RAG never swallows a message it cannot answer: if
+AnythingLLM is not configured, the chat has no uploaded documents, or the
+workspace request fails or raises, the text goes to the normal assistant flow
+instead (and enabling RAG while AnythingLLM is not configured is refused).
 
 ### Agent / Automation / System
 
 | Plugin | Tools | Notes |
 |---|---|---|
-| `agent_tools` | `manage_plan_tasks`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents` | See [Agent Runtime](#agent--subagent-runtime); `/background` runs same-chat background agent jobs. |
+| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, plus the skills tools `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `find_installable_skills`, `install_skill`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | One plugin (former `agent_tools` + `skills`). See [Agent Runtime](#agent--subagent-runtime) and [Skills Runtime](#skills-runtime); `/background` runs same-chat background agent jobs. |
 | `agent_cron` | `create_cron_job` | Separate scheduled agent tasks via `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove. |
-| `skills` | `list_skills`, `get_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | See [Skills Runtime](#skills-runtime). |
-| `mcp_server` | dynamic | See [MCP Integration](#mcp-integration). |
+| `mcp_server` | `register_mcp_server`, `list_mcp_servers`, `remove_mcp_server`, plus dynamic tools of registered servers | See [MCP Integration](#mcp-integration). |
 | `hindsight_memory` | `recall`, `list_memories`, `stats` | Manual Hindsight inspection; `/memory` exposes status, search, report, export, and clear when Hindsight is configured. |
-| `terminal` | `terminal` | Direct shell execution; pair with `skills.run_skill_script`. |
-| `codeinterpreter` | `deep_analysis` | Sandboxed Python with pandas / numpy / matplotlib / plotly. |
-| `github_analysis` | `analyze_github_code` | Reads and summarises GitHub repos with syntax highlighting. |
-| `show_me_diagrams` | `create_diagram` | PlantUML diagrams; requires Java, Graphviz `dot`, and `bot/plugins/plantuml.jar`. |
-| `chief` | `get_recipe`, `plan_menu` | Edamam recipes / meal planning. |
-| `vkusvill` | `shops`, `products_search`, `recipes`, `basket_create_link` | VkusVill grocery integration. |
-| `reaction` | `react_with_emoji` | Reactions on assistant messages. |
+| `terminal` | `terminal` | Direct shell execution; pair with `agent_tools.run_skill_script`. |
+| `codeinterpreter` | `deep_analysis` | Python with pandas / numpy / matplotlib / plotly. Runs in a bubblewrap (`bwrap`) sandbox — no network, no access to the bot's files — when `bwrap` is installed and working; otherwise it runs **without isolation** and logs a WARNING (see [Requirements](#requirements)). |
+| `show_me_diagrams` | `generate_diagram` | PlantUML diagrams; requires Java, Graphviz `dot`, and `bot/plugins/plantuml.jar`. |
+| `chief` | `get_recipe`, `plan_menu` | Edamam recipes / meal planning; needs `EDAMAM_APP_ID` + `EDAMAM_APP_KEY`, exposes no tools without them. |
+| `vkusvill` | `shops`, `products_search`, `product_details`, `product_analogs`, `products_discount`, `cart_link_create`, `recipes` | VkusVill grocery integration. |
 | `reminders` | `set_reminder`, `list_reminders`, `delete_reminder` | One-time and recurring reminders stored in SQLite. |
-| `task_management` | `create_task`, `list_tasks`, `update_task` | User-visible task list (separate from `agent_tools.manage_plan_tasks`). |
-| `language_learning` | `daily_practice`, `track_progress` | Vocabulary / grammar / conversation drills. |
-| `conversation_analytics` | `analyze_conversation`, `get_personalized_recommendations` | Rolling conversation analytics. |
 
 For `reminders`, ask e.g. “Remind me daily at 09:00 to drink water, 10 times in total.”
 `set_reminder` accepts `repeat_frequency`: `daily`, `weekly`, or `monthly`, optional
@@ -757,9 +769,9 @@ nothing is sent after the end date. Lists show the frequency and remaining sends
 Successful one-time reminders are deleted; failed deletions leave a persisted
 “sent” marker for later cleanup without resending.
 
-> **Note.** Tool function names are namespaced: `ddg_translate` declares a spec
-> named `translate`, which becomes the canonical name `ddg_translate.translate`
-> internally and reaches the model as `ddg_translate_translate` — a model-facing
+> **Note.** Tool function names are namespaced: `ddg_web_search` declares a spec
+> named `web_search`, which becomes the canonical name `ddg_web_search.web_search`
+> internally and reaches the model as `ddg_web_search_web_search` — a model-facing
 > name has to match `^[A-Za-z0-9_-]+$`, so the dot is replaced. Two plugins
 > declaring the same short name therefore never collide.
 
@@ -776,15 +788,16 @@ Key tools:
 - **`run_subagents`** — spawns up to 5 bounded subagents in parallel. Each
   subagent runs its own tool-call loop with `max_rounds` clamped to
   `[10, 50]` and uses `bot/prompts/subagent_system.md` as system prompt.
-  Subagents inherit the parent's `allowed_plugins` and cannot recursively call
-  `run_subagents`, `ask_telegram_user`, `deliver_to_user`, or
-  `cancel_pending_question`. Subagent final output is expected to summarize
+  Subagents inherit the parent's `allowed_plugins` and cannot call the
+  self-protection tools in `SUBAGENT_BLOCKED_FUNCTIONS` (e.g. `run_subagents`,
+  `ask_telegram_user`, `deliver_to_user`, `cancel_pending_question`,
+  `manage_plan_tasks`, `manage_goal_runs`, skill install/create). Subagent final output is expected to summarize
   findings, checked evidence, changed files, artifacts, and remaining risks for
   the parent agent.
-- **`ask_telegram_user`** — sends a question to the user and waits up to
-  `AGENT_ASK_USER_TIMEOUT_SECONDS` for a Telegram answer (text or inline
-  buttons). Pending questions are persisted under `data/`, so a restart does
-  not lose the prompt.
+- **`ask_telegram_user`** — sends a question to the user (optionally with
+  inline-button choices, free-text and multi-select options) and pauses the
+  current turn until they reply. Pending questions are persisted in the SQLite
+  table `agent_pending_questions`, so a restart does not lose the prompt.
 - **`cancel_pending_question`** — closes a pending question programmatically.
 - **`deliver_to_user`** — posts an artifact to the user's chat (text, file,
   image, audio, …). The plugin enforces:
@@ -798,9 +811,19 @@ Key tools:
   (`goal`, `success_criteria`, `verification`, `constraints`), and a task DAG.
   Each task has an `id` like `T1`, free-form `content`, `status`, and optional
   `depends_on` task ids. Statuses are `pending`, `in_progress`, `completed`,
-  `cancelled`. Runtime state is persisted only in SQLite (`agent_plan_tasks`
+  `cancelled`, `blocked`. Runtime state is persisted only in SQLite (`agent_plan_tasks`
   and `agent_plan_contracts`). Tasks older than `TASKS_TTL_SECONDS` (2 days)
   are pruned on load.
+- **`update_working_checkpoint`** — stores, lists, or clears a short working
+  checkpoint (operational scratch state) for the current agent task.
+- **`manage_goal_runs`** — `action ∈ {start, list, status, cancel, clear}`:
+  long-running background goal runs for the chat, started with a Definition of
+  Done and explicit runtime/token limits.
+
+Files produced by background work (`/background` jobs, goal runs, and `agent_cron`
+jobs) are registered in the session file list and get `F#` ids exactly like files
+from a normal reply, so later turns can refer to them. The session is pinned when
+the background task starts, so the tools and the file delivery see the same one.
 
 Telegram UX:
 
@@ -835,15 +858,20 @@ plugin every 5 seconds.
 
 ## Skills Runtime
 
-The `skills` plugin exposes Codex-style local skills (one folder per skill,
-with a `SKILL.md` file describing intent, optional scripts, and optional
-`agents/*.yaml` specialist profiles) as tools the model can call.
+The skills layer of the `agent_tools` plugin (`bot/plugins/agent_tools/skills_*.py`;
+the standalone `skills` plugin no longer exists) exposes Codex-style local skills
+(one folder per skill, with a `SKILL.md` file describing intent, optional scripts,
+and optional `agents/*.yaml` specialist profiles) as tools the model can call.
+Tool names are `agent_tools.<tool>`. The old plugin name `skills` in `PLUGINS` or
+a mode's `tools:` is a deprecated alias of `agent_tools`.
 
 Tools:
 
 - `list_skills` — inspect the available skills or refresh the catalog from disk.
   `skills_agent` already receives a short catalog for selecting a skill.
 - `get_skill` — fetch a single skill's full `SKILL.md` content.
+- `get_skill_reference` / `get_skill_resource` — read one markdown reference
+  file or one other resource file (templates, assets) of a skill.
 - `find_installable_skills` — search skills.sh via `npx skills find`.
 - `install_skill` — ask the requesting user to approve the exact source in Telegram,
   then install it into `SKILLS_DIR` and refresh the local registry.
@@ -858,7 +886,7 @@ Tools:
   (gated by `SKILLS_ALLOW_SCRIPTS=true` and the `SKILLS_SCRIPT_ADMIN_USER_IDS`
   allowlist).
 - `run_skill_agent` — create a subagent lazily from a skill's `agents/*.yaml`
-  profile and run it through `agent_tools.run_subagents` only when the model
+  profile and run it through the subagent runner only when the model
   explicitly needs that specialist.
 - `update_skill_progress` — persist a skill's progress note for later runs.
 - `record_skill_reflection` — accumulate repeated improvement proposals after
@@ -882,7 +910,8 @@ drive these tools end-to-end.
 
 The `mcp_server` plugin acts as an MCP **client**: it connects to one or more
 remote MCP servers, fetches their tool catalogues, and re-exposes each remote
-tool to the model under a namespaced ID (`mcp_<server>_<tool>` style).
+tool to the model under a namespaced ID: the remote tool is named
+`<server>_<tool>` and namespaced like any plugin tool (`mcp_server.<server>_<tool>`).
 
 - Auto-register servers via `DEFAULT_MCP_SERVERS=name1:url1,name2:url2`.
 - Restrict access via `MCP_SERVERS_ALLOWED_USERS`.
@@ -904,6 +933,12 @@ When configured, Hindsight is used twice by default:
 2. **Auto-save**: when a session is deleted, the bot snapshots the deleted
    session, returns control to Telegram, and runs fact extraction + retain
    in the background (subject to `HINDSIGHT_MAX_AUTO_SAVE_ITEMS`).
+
+While a session is still running, a background `burst_sweep` task also flushes
+accumulated turns into a retain job once `HINDSIGHT_BURST_MAX_TURNS` turns pile up
+or the chat has been quiet for `HINDSIGHT_BURST_QUIET_SECONDS`
+(`HINDSIGHT_BURST_ENABLED`). Scheduled `agent_cron` turns reach memory only when
+`HINDSIGHT_AUTONOMOUS_CAPTURE_ENABLED=true`, and are extracted separately.
 
 The fact extractor is intentionally strict: it stores durable preferences,
 ongoing projects, long-term constraints, and explicit "remember this"
@@ -950,7 +985,7 @@ clear actions.
 .
 ├── bot/
 │   ├── chat_modes.yml          # Chat modes catalogue
-│   ├── plugins/                # Built-in plugins (~43 modules)
+│   ├── plugins/                # Built-in plugins (modules and packages)
 │   ├── prompts/
 │   │   └── subagent_system.md  # Subagent system prompt
 │   ├── user_data.db            # SQLite (sessions, history, image refs, usage)
@@ -958,11 +993,14 @@ clear actions.
 ├── data/                       # Default PLUGIN_STORAGE_ROOT
 │   ├── skills/                 # Skill definitions (when SKILLS_DIR not overridden)
 │   ├── skill_workdir/          # Skill script work area
-│   ├── agent_pending_questions.json
-│   ├── conversation_analytics/
-│   ├── document_metadata/
-│   ├── language_data/
-│   ├── pdf_cache/
+│   ├── session_files/          # Files registered in the session file list (F# ids)
+│   ├── artifacts/              # Per-scope generated artifacts
+│   ├── mcp_servers.json        # Registered MCP servers
+│   ├── reminders.json
+│   ├── agent_cron_jobs.json
+│   ├── agent_background_jobs.json
+│   ├── document_metadata/      # text_document_qa metadata
+│   ├── anythingllm_workspaces.json
 │   └── …
 ├── examples/                   # Example MCP server / client
 ├── tests/                      # Top-level pytest suite
@@ -1013,7 +1051,6 @@ Useful focused suites:
 | Skills | `tests/test_skills_plugin.py` |
 | `text_document_qa` (AnythingLLM) | `tests/test_text_document_qa_anythingllm.py` |
 | `vkusvill` | `tests/test_vkusvill_plugin.py` |
-| `ask_your_pdf` | `tests/test_ask_your_pdf.py` |
 | `codeinterpreter` | `tests/test_codeinterpreter_plugin.py` |
 | MCP | `bot/tests/test_mcp_server.py` |
 
@@ -1075,7 +1112,7 @@ Reply directly to the Telegram document message. For non-image document replies,
 the bot downloads the replied file through Telegram, injects the temporary
 `local_path` into the model request, and removes that source copy after the turn.
 The active chat mode still needs file-capable tools enabled, such as `terminal`,
-`agent_tools`, `skills`, or a format-specific plugin, to modify the file and
+`agent_tools`, or a format-specific plugin, to modify the file and
 deliver the updated artifact.
 
 ### Hindsight shows documents but no memories
@@ -1094,9 +1131,21 @@ at startup. Either rename the offending function or set the env var to
 
 ### Skill scripts won't run
 
-- Confirm `SKILLS_ALLOW_SCRIPTS=true` and that the calling user's id is in
-  `SKILLS_SCRIPT_ADMIN_USER_IDS`.
+- Confirm `SKILLS_ALLOW_SCRIPTS=true` and, if you restricted
+  `SKILLS_SCRIPT_ADMIN_USER_IDS` (default `*` = everyone), that the calling user's
+  id is in it.
+- Make sure `agent_tools` is loaded: with a `PLUGINS` allow-list, include
+  `agent_tools` (the old name `skills` still works but logs a deprecation WARNING).
 - Check `SKILLS_DIR` actually exists and contains `SKILL.md`.
+
+### Code interpreter runs without isolation
+
+If the log contains `Код deep_analysis выполняется БЕЗ изоляции файловой системы и сети`,
+`bwrap` was not found or failed its startup probe, so `codeinterpreter` runs code
+without the sandbox. Install `bubblewrap` on the host (the Docker image already
+includes it; in Docker uncomment `security_opt` in `docker-compose.yml`) and make sure
+unprivileged user namespaces are allowed, then restart the bot: a definitive probe failure is
+cached for the lifetime of the process (a probe timeout or launch error is retried after 5 minutes).
 
 ---
 

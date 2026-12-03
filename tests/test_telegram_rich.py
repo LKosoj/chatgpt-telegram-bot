@@ -57,7 +57,7 @@ def test_build_send_rich_message_payload_translates_reply_and_markup():
         "chat_id": 123,
         "message_thread_id": 456,
         "rich_message": {"markdown": "**hello**"},
-        "reply_parameters": {"message_id": 789},
+        "reply_parameters": {"message_id": 789, "allow_sending_without_reply": True},
         "reply_markup": {"inline_keyboard": [[{"text": "Open", "callback_data": "open"}]]},
     }
     assert "text" not in payload
@@ -117,7 +117,7 @@ async def test_send_rich_markdown_posts_rich_message_payload():
             {
                 "chat_id": 123,
                 "rich_message": {"markdown": "**hello**"},
-                "reply_parameters": {"message_id": 456},
+                "reply_parameters": {"message_id": 456, "allow_sending_without_reply": True},
             },
             {"api_kwargs": {"allow_paid_broadcast": False}},
         )

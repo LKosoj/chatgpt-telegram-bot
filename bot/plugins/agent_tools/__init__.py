@@ -17,7 +17,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Upda
 from telegram.ext import ContextTypes
 
 from ... import net_safety
-from ...agent_delivery import send_agent_response, send_text_chunks
+from ...agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
 from ...ai_events import AIToolCall
 from ...artifact_paths import is_deliverable
 from ...tool_loop_policies import _tainted_plugin_ids, is_dangerous_tool
@@ -249,6 +249,8 @@ class AgentToolsPlugin(
     """
 
     plugin_id = "agent_tools"
+    # Старые id плагина: пользовательские настройки (disabled_plugins) могут хранить `skills`.
+    legacy_plugin_ids = frozenset({"skills"})
     function_prefix = "agent_tools"
     dangerous_tools = frozenset({
         "install_skill",
@@ -1131,11 +1133,15 @@ class AgentToolsPlugin(
             helper = getattr(self, "openai", None)
             if not helper or not hasattr(helper, "get_chat_response"):
                 raise RuntimeError("OpenAI helper is not available for background jobs")
+            # Сессию закрепляем до запуска: и инструменты, и доставка файлов видят одну и ту же
+            session_id = await resolve_delivery_session_id(helper, int(job["chat_id"]))
             request_context = RequestContext(
                 chat_id=int(job["chat_id"]),
                 user_id=int(job["user_id"]),
                 message_id=job.get("reply_to_message_id"),
                 request_id=f"background_{job_id}",
+                background=True,
+                session_id=session_id,
             )
             response, total_tokens = await helper.get_chat_response(
                 chat_id=int(job["chat_id"]),
@@ -1159,6 +1165,10 @@ class AgentToolsPlugin(
                 message_thread_id=job.get("message_thread_id"),
                 title=f"Background job `{job_id}` completed.",
                 config=getattr(helper, "config", None),
+                db=getattr(helper, "db", None),
+                session_id=session_id,
+                user_id=job.get("user_id"),
+                storage_root=self.storage_root,
             )
         except asyncio.CancelledError:
             job["status"] = "cancelled"
@@ -1523,11 +1533,14 @@ class AgentToolsPlugin(
             definition = json.loads(row.get("definition_of_done") or "{}")
             prompt = self._goal_run_prompt(str(row.get("prompt") or ""), definition, limits)
             bot = getattr(application, "bot", None) if application is not None else None
+            session_id = await resolve_delivery_session_id(helper, int(row["chat_id"]))
             request_context = RequestContext(
                 chat_id=int(row["chat_id"]),
                 user_id=int(row["user_id"]),
                 message_id=row.get("reply_to_message_id"),
                 request_id=f"goal_{run_id}",
+                background=True,
+                session_id=session_id,
             )
             response, total_tokens = await asyncio.wait_for(
                 helper.get_chat_response(
@@ -1563,6 +1576,10 @@ class AgentToolsPlugin(
                     message_thread_id=row.get("message_thread_id"),
                     title=f"Goal run `{run_id}` {status}.",
                     config=getattr(helper, "config", None),
+                    db=getattr(helper, "db", None),
+                    session_id=session_id,
+                    user_id=row.get("user_id"),
+                    storage_root=self.storage_root,
                 )
         except asyncio.TimeoutError:
             await self._finish_goal_run(run_id, "budget_exhausted", error="Goal run exceeded max_runtime_seconds")
@@ -4530,6 +4547,8 @@ class AgentToolsPlugin(
                 return
             manager = getattr(getattr(self, "openai", None), "plugin_manager", None)
             plugin_id = payload.get("plugin")
+            if plugin_id in getattr(self, "legacy_plugin_ids", frozenset()):
+                plugin_id = self.plugin_id  # старые pending-вопросы из SQLite хранят `skills`
             plugin = (manager.get_plugin(plugin_id) if (manager and plugin_id) else None) or (
                 self if plugin_id == self.plugin_id else None
             )

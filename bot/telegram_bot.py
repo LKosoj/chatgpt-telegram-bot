@@ -26,7 +26,7 @@ from telegram import InputTextMessageContent, BotCommand, ForceReply
 from telegram.error import RetryAfter, TimedOut, BadRequest
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, \
     filters, InlineQueryHandler, CallbackQueryHandler, Application, ContextTypes, CallbackContext, TypeHandler, \
-    ConversationHandler
+    ConversationHandler, Defaults
 
 from PIL import Image
 
@@ -2486,6 +2486,10 @@ class ChatGPTTelegramBot:
         settings = await self._settings_for_user_async(user_id)
         disabled = plugins[index] not in set(normalize_string_list(settings.get(USER_DISABLED_PLUGINS_SETTING)))
         set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, plugins[index], disabled)
+        # Старые имена плагина в меню не видны — снимаем их, иначе они не выключаются никогда
+        plugin = (getattr(self.openai.plugin_manager, 'plugins', None) or {}).get(plugins[index])
+        for legacy_id in getattr(plugin, 'legacy_plugin_ids', ()):
+            set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, legacy_id, False)
         await self._db_call("save_user_settings", user_id, settings)
         await query.answer(localized_text(
             'settings_plugin_disabled' if disabled else 'settings_plugin_enabled',
@@ -2747,8 +2751,12 @@ class ChatGPTTelegramBot:
         # Why: запись в self.openai.conversations[conversation_key] должна идти под
         # conversation_lock, иначе сталкивается с write'ами из process_message.
         conversation_lock = await self._get_conversation_lock(conversation_key)
-        async with conversation_lock:
-            await self._handle_prompt_selection_locked(update, context, query, conversation_key)
+        try:
+            async with conversation_lock:
+                await self._handle_prompt_selection_locked(update, context, query, conversation_key)
+        finally:
+            # Why: steering, принятый пока кнопка держала лок, иначе остался бы в очереди.
+            await self._flush_steering_to_buffer(update.effective_chat.id)
 
     async def _handle_prompt_selection_locked(
         self,
@@ -4143,6 +4151,12 @@ class ChatGPTTelegramBot:
         for key in idle_keys:
             del self.message_buffer[key]
 
+    @staticmethod
+    def _buffer_timer_idle(timer) -> bool:
+        # Why: finally в process_buffer выполняется внутри самой задачи-таймера — она ещё не done(),
+        # но уже никого не обработает, поэтому считаем её свободной.
+        return timer is None or timer.done() or timer is asyncio.current_task()
+
     def _ensure_message_buffer(self, chat_id: int) -> dict:
         if chat_id not in self.message_buffer:
             # Оппортунистически очищаем неактивные записи перед добавлением новой
@@ -4261,9 +4275,7 @@ class ChatGPTTelegramBot:
                     'message_id': item.message_id,
                     'message_timestamp': item.message_timestamp,
                 })
-            if not buffer_data['processing'] and (
-                buffer_data['timer'] is None or buffer_data['timer'].done()
-            ):
+            if not buffer_data['processing'] and self._buffer_timer_idle(buffer_data['timer']):
                 buffer_data['timer'] = self._track_task(
                     self._delayed_process_buffer(chat_id),
                     name=f"message_buffer_{chat_id}",
@@ -4432,9 +4444,7 @@ class ChatGPTTelegramBot:
                                 'message_timestamp': item.message_timestamp,
                             })
                         buffer_data['processing'] = False
-                        if buffer_data['messages'] and (
-                            buffer_data['timer'] is None or buffer_data['timer'].done()
-                        ):
+                        if buffer_data['messages'] and self._buffer_timer_idle(buffer_data['timer']):
                             buffer_data['timer'] = self._track_task(
                                 self._delayed_process_buffer(chat_id),
                                 name=f"message_buffer_{chat_id}",
@@ -4554,13 +4564,29 @@ class ChatGPTTelegramBot:
                     )
                 return result
 
+            completed = False
             try:
                 if conversation_state_key is not None:
                     with self.openai.chat_state_scope(conversation_state_key):
-                        return await _run_with_steering()
-                return await _run_with_steering()
+                        result = await _run_with_steering()
+                else:
+                    result = await _run_with_steering()
+                completed = True
+                return result
             finally:
                 self._forget_inflight_session(conversation_key, pinned_session_id)
+                if not completed:
+                    # Why: исключение в _run_locked обрывает цикл drain, а принятый steering
+                    # нельзя терять — переносим его в буфер, не подавляя исходную ошибку.
+                    flush_chat_id = getattr(getattr(update, 'effective_chat', None), 'id', None)
+                    if flush_chat_id is not None:
+                        try:
+                            await self._flush_steering_to_buffer(flush_chat_id)
+                        except Exception as e:
+                            logger.error(
+                                "Failed to flush steering after turn failure error=%s",
+                                log_exception_shape(e),
+                            )
 
     async def _get_conversation_lock(self, conversation_key) -> asyncio.Lock:
         if not hasattr(self, '_conversation_locks'):
@@ -5157,7 +5183,7 @@ class ChatGPTTelegramBot:
                 if asyncio.iscoroutine(result):
                     result = await result
                 state["result"] = result
-                return await self._handle_plugin_prompt_result(result, update)
+                return await self._handle_plugin_prompt_result(result, update, session_id=session_id)
 
             chat_action = handler_config.get("chat_action")
             if chat_action:
@@ -5269,13 +5295,13 @@ class ChatGPTTelegramBot:
                 log_exception_shape(exc),
             )
 
-    async def _handle_plugin_prompt_result(self, result, update: Update) -> bool:
+    async def _handle_plugin_prompt_result(self, result, update: Update, session_id=None) -> bool:
         if result is False or result is None:
             return False
         if result is True:
             return True
         if is_direct_result(result):
-            await self._handle_direct_result(update, result)
+            await self._handle_direct_result(update, result, session_id=session_id)
             return True
         assert update.effective_message is not None
         if isinstance(result, dict) and "error" in result:
@@ -5991,7 +6017,10 @@ class ChatGPTTelegramBot:
                 result = await handler(update_for_handler, context)
                 if result:  # Если обработчик что-то вернул
                     if is_direct_result(result):
-                        await self._handle_direct_result(update_for_handler, result)
+                        direct_session_id = await self._pinned_session_id(
+                            get_conversation_key(update_for_handler), None
+                        )
+                        await self._handle_direct_result(update_for_handler, result, session_id=direct_session_id)
                     elif isinstance(result, dict) and "error" in result:
                         if message:
                             await message.reply_text(
@@ -6046,7 +6075,10 @@ class ChatGPTTelegramBot:
             
             # Обрабатываем результат
             if is_direct_result(result):
-                await self._handle_direct_result(update_for_handler, result)
+                direct_session_id = await self._pinned_session_id(
+                    get_conversation_key(update_for_handler), None
+                )
+                await self._handle_direct_result(update_for_handler, result, session_id=direct_session_id)
             elif isinstance(result, dict) and 'error' in result:
                 if message:
                     await message.reply_text(
@@ -6633,13 +6665,17 @@ class ChatGPTTelegramBot:
 
         conversation_key = get_conversation_key(update)
         conversation_lock = await self._get_conversation_lock(conversation_key)
-        async with conversation_lock:
-            return await self._handle_session_callback_locked(
-                update,
-                context,
-                query,
-                conversation_key,
-            )
+        try:
+            async with conversation_lock:
+                return await self._handle_session_callback_locked(
+                    update,
+                    context,
+                    query,
+                    conversation_key,
+                )
+        finally:
+            # Why: steering, принятый пока кнопка держала лок, иначе остался бы в очереди.
+            await self._flush_steering_to_buffer(update.effective_chat.id)
 
     def _configured_openai_models(self) -> list[str]:
         get_model_choices = getattr(self.openai, "get_model_choices", None)
@@ -6781,7 +6817,6 @@ class ChatGPTTelegramBot:
                     chat_id=conversation_key,
                     content='',
                     session_id=session_id,
-                    clear_steering=True,
                 )
                 await self.reset(update, context)  # Обновляем список сессий
                     
@@ -6911,7 +6946,8 @@ class ChatGPTTelegramBot:
                 .token(self.config['token']) \
                 .post_init(self.post_init) \
                 .post_shutdown(self._post_shutdown) \
-                .concurrent_updates(True)
+                .concurrent_updates(True) \
+                .defaults(Defaults(allow_sending_without_reply=True))
 
             telegram_local_mode = self.config.get('telegram_local_mode', True)
             telegram_base_url = self.config.get(

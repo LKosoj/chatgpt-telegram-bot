@@ -9,7 +9,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .artifact_paths import session_files_root, session_files_workspace
+from .artifact_paths import is_deliverable, session_files_root, session_files_workspace
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +21,9 @@ _MAX_FILENAME_LEN = 120
 _MAX_EXTENSION_LEN = 20
 _MAX_SUMMARY_LEN = 140
 _MAX_CAPTION_LEN = 1024
+_MAX_STORED_NAME_BYTES = 255
+_PREFIX_RESERVE_BYTES = 16
+_CAPTION_LEAD_ID_RE = re.compile(r"^\s*[Ff](\d+)\b")
 
 
 def _sanitize_catalog_text(value: Any, max_len: int | None = None) -> str:
@@ -35,7 +38,17 @@ def _sanitize_catalog_text(value: Any, max_len: int | None = None) -> str:
     return text
 
 
-def safe_session_file_name(raw_name: str | None, fallback: str = "file") -> str:
+def _truncate_utf8(text: str, max_bytes: int) -> str:
+    """Обрезает строку по байтам UTF-8, не разрезая символ."""
+    return text.encode("utf-8")[: max(max_bytes, 0)].decode("utf-8", "ignore")
+
+
+def safe_session_file_name(
+    raw_name: str | None,
+    fallback: str = "file",
+    *,
+    max_bytes: int = _MAX_STORED_NAME_BYTES - _PREFIX_RESERVE_BYTES,
+) -> str:
     """Normalize a user-supplied filename for safe storage inside a session directory."""
     candidate = str(raw_name or "").replace("\\", "/")
     candidate = candidate.rsplit("/", 1)[-1]
@@ -46,14 +59,21 @@ def safe_session_file_name(raw_name: str | None, fallback: str = "file") -> str:
     if not candidate or candidate in {".", ".."}:
         candidate = fallback
 
-    if len(candidate) > _MAX_FILENAME_LEN:
+    if len(candidate) > _MAX_FILENAME_LEN or len(candidate.encode("utf-8")) > max_bytes:
         stem, ext = os.path.splitext(candidate)
-        if ext and len(ext) <= _MAX_EXTENSION_LEN and len(ext) < _MAX_FILENAME_LEN:
-            max_stem_len = _MAX_FILENAME_LEN - len(ext)
-            stem = stem[:max_stem_len].rstrip(" .") or fallback[:max_stem_len]
-            candidate = f"{stem}{ext}"
-        else:
-            candidate = candidate[:_MAX_FILENAME_LEN].rstrip(" .") or fallback
+        if not (
+            ext
+            and len(ext) <= _MAX_EXTENSION_LEN
+            and len(ext) < _MAX_FILENAME_LEN
+            and len(ext.encode("utf-8")) <= max_bytes // 2
+        ):
+            stem, ext = candidate, ""
+        stem = stem[: _MAX_FILENAME_LEN - len(ext)]
+        stem = _truncate_utf8(stem, max_bytes - len(ext.encode("utf-8")))
+        stem = stem.rstrip(" .") or _truncate_utf8(
+            fallback, max_bytes - len(ext.encode("utf-8"))
+        )
+        candidate = f"{stem}{ext}"
 
     return candidate
 
@@ -71,9 +91,12 @@ def session_file_path(
     if workspace.parent != root:
         raise ValueError(f"Unsafe session_id path escape: {session_id!r}")
     workspace.mkdir(parents=True, exist_ok=True)
-    safe_name = safe_session_file_name(file_name)
     safe_short_id = re.sub(r"[^A-Za-z0-9_-]", "", str(short_id or "").strip().upper()) or "F0"
-    return workspace / f"{safe_short_id}_{safe_name}"
+    prefix = f"{safe_short_id}_"
+    safe_name = safe_session_file_name(
+        file_name, max_bytes=_MAX_STORED_NAME_BYTES - len(prefix.encode("utf-8"))
+    )
+    return workspace / f"{prefix}{safe_name}"
 
 
 def cleanup_session_files_dir(
@@ -279,7 +302,7 @@ def _format_caption_with_short_id(existing_caption: Any, short_id: str) -> str:
     caption = str(existing_caption or "").strip()
     if not caption:
         return short_id
-    if re.search(rf"\b{re.escape(short_id)}\b", caption):
+    if re.match(rf"{re.escape(short_id)}\b", caption):
         return caption[:_MAX_CAPTION_LEN]
     return f"{short_id} — {caption}"[:_MAX_CAPTION_LEN]
 
@@ -292,6 +315,7 @@ async def prepare_direct_result_session_files(
     chat_id: int | None,
     user_id: int | None,
     storage_root: str | Path | None = None,
+    scope: str | None = None,
 ) -> list[dict[str, Any]]:
     """Register/cache bot-delivered direct_result media files in session_files before delivery."""
     if isinstance(response, str):
@@ -312,6 +336,11 @@ async def prepare_direct_result_session_files(
     register_fn = getattr(db, "register_session_file_async", None) if db is not None else None
     update_fn = getattr(db, "update_session_file_fields_async", None) if db is not None else None
 
+    if scope is None:
+        from .utils import compute_scope_key  # локально: utils тянет telegram и PIL
+
+        scope = compute_scope_key(chat_id, user_id)
+
     for payload in targets:
         kind = payload.get("kind")
         if kind not in {"photo", "file", "gif"}:
@@ -322,8 +351,28 @@ async def prepare_direct_result_session_files(
         if result_format == "path" and (not value or not os.path.isfile(str(value))):
             continue
 
+        if result_format == "path":
+            # Та же проверка, что у отправителя: запрещённый путь не копируем и не регистрируем
+            allowed, reason = is_deliverable(
+                str(value),
+                scope=scope,
+                storage_root=str(storage_root) if storage_root is not None else None,
+                session_id=session_id,
+            )
+            if not allowed:
+                logger.warning(
+                    "Skip staging direct_result path=%s reason=%s",
+                    os.path.basename(str(value)),
+                    reason,
+                )
+                continue
+
         existing_short_id = payload.get("session_file_short_id")
         if existing_short_id:
+            # Подпись с F# нужна finalize, чтобы сопоставить file_id с записью
+            payload["caption"] = _format_caption_with_short_id(
+                payload.get("caption"), str(existing_short_id)
+            )
             staged.append({"short_id": existing_short_id, "kind": kind})
             continue
 
@@ -405,6 +454,22 @@ def _extract_sent_media_file_id(message: Any) -> str | None:
     return None
 
 
+def _normalize_short_id(value: Any) -> str | None:
+    match = _SHORT_ID_RE.match(str(value or "").strip())
+    return f"F{int(match.group(1))}" if match else None
+
+
+def _match_short_id_from_caption(caption: Any, pending: dict[str, str]) -> str | None:
+    """Находит F# в подписи отправленного сообщения; без уверенного совпадения — None."""
+    text = str(caption or "")
+    lead = _CAPTION_LEAD_ID_RE.match(text)
+    if lead:
+        candidate = f"F{int(lead.group(1))}"
+        if candidate in pending:
+            return candidate
+    return None
+
+
 async def finalize_direct_result_session_files(
     db: Any,
     session_id: str | None,
@@ -420,30 +485,33 @@ async def finalize_direct_result_session_files(
         return
 
     messages = sent_messages if isinstance(sent_messages, (list, tuple)) else [sent_messages]
-    media_entries: list[tuple[str, int | None]] = []
+    pending: dict[str, str] = {}
+    for entry in staged:
+        normalized = _normalize_short_id(entry.get("short_id"))
+        if normalized:
+            pending[normalized] = str(entry.get("short_id"))
+
     for msg in messages:
+        if not pending:
+            break
         file_id = _extract_sent_media_file_id(msg)
-        if file_id:
-            media_entries.append((file_id, getattr(msg, "message_id", None)))
-
-    if len(media_entries) != len(staged):
-        logger.warning(
-            "Skipping session_file Telegram ID backfill due to count mismatch: staged=%d sent_media=%d",
-            len(staged),
-            len(media_entries),
-        )
-        return
-
-    for entry, (file_id, message_id) in zip(staged, media_entries):
-        short_id = entry.get("short_id")
-        if not short_id:
+        if not file_id:
             continue
+        short_id = _match_short_id_from_caption(getattr(msg, "caption", None), pending)
+        if short_id is None:
+            continue
+        original = pending.pop(short_id)
         try:
             await update_fn(
                 session_id,
-                short_id,
+                original,
                 telegram_file_id=file_id,
-                telegram_message_id=message_id,
+                telegram_message_id=getattr(msg, "message_id", None),
             )
         except Exception as exc:
-            logger.warning("Failed to backfill session_file %s: %s", short_id, exc)
+            logger.warning("Failed to backfill session_file %s: %s", original, exc)
+
+    if pending:
+        logger.warning(
+            "Session_file Telegram ID backfill: no caption match for %s", sorted(pending)
+        )

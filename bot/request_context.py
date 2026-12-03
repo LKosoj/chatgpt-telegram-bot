@@ -14,6 +14,9 @@ class RequestContext:
     # auto-detection: cron reuses the chat's active session, so a session mixes live and
     # autonomous turns; marking the whole session autonomous would risk losing real user facts.
     autonomous: bool = False
+    # True для фоновых запусков (agent_cron, фоновые задачи agent_tools): они идут в чате пользователя
+    # параллельно с живым диалогом и не должны забирать его steering-сообщения.
+    background: bool = False
 
     @property
     def plugin_chat_id(self) -> int:

@@ -898,6 +898,22 @@ async def test_settings_plugin_toggle_can_reenable_plugin():
 
 
 @pytest.mark.asyncio
+async def test_settings_plugin_toggle_clears_legacy_plugin_ids():
+    bot = _make_bot(allowed_user_ids="*")
+    bot.openai.plugin_manager = FakeSettingsPluginManager()
+    bot.openai.plugin_manager.plugins = {
+        "alpha": SimpleNamespace(legacy_plugin_ids=frozenset({"old_alpha"})),
+        "beta": object(),
+    }
+    bot.db.get_user_settings.return_value = {"disabled_plugins": ["alpha", "old_alpha"]}
+    update = FakeCallbackUpdate("settings:plugin_toggle:0:0", user_id=999)
+
+    await bot.handle_settings_callback(update, _make_context())
+
+    bot.db.save_user_settings.assert_called_with(999, {"disabled_plugins": []})
+
+
+@pytest.mark.asyncio
 async def test_settings_skill_toggle_saves_disabled_skills():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.plugin_manager = FakeSettingsPluginManager()

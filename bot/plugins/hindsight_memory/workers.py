@@ -207,7 +207,14 @@ class HindsightWorkersMixin:
             )
             if not inserted:
                 return
-            self._discard_session_turn_buffers_locked(user_id, chat_id)
+            # Buffers belong to the active session: drop them only when that session is
+            # the one being deleted (query the DB only when there is something to drop).
+            if any(
+                key[0] == user_id and key[2] is False
+                and (chat_id is None or key[1] == int(chat_id))
+                for key in self._turn_buffers
+            ) and await self._deleted_session_is_active(user_id, payload.session_id):
+                self._discard_session_turn_buffers_locked(user_id, chat_id)
         await self._append_memory_event(
             "session_before_delete",
             user_id=payload.user_id,
@@ -518,6 +525,19 @@ class HindsightWorkersMixin:
         not take it (the lock is not reentrant). Used by ``_clear_memory``."""
         for key in [key for key in list(self._turn_buffers.keys()) if key[0] == int(user_id)]:
             self._turn_buffers.pop(key, None)
+
+    async def _deleted_session_is_active(self, user_id: int, session_id: str) -> bool:
+        """Whether ``session_id`` is the user's active session. Returns False on error
+        or when there is no active session: a duplicate extraction beats lost turns."""
+        try:
+            active = await self._active_session_id_for_burst(int(user_id))
+        except Exception:
+            logger.exception(
+                "Hindsight could not resolve active session for user_id=%s; burst buffer kept",
+                user_id,
+            )
+            return False
+        return active is not None and active == session_id
 
     def _discard_session_turn_buffers_locked(
         self, user_id: int, chat_id: int | None = None,

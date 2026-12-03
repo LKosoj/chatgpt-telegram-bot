@@ -65,7 +65,7 @@ def build_send_rich_message_payload(
         "reply_markup": reply_markup,
     }
     if reply_to_message_id is not None:
-        payload["reply_parameters"] = {"message_id": int(reply_to_message_id)}
+        payload["reply_parameters"] = {"message_id": int(reply_to_message_id), "allow_sending_without_reply": True}
     return _drop_none(payload)
 
 

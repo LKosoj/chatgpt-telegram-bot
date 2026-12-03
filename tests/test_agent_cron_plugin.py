@@ -136,7 +136,7 @@ async def test_agent_cron_failure_uses_rich_config(tmp_path, cron_db):
                 "rich_message": {
                     "markdown": f"Cron job `{job['id']}` failed: cron failed"
                 },
-                "reply_parameters": {"message_id": 77},
+                "reply_parameters": {"message_id": 77, "allow_sending_without_reply": True},
             },
             {"api_kwargs": None},
         )
@@ -438,3 +438,116 @@ async def test_execute_validates_prompt_and_ids_and_captures_reply_and_thread(tm
     assert rows[0]["reply_to_message_id"] == 555
     assert rows[0]["message_thread_id"] == 777
 
+
+class _FakeDb:
+    def __init__(self, session_id):
+        self.session_id = session_id
+
+    async def get_active_session_id_async(self, chat_id):
+        return self.session_id
+
+
+class _SessionHelper(FakeHelper):
+    def __init__(self, tmp_path, session_id, file_session="sess-1"):
+        super().__init__()
+        self.db = _FakeDb(session_id)
+        from bot.session_files import session_files_workspace
+        workspace = session_files_workspace(str(tmp_path), file_session)
+        workspace.mkdir(parents=True, exist_ok=True)
+        self.path = workspace / "F1_a.txt"
+        self.path.write_text("data", encoding="utf-8")
+
+    async def get_chat_response(self, **kwargs):
+        self.requests.append(kwargs)
+        return {"direct_result": {"kind": "file", "format": "path", "file_path": str(self.path)}}, 5
+
+
+class _DocBot(FakeBot):
+    def __init__(self):
+        super().__init__()
+        self.documents = []
+
+    async def send_document(self, **kwargs):
+        self.documents.append(kwargs)
+        return SimpleNamespace(message_id=100 + len(self.documents))
+
+
+async def _run_session_job(tmp_path, cron_db, helper, bot):
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    parsed = plugin._parse_schedule("daily at 09:30")
+    job = await plugin._create_job(
+        chat_id=100, user_id=42, schedule="daily at 09:30", prompt="make a file",
+        parsed=parsed, reply_to_message_id=77,
+    )
+    await plugin._run_job(bot, job["scope"], job["id"], manual=True)
+
+
+@pytest.mark.asyncio
+async def test_run_job_delivers_session_file_from_active_session(tmp_path, cron_db):
+    helper = _SessionHelper(tmp_path, "sess-1")
+    bot = _DocBot()
+
+    await _run_session_job(tmp_path, cron_db, helper, bot)
+
+    assert len(bot.documents) == 1
+    assert bot.documents[0]["allow_sending_without_reply"] is True
+    assert not any("unavailable" in m["text"] for m in bot.messages)
+    ctx = helper.requests[0]["request_context"]
+    assert ctx.background is True
+    assert ctx.autonomous is True
+    assert ctx.session_id == "sess-1"
+
+
+class _RegisteringDb(_FakeDb):
+    def __init__(self, session_id):
+        super().__init__(session_id)
+        self.registered = []
+        self.updates = []
+
+    async def register_session_file_async(self, **kwargs):
+        self.registered.append(kwargs)
+        return {"short_id": "F2"}
+
+    async def update_session_file_fields_async(self, session_id, short_id, **fields):
+        self.updates.append((session_id, short_id, fields))
+
+
+@pytest.mark.asyncio
+async def test_run_job_registers_delivered_file_in_session(tmp_path, cron_db):
+    helper = _SessionHelper(tmp_path, "sess-1")
+    helper.db = _RegisteringDb("sess-1")
+    bot = _DocBot()
+
+    await _run_session_job(tmp_path, cron_db, helper, bot)
+
+    assert len(helper.db.registered) == 1
+    registered = helper.db.registered[0]
+    assert registered["session_id"] == "sess-1"
+    assert registered["chat_id"] == 100
+    assert registered["user_id"] == 42
+    assert any(u[1] == "F2" and "local_path" in u[2] for u in helper.db.updates)
+    assert bot.documents[0]["caption"].startswith("F2")
+
+
+@pytest.mark.asyncio
+async def test_run_job_rejects_session_file_without_active_session(tmp_path, cron_db):
+    helper = _SessionHelper(tmp_path, None)
+    bot = _DocBot()
+
+    await _run_session_job(tmp_path, cron_db, helper, bot)
+
+    assert bot.documents == []
+    assert any("Artifact path is unavailable" in m["text"] for m in bot.messages)
+    assert helper.requests[0]["request_context"].session_id is None
+
+
+@pytest.mark.asyncio
+async def test_run_job_reply_sets_allow_sending_without_reply(tmp_path, cron_db):
+    helper = FakeHelper()
+    bot = FakeBot()
+
+    await _run_session_job(tmp_path, cron_db, helper, bot)
+
+    assert bot.messages[0]["reply_to_message_id"] == 77
+    assert bot.messages[0]["allow_sending_without_reply"] is True

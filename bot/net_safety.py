@@ -48,6 +48,42 @@ DEFAULT_MAX_BYTES = 10 * 1024 * 1024  # 10 MiB
 
 _CHUNK = 65536
 _REDIRECT_STATUS_CODES = {301, 302, 303, 307, 308}
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+# При смене origin (схема+хост+порт) на редиректе остаются только эти заголовки, все
+# остальные (Authorization, Cookie, X-API-Key и любые самодельные токены) снимаются.
+_CROSS_ORIGIN_SAFE_HEADERS = frozenset(
+    {"accept", "accept-encoding", "accept-language", "content-type", "user-agent"}
+)
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    """None для неразбираемого URL (например, порт вне диапазона) — считается чужим origin."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    return scheme, (parts.hostname or "").lower(), port or _DEFAULT_PORTS.get(scheme)
+
+
+def _same_origin(a: str, b: str) -> bool:
+    origin = _origin(a)
+    return origin is not None and origin == _origin(b)
+
+
+def _keep_safe_headers(headers: dict) -> dict:
+    """Копия headers только с безопасными заголовками (регистронезависимо)."""
+    return {k: v for k, v in headers.items() if k.lower() in _CROSS_ORIGIN_SAFE_HEADERS}
+
+
+def _strip_headers_on_cross_origin(new_req: urllib.request.Request, old_url: str, new_url: str) -> None:
+    """Для sync-редиректа: при смене origin убирает из new_req все небезопасные заголовки."""
+    if _same_origin(old_url, new_url):
+        return
+    for name in list(new_req.headers):
+        if name.lower() not in _CROSS_ORIGIN_SAFE_HEADERS:
+            del new_req.headers[name]
 
 # NAT64 (RFC 6052) prefixes: an IPv6 address in either range embeds an IPv4 address in
 # its low-order bits. ipaddress.IPv6Address.is_global does not look at that embedded
@@ -336,7 +372,10 @@ def safe_urlopen(
                 raise urllib.error.HTTPError(
                     newurl, code, f"redirect refused: {err}", headers, fp,
                 )
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+            new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+            if new_req is not None:
+                _strip_headers_on_cross_origin(new_req, req.full_url, newurl)
+            return new_req
 
     # Why: max_redirections/max_repeats are read from the HTTPRedirectHandler
     # instance itself in http_error_302 (self.max_redirections), not from the
@@ -395,9 +434,14 @@ async def safe_request(
     реализуем понижение POST->GET для 301/302, как это делают браузеры/requests) —
     в вызовах этого проекта редиректы на POST не ожидаются.
 
+    При смене origin (схема+хост+порт) на редиректе у вызывающего остаются только
+    заголовки Accept/Accept-Encoding/Accept-Language/Content-Type/User-Agent, остальные
+    (Authorization, Cookie, X-API-Key и т.п.) снимаются насовсем, в т.ч. для цепочки a->b->a.
+
     transport=... — только для тестов (httpx.MockTransport), в проде не передаётся.
     """
     current_url = url
+    request_headers = headers
     redirects_left = max_redirects
     async with httpx.AsyncClient(transport=transport, follow_redirects=False, timeout=timeout) as client:
         while True:
@@ -406,7 +450,7 @@ async def safe_request(
                 raise UnsafeURLError(validation_error)
 
             content = bytearray()
-            async with client.stream(method, current_url, headers=headers, json=json) as response:
+            async with client.stream(method, current_url, headers=request_headers, json=json) as response:
                 async for chunk in response.aiter_bytes():
                     content.extend(chunk)
                     if len(content) > max_bytes:
@@ -419,7 +463,10 @@ async def safe_request(
                 if redirects_left <= 0:
                     raise UnsafeURLError(f"too many redirects (limit {max_redirects})")
                 redirects_left -= 1
-                current_url = str(httpx.URL(current_url).join(location))
+                next_url = str(httpx.URL(current_url).join(location))
+                if request_headers and not _same_origin(next_url, current_url):
+                    request_headers = _keep_safe_headers(request_headers)
+                current_url = next_url
                 continue
 
             return SafeResponse(

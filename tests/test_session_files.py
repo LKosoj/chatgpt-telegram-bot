@@ -900,3 +900,33 @@ def test_prompt_with_replied_file_context_sanitizes_brackets_parens_and_newlines
     assert mime_line == "- mime_type: application/pdf - injected: true"
 
 
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["中" * 200 + ".pdf", "😀" * 200 + ".png", "文" * 300],
+)
+def test_safe_session_file_name_bounds_utf8_bytes(name):
+    result = safe_session_file_name(name)
+    encoded = result.encode("utf-8")
+    assert len(encoded) <= 255 - 16
+    assert "�" not in result
+    if "." in name:
+        assert result.endswith(name[name.rindex("."):])
+
+
+def test_session_file_path_name_fits_filesystem_limit(tmp_path):
+    path = session_file_path("sid", "F123456", "文" * 200 + ".txt", storage_root=tmp_path)
+    assert len(path.name.encode("utf-8")) <= 255
+    path.write_bytes(b"x")
+    assert path.read_bytes() == b"x"
+
+
+def test_format_caption_with_short_id_prefixes_once():
+    from bot.session_files import _format_caption_with_short_id, _match_short_id_from_caption
+
+    once = _format_caption_with_short_id("отчёт", "F3")
+    assert once == "F3 — отчёт"
+    assert _format_caption_with_short_id(once, "F3") == once
+    mid = _format_caption_with_short_id("см. F3 ниже", "F3")
+    assert _match_short_id_from_caption(mid, {"F3": "x"}) == "F3"

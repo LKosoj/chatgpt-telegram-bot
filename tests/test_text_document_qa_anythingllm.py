@@ -199,7 +199,8 @@ def test_rag_mode_state_is_persisted_per_chat_in_database(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-async def test_rag_prompt_reads_settings_off_the_event_loop(tmp_path, enabled):
+async def test_rag_prompt_reads_settings_off_the_event_loop(tmp_path, monkeypatch, enabled):
+    _set_anythingllm_env(monkeypatch)
     plugin = _plugin(tmp_path, httpx.MockTransport(lambda request: httpx.Response(404)))
     event_loop_thread = get_ident()
 
@@ -209,6 +210,7 @@ async def test_rag_prompt_reads_settings_off_the_event_loop(tmp_path, enabled):
         return {plugin.RAG_MODE_SETTING: enabled}
 
     plugin.db = SimpleNamespace(get_chat_settings=get_chat_settings)
+    plugin._get_user_documents = AsyncMock(return_value=[{"doc_id": "d"}])
     plugin.execute = AsyncMock(return_value="answer")
     update = SimpleNamespace(effective_chat=SimpleNamespace(id=123))
 
@@ -222,6 +224,107 @@ async def test_rag_prompt_reads_settings_off_the_event_loop(tmp_path, enabled):
     else:
         assert result is False
         plugin.execute.assert_not_awaited()
+
+
+def _rag_on_plugin(tmp_path, documents, execute_result=None):
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda request: httpx.Response(404)))
+    plugin.db = SimpleNamespace(get_chat_settings=lambda chat_id: {plugin.RAG_MODE_SETTING: True})
+    plugin._get_user_documents = AsyncMock(return_value=documents)
+    plugin.execute = AsyncMock(return_value=execute_result)
+    return plugin
+
+
+_RAG_UPDATE = SimpleNamespace(effective_chat=SimpleNamespace(id=123))
+
+
+@pytest.mark.asyncio
+async def test_rag_prompt_falls_through_when_anythingllm_not_configured(tmp_path, monkeypatch):
+    monkeypatch.delenv("ANYTHINGLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("ANYTHINGLLM_API_KEY", raising=False)
+    plugin = _rag_on_plugin(tmp_path, [{"doc_id": "d"}], {"direct_result": {}})
+
+    assert await plugin.handle_rag_prompt("q", _RAG_UPDATE, context=None) is False
+    plugin.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rag_prompt_falls_through_when_workspace_has_no_documents(tmp_path, monkeypatch):
+    _set_anythingllm_env(monkeypatch)
+    plugin = _rag_on_plugin(tmp_path, [], {"direct_result": {}})
+
+    assert await plugin.handle_rag_prompt("q", _RAG_UPDATE, context=None) is False
+    plugin.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rag_prompt_falls_through_on_anythingllm_error(tmp_path, monkeypatch):
+    _set_anythingllm_env(monkeypatch)
+    plugin = _rag_on_plugin(tmp_path, [{"doc_id": "d"}], {"error": "boom"})
+
+    assert await plugin.handle_rag_prompt("q", _RAG_UPDATE, context=None) is False
+    plugin.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rag_prompt_falls_through_when_document_lookup_raises(tmp_path, monkeypatch):
+    _set_anythingllm_env(monkeypatch)
+    plugin = _rag_on_plugin(tmp_path, [], {"direct_result": {}})
+    plugin._get_user_documents = AsyncMock(side_effect=KeyError("created_at"))
+
+    assert await plugin.handle_rag_prompt("q", _RAG_UPDATE, context=None) is False
+    plugin.execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_rag_prompt_returns_answer_when_ok(tmp_path, monkeypatch):
+    _set_anythingllm_env(monkeypatch)
+    answer = {"direct_result": {"kind": "text", "value": "ответ"}}
+    plugin = _rag_on_plugin(tmp_path, [{"doc_id": "d"}], answer)
+
+    assert await plugin.handle_rag_prompt("q", _RAG_UPDATE, context=None) is answer
+
+
+@pytest.mark.asyncio
+async def test_set_rag_mode_enable_refused_without_configuration(tmp_path, monkeypatch):
+    db = _database(tmp_path, monkeypatch)
+    monkeypatch.delenv("ANYTHINGLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("ANYTHINGLLM_API_KEY", raising=False)
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda request: httpx.Response(404)))
+    plugin.db = db
+
+    result = await plugin.execute("set_rag_mode", helper=None, chat_id="123", enabled=True)
+
+    assert "error" in result
+    assert plugin.is_rag_enabled("123") is False
+    result = await plugin.execute("set_rag_mode", helper=None, chat_id="123", enabled=False)
+    assert "disabled" in _direct_value(result)
+
+
+@pytest.mark.asyncio
+async def test_rag_callback_enable_blocked_without_configuration(tmp_path, monkeypatch):
+    db = _database(tmp_path, monkeypatch)
+    monkeypatch.delenv("ANYTHINGLLM_BASE_URL", raising=False)
+    monkeypatch.delenv("ANYTHINGLLM_API_KEY", raising=False)
+    plugin = _plugin(tmp_path, httpx.MockTransport(lambda request: httpx.Response(404)))
+    plugin.db = db
+    query = SimpleNamespace(
+        data="textdocqa:rag:enable", answer=AsyncMock(), edit_message_text=AsyncMock(), message=None,
+    )
+    update = SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=123))
+
+    await plugin.handle_rag_callback(update, context=None)
+
+    query.answer.assert_awaited_once()
+    assert query.answer.await_args.kwargs.get("show_alert") is True
+    query.edit_message_text.assert_not_awaited()
+    assert plugin.is_rag_enabled("123") is False
+
+    _set_anythingllm_env(monkeypatch)
+    query.answer.reset_mock()
+    await plugin.handle_rag_callback(update, context=None)
+
+    query.answer.assert_awaited_once_with()
+    assert plugin.is_rag_enabled("123") is True
 
 
 @pytest.mark.asyncio

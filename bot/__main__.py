@@ -263,7 +263,6 @@ def main():
         'vision_max_tokens': _parse_numeric_env('VISION_MAX_TOKENS', 1000, int),
         'tts_voice': os.environ.get('TTS_VOICE', 'kseniya').lower(),
         'transcription_model': first_model_env('TRANSCRIPTION_MODEL'),
-        'yandex_api_token': os.environ.get('YANDEX_API_TOKEN', ''),
         'big_model_to_use': first_model_env('BIG_MODEL_TO_USE'),
         'light_model': first_model_env('LIGHT_MODEL'),
         # T4: context summarisation knobs. ``SUMMARY_MODEL`` empty -> helper

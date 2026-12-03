@@ -458,3 +458,128 @@ async def test_safe_request_allow_private_permits_loopback(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {"ok": True}
+
+
+# --- заголовки при редиректе -----------------------------------------------------------
+
+_SECRET_HEADERS = {
+    "Authorization": "Bearer t",
+    "cookie": "s=1",
+    "Proxy-Authorization": "Basic x",
+    "X-API-Key": "k",
+    "Accept": "application/json",
+    "Content-Type": "application/json",
+}
+_SECRET_NAMES = {"authorization", "cookie", "proxy-authorization", "x-api-key"}
+_SAFE_NAMES = {"accept", "content-type"}
+
+
+async def _run_redirect_chain(monkeypatch, chain, start, headers=_SECRET_HEADERS):
+    monkeypatch.setattr(net_safety.socket, "getaddrinfo", _fake_getaddrinfo(["8.8.8.8"]))
+    seen = []
+
+    def handler(request):
+        seen.append({k.lower() for k in request.headers})
+        target = chain.get(str(request.url))
+        if target:
+            return httpx.Response(302, headers={"location": target})
+        return httpx.Response(200)
+
+    await safe_get(start, headers=headers, transport=httpx.MockTransport(handler))
+    return seen
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "start,target",
+    [
+        ("http://a.example/", "http://b.example/"),
+        ("http://a.example/", "http://a.example:8080/"),
+        ("http://a.example/", "https://a.example/"),
+    ],
+)
+async def test_redirect_cross_origin_strips_unsafe_headers(monkeypatch, start, target):
+    seen = await _run_redirect_chain(monkeypatch, {start: target}, start)
+
+    assert _SECRET_NAMES <= seen[0]
+    assert not (_SECRET_NAMES & seen[1])
+    assert _SAFE_NAMES <= seen[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "start,target",
+    [
+        ("http://a.example/start", "/next"),
+        ("http://a.example/", "http://a.example:80/x"),
+        ("https://a.example/", "https://a.example:443/x"),
+    ],
+)
+async def test_redirect_same_origin_keeps_headers(monkeypatch, start, target):
+    seen = await _run_redirect_chain(monkeypatch, {start: target}, start)
+
+    assert _SECRET_NAMES <= seen[1]
+    assert _SAFE_NAMES <= seen[1]
+
+
+@pytest.mark.asyncio
+async def test_redirect_a_b_a_does_not_restore_headers(monkeypatch):
+    chain = {
+        "http://a.example/": "http://b.example/",
+        "http://b.example/": "http://a.example/back",
+    }
+    seen = await _run_redirect_chain(monkeypatch, chain, "http://a.example/")
+
+    assert len(seen) == 3
+    assert not (_SECRET_NAMES & seen[2])
+    assert _SAFE_NAMES <= seen[2]
+
+
+@pytest.mark.asyncio
+async def test_redirect_cross_origin_without_headers_does_not_fail(monkeypatch):
+    seen = await _run_redirect_chain(
+        monkeypatch, {"http://a.example/": "http://b.example/"}, "http://a.example/", headers=None
+    )
+
+    assert len(seen) == 2
+
+
+@pytest.mark.asyncio
+async def test_redirect_to_unparsable_port_strips_headers_without_value_error(monkeypatch):
+    seen = await _run_redirect_chain(
+        monkeypatch, {"http://a.example/": "http://b.example:99999/"}, "http://a.example/"
+    )
+
+    assert not (_SECRET_NAMES & seen[1])
+
+
+# sync-путь: логика снятия заголовков вынесена в модульную функцию (класс _Validating
+# вложен в safe_urlopen и без сети напрямую не достаётся).
+
+
+def _sync_request():
+    import urllib.request
+
+    return urllib.request.Request(
+        "http://a.example/",
+        headers={
+            "Authorization": "Bearer t",
+            "X-API-Key": "k",
+            "Accept": "text/html",
+            "Content-Type": "text/plain",
+        },
+    )
+
+
+def test_sync_redirect_cross_origin_strips_unsafe_headers():
+    req = _sync_request()
+    net_safety._strip_headers_on_cross_origin(req, "http://a.example/", "http://b.example/")
+
+    assert {k.lower() for k in req.headers} == {"accept", "content-type"}
+
+
+def test_sync_redirect_same_origin_keeps_headers():
+    req = _sync_request()
+    net_safety._strip_headers_on_cross_origin(req, "http://a.example/", "http://a.example:80/x")
+
+    assert len(req.headers) == 4

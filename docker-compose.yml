@@ -26,6 +26,13 @@ services:
       - /app/bot/temp:rw,nosuid,nodev,mode=1777
       - /tmp:rw,nosuid,nodev,mode=1777
     restart: unless-stopped
+    # codeinterpreter sandbox (bubblewrap) needs to create namespaces and mount /proc, which Docker's
+    # default seccomp/AppArmor profiles and masked /proc paths forbid. Uncomment to let bwrap work
+    # (this loosens container confinement); check the startup log for the "БЕЗ изоляции" WARNING.
+    # security_opt:
+    #   - seccomp=unconfined
+    #   - apparmor=unconfined
+    #   - systempaths=unconfined
 
 volumes:
   bot-data:

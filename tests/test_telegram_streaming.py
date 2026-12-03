@@ -627,6 +627,30 @@ async def test_process_message_skips_mirror_when_handler_opts_out(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_plugin_prompt_direct_result_is_sent_with_request_session(monkeypatch):
+    async def immediate_indicator(update, context, coroutine, chat_action="", is_inline=False):
+        return await coroutine()
+
+    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
+    rag_plugin = FakeRagPlugin(result={"direct_result": {"kind": "text", "format": "markdown", "value": "x"}})
+    bot = _make_bot(
+        chunks=[],
+        conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"),
+        text_document_qa=rag_plugin,
+    )
+    sent = []
+
+    async def fake_handle_direct_result(update, response, session_id=None):
+        sent.append(session_id)
+
+    bot._handle_direct_result = fake_handle_direct_result
+
+    await bot.process_message("hi", FakeUpdate(FakeMessage()), _make_context())
+
+    assert sent == ["session-1"]
+
+
+@pytest.mark.asyncio
 async def test_process_message_does_not_mirror_when_handler_returns_bare_true(monkeypatch):
     """When a prompt-handler does its own reply and returns plain ``True``,
     there is no extractable assistant text — mirroring must be skipped.
@@ -1516,7 +1540,7 @@ async def test_streaming_rich_required_group_chat_sends_final_rich(monkeypatch):
             {
                 "chat_id": 1234,
                 "rich_message": {"markdown": "Hello world"},
-                "reply_parameters": {"message_id": 7},
+                "reply_parameters": {"message_id": 7, "allow_sending_without_reply": True},
             },
             {"api_kwargs": None},
         )
@@ -1545,7 +1569,7 @@ async def test_streaming_rich_final_message_includes_reply_parameters_when_quoti
     await bot.process_message("hello", FakeUpdate(FakeMessage()), _make_context(bot=context_bot))
 
     assert context_bot.calls[1][0] == "sendRichMessage"
-    assert context_bot.calls[1][1]["reply_parameters"] == {"message_id": 7}
+    assert context_bot.calls[1][1]["reply_parameters"] == {"message_id": 7, "allow_sending_without_reply": True}
     edit_message.assert_not_awaited()
 
 

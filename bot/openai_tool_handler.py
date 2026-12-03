@@ -978,7 +978,7 @@ async def _request_reentry_completion(
         helper, state.chat_id, state.user_id, state.request_context
     )
     drain_steering = getattr(helper, "drain_steering_messages", None)
-    if callable(drain_steering):
+    if callable(drain_steering) and not getattr(state.request_context, "background", False):
         steering_items = drain_steering(state.chat_id, session_id=session_id)
         if steering_items:
             steering_texts = [

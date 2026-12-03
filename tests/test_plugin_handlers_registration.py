@@ -120,6 +120,9 @@ class FakeApplicationBuilder:
     def concurrent_updates(self, enabled):
         return self
 
+    def defaults(self, defaults):
+        return self
+
     def local_mode(self, enabled):
         return self
 

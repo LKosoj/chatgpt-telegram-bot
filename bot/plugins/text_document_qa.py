@@ -381,6 +381,10 @@ class TextDocumentQAPlugin(Plugin):
 
             if function_name == "set_rag_mode":
                 enabled = self._coerce_rag_enabled(kwargs.get("enabled"))
+                if enabled:
+                    error = self._configuration_error()
+                    if error:
+                        return {"error": error}
                 await self.set_rag_enabled_async(chat_id, enabled)
                 return self._direct_text(
                     self.t("text_doc_rag_enabled" if enabled else "text_doc_rag_disabled")
@@ -422,10 +426,16 @@ class TextDocumentQAPlugin(Plugin):
         query = update.callback_query
         if not query:
             return
-        await query.answer()
 
         chat_id = str(update.effective_chat.id)
         action = str(query.data or "").split(":")[-1]
+
+        if action == "enable":
+            error = self._configuration_error()
+            if error:
+                await query.answer(self.t("text_doc_generic_error", error=error), show_alert=True)
+                return
+        await query.answer()
 
         if action == "close":
             await query.message.delete()
@@ -454,13 +464,27 @@ class TextDocumentQAPlugin(Plugin):
         chat_id = str(update.effective_chat.id)
         if not await self.is_rag_enabled_async(chat_id):
             return False
-        return await self.execute(
-            "ask_workspace",
-            helper,
-            chat_id=chat_id,
-            query=prompt,
-            update=update,
-        )
+        # RAG не должен перехватывать чат, если отвечать нечем: тогда сообщение идёт в обычный поток
+        if self._configuration_error():
+            logger.warning("RAG mode is on for chat %s but AnythingLLM is not configured; using normal chat", chat_id)
+            return False
+        try:
+            if not await self._get_user_documents(chat_id):
+                return False
+            result = await self.execute(
+                "ask_workspace",
+                helper,
+                chat_id=chat_id,
+                query=prompt,
+                update=update,
+            )
+        except Exception:
+            logger.exception("RAG answer raised for chat %s; using normal chat", chat_id)
+            return False
+        if isinstance(result, dict) and "error" in result:
+            logger.warning("RAG answer failed for chat %s; using normal chat", chat_id)
+            return False
+        return result
 
     async def handle_document_upload(self, update, context):
         if self._configuration_error():

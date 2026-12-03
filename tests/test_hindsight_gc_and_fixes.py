@@ -352,7 +352,8 @@ async def test_session_before_delete_discards_only_matching_live_buffer():
     assert (42, 8, False) in plugin._turn_buffers
     assert plugin._db_run_sync.await_count == 1
 
-    # Delete session with chat_id=None -> discards remaining live (42, 8, False), keeps autonomous
+    # Delete active session with chat_id=None -> discards remaining live (42, 8, False), keeps autonomous
+    plugin.db_handle.fetch_one.return_value = {"session_id": "s-2"}
     await plugin.on_session_before_delete(SessionBeforeDeletePayload(
         user_id=42,
         session_id="s-2",

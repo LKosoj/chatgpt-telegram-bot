@@ -182,7 +182,7 @@ async def test_on_session_before_delete_discards_live_buffer_without_duplicate_b
     await _full_turn(plugin, user_id=42, chat_id=7)
 
     payload = SessionBeforeDeletePayload(
-        user_id=42, session_id="s-1",
+        user_id=42, session_id="sess-active",
         messages=({"role": "user", "content": "remember"},),
         chat_id=7,
     )
@@ -192,6 +192,64 @@ async def test_on_session_before_delete_discards_live_buffer_without_duplicate_b
     # Only the session_close job is enqueued — no duplicate burst job.
     assert plugin._db_run_sync.await_count == 1
     assert plugin._db_run_sync.call_args.kwargs.get("kind") is None
+
+
+def _delete_payload(session_id, *, is_deletion=True):
+    return SessionBeforeDeletePayload(
+        user_id=42, session_id=session_id,
+        messages=({"role": "user", "content": "remember"},),
+        chat_id=7, is_deletion=is_deletion,
+    )
+
+
+@pytest.mark.asyncio
+async def test_on_session_before_delete_keeps_buffer_when_deleted_session_is_not_active():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7)
+    before = plugin._turn_buffers[(42, 7, False)]
+    turn_count, messages = before.turn_count, list(before.messages)
+
+    await plugin.on_session_before_delete(_delete_payload("s-old"))
+
+    after = plugin._turn_buffers[(42, 7, False)]
+    assert after.turn_count == turn_count
+    assert after.messages == messages
+    assert plugin._db_run_sync.await_count == 1
+    assert plugin._db_run_sync.call_args.kwargs.get("kind") is None
+
+
+@pytest.mark.asyncio
+async def test_on_session_before_delete_keeps_autonomous_buffer_when_active_session_deleted():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7)
+    await plugin.on_assistant_response(_autonomous_assistant_payload(user_id=42, chat_id=7))
+
+    await plugin.on_session_before_delete(_delete_payload("sess-active"))
+
+    assert (42, 7, False) not in plugin._turn_buffers
+    assert (42, 7, True) in plugin._turn_buffers
+
+
+@pytest.mark.asyncio
+async def test_on_session_before_delete_keeps_buffer_when_active_session_lookup_fails():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7)
+    plugin.db_handle.fetch_one = AsyncMock(side_effect=RuntimeError("db down"))
+
+    await plugin.on_session_before_delete(_delete_payload("sess-active"))
+
+    assert (42, 7, False) in plugin._turn_buffers
+    assert plugin._db_run_sync.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_on_session_before_delete_summarise_reset_of_active_session_discards_buffer():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7)
+
+    await plugin.on_session_before_delete(_delete_payload("sess-active", is_deletion=False))
+
+    assert (42, 7, False) not in plugin._turn_buffers
 
 
 # --- Regression: on_session_reset must not touch the buffer ----------------

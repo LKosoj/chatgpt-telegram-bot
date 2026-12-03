@@ -36,6 +36,9 @@ NON_PLUGIN_MODULES = {
     '__init__.py', 'plugin.py', 'background.py', 'db_handle.py', 'hooks.py',
 }
 NON_PLUGIN_NAMES = {Path(name).stem for name in NON_PLUGIN_MODULES}
+# Старые имена плагинов -> текущие. Нужны, чтобы PLUGINS/allow-list со старым
+# именем не падали при PLUGIN_STRICT_VALIDATION=true.
+LEGACY_PLUGIN_ALIASES = {"skills": "agent_tools"}
 MODEL_FUNCTION_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -66,6 +69,7 @@ class PluginManager:
         self.db_handle: DbHandle | None = None
         self._background_tasks: dict[str, asyncio.Task] = {}
         self.enabled_plugins = [p for p in (self.config.get('plugins', []) or []) if p]
+        self._legacy_alias_warned: set[str] = set()
         self.strict_validation = str(os.getenv("PLUGIN_STRICT_VALIDATION", "false")).lower() == "true"
         self.storage_root = os.getenv("PLUGIN_STORAGE_ROOT")
         if not self.storage_root:
@@ -316,7 +320,9 @@ class PluginManager:
         self.plugins.clear()
         self.plugin_instances.clear()
 
-        for plugin_name, plugin_path in self._discover_plugin_entries().items():
+        entries = self._discover_plugin_entries()
+        self.enabled_plugins = self._resolve_legacy_plugin_names(self.enabled_plugins, entries)
+        for plugin_name, plugin_path in entries.items():
             if self.enabled_plugins and plugin_name not in self.enabled_plugins:
                 continue
             plugin_module = self.load_plugin_module(plugin_name, plugin_path=plugin_path)
@@ -979,11 +985,32 @@ class PluginManager:
             return []
         return difflib.get_close_matches(name, candidates, n=3, cutoff=0.6)
 
+    def _resolve_legacy_plugin_names(self, names, known) -> list[str]:
+        """Подменяет устаревшие имена плагинов на текущие; `known` - реально существующие имена
+        (если плагин с таким именем есть, алиас не применяется). Порядок сохраняется, дубли убираются."""
+        resolved: list[str] = []
+        for name in names:
+            target = LEGACY_PLUGIN_ALIASES.get(name)
+            if target and name not in known:
+                if name not in self._legacy_alias_warned:
+                    self._legacy_alias_warned.add(name)
+                    logger.warning(
+                        "Plugin name '%s' is deprecated, use '%s' instead (it enables the whole '%s' plugin)",
+                        name,
+                        target,
+                        target,
+                    )
+                name = target
+            if name not in resolved:
+                resolved.append(name)
+        return resolved
+
     def filter_allowed_plugins(self, allowed_plugins: List[str] | None) -> List[str]:
         if not allowed_plugins or allowed_plugins == ['None']:
             return []
         if allowed_plugins == ['All']:
             return ['All']
+        allowed_plugins = self._resolve_legacy_plugin_names(allowed_plugins, self.plugins)
         missing = [p for p in allowed_plugins if p not in self.plugins]
         if missing:
             msg = f"Allowed plugins not found: {missing}"

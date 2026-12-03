@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -66,6 +67,198 @@ def _kill_process_group(pid: Optional[int]) -> None:
             pass
 
 
+# Кэш пробы bwrap на процесс; "warned" гарантирует ровно один WARNING об отсутствии изоляции
+_SANDBOX_STATE: Dict[str, Any] = {"checked": False, "bwrap": None, "warned": False, "unsafe_logged": False}
+_SANDBOX_PROBE_TIMEOUT_SECONDS = 10.0
+# Синхронная проба блокирует поток, поэтому короче и не чаще раза на процесс
+_SANDBOX_SYNC_PROBE_TIMEOUT_SECONDS = 3.0
+# После временного сбоя пробы (таймаут/OSError) не повторяем её раньше этого срока
+_SANDBOX_PROBE_RETRY_SECONDS = 300.0
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+# Подкаталоги venv/prefix, которые биндятся вместо всего prefix, если тот содержит корень репозитория
+_INTERPRETER_SUBDIRS = ("bin", "lib", "lib64", "pyvenv.cfg")
+
+
+def _warn_no_sandbox(reason: str) -> None:
+    if _SANDBOX_STATE["warned"]:
+        return
+    _SANDBOX_STATE["warned"] = True
+    logger.warning(
+        "Код deep_analysis выполняется БЕЗ изоляции файловой системы и сети: %s", reason
+    )
+
+
+def _contains_repo_root(path: str) -> bool:
+    """True, если каталог совпадает с корнем репозитория бота или является его предком."""
+    try:
+        return _REPO_ROOT == Path(path) or _REPO_ROOT.is_relative_to(path)
+    except ValueError:
+        return False
+
+
+def _interpreter_bind_args() -> Optional[List[str]]:
+    """ro-bind каталогов интерпретатора (и путь, и realpath: .venv может быть симлинком).
+
+    Каталог, содержащий корень репозитория, целиком не биндится: берутся только
+    подкаталоги venv. Если безопасно привязать нечего — None (песочница невозможна).
+    """
+    args: List[str] = []
+    bound = {"/usr"}
+
+    def _covered(path: str) -> bool:
+        return path in bound or any(path.startswith(b + "/") for b in bound)
+
+    def _bind(path: str) -> bool:
+        if path == "/" or _covered(path) or not os.path.exists(path):
+            return False
+        bound.add(path)
+        args.extend(["--ro-bind", path, path])
+        return True
+
+    unsafe = False
+    for prefix in (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix):
+        for cand in dict.fromkeys((prefix, os.path.realpath(prefix))):
+            if cand == "/" or _contains_repo_root(cand) or _contains_repo_root(os.path.realpath(cand)):
+                unsafe = True
+                for sub in _INTERPRETER_SUBDIRS:
+                    sub_path = os.path.join(cand, sub)
+                    if os.path.exists(sub_path) and not _contains_repo_root(os.path.realpath(sub_path)):
+                        _bind(sub_path)
+                        _bind(os.path.realpath(sub_path))
+            else:
+                _bind(cand)
+    if unsafe and not _SANDBOX_STATE.get("unsafe_logged"):
+        _SANDBOX_STATE["unsafe_logged"] = True
+        logger.warning(
+            "Каталог интерпретатора содержит корень репозитория бота: биндятся только %s",
+            ", ".join(_INTERPRETER_SUBDIRS),
+        )
+    return args if args or os.path.realpath(sys.executable).startswith("/usr/") else None
+
+
+def _sandbox_base_args() -> Optional[List[str]]:
+    """Общая часть команды bwrap: системные каталоги и интерпретатор, без run_dir/data_path."""
+    interpreter_args = _interpreter_bind_args()
+    if interpreter_args is None:
+        return None
+    args = ["--unshare-all", "--die-with-parent", "--new-session"]
+    args += ["--ro-bind", "/usr", "/usr"]
+    # На usrmerge /bin, /lib* — симлинки на usr/*
+    for p in ("/bin", "/sbin", "/lib", "/lib64", "/lib32"):
+        if os.path.islink(p):
+            args += ["--symlink", os.readlink(p), p]
+        elif os.path.exists(p):
+            args += ["--ro-bind", p, p]
+    # Не весь /etc: там конфиги и секреты хоста
+    for p in (
+        "/etc/ld.so.cache", "/etc/ld.so.conf", "/etc/ld.so.conf.d", "/etc/localtime",
+        "/etc/alternatives", "/etc/fonts", "/etc/mime.types",
+    ):
+        args += ["--ro-bind-try", p, p]
+    # --tmpfs /tmp должен стоять ДО любых bind под /tmp
+    args += ["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
+    return args + interpreter_args
+
+
+def _sandbox_args(run_dir, data_path: Optional[str], alias_dir: str) -> Optional[List[str]]:
+    """Полная часть команды bwrap: только run_dir (rw), alias python и файл data_path (ro)."""
+    args = _sandbox_base_args()
+    if args is None:
+        return None
+    args += ["--ro-bind", alias_dir, alias_dir]
+    if data_path and os.path.isfile(data_path):
+        # Только сам файл, а не весь каталог data/
+        args += ["--ro-bind", data_path, data_path]
+    args += ["--bind", str(run_dir), str(run_dir), "--chdir", str(run_dir)]
+    return args
+
+
+def _probe_command() -> Optional[List[str]]:
+    """Команда пробы bwrap. None — ответ уже однозначен и записан в _SANDBOX_STATE."""
+    bwrap = shutil.which("bwrap")
+    if bwrap is None:
+        _warn_no_sandbox("bwrap не найден")
+        _SANDBOX_STATE.update(checked=True, bwrap=None)
+        return None
+    base_args = _sandbox_base_args()
+    if base_args is None:
+        _warn_no_sandbox("не удалось безопасно примонтировать каталоги интерпретатора")
+        _SANDBOX_STATE.update(checked=True, bwrap=None)
+        return None
+    return [bwrap, *base_args, "--", sys.executable, "-I", "-c", "pass"]
+
+
+def _record_probe(cmd: List[str], returncode: Optional[int], err: bytes, transient: str) -> Optional[str]:
+    """Записывает итог пробы. Таймаут/OSError (transient) не кэшируются: следующий вызов повторит пробу."""
+    if transient:
+        _warn_no_sandbox(transient)
+        _SANDBOX_STATE["retry_after"] = time.monotonic() + _SANDBOX_PROBE_RETRY_SECONDS
+        return None
+    if returncode != 0:
+        _warn_no_sandbox(
+            f"проба bwrap завершилась с кодом {returncode}: "
+            + err.decode("utf-8", "replace").strip()[:500]
+        )
+        _SANDBOX_STATE.update(checked=True, bwrap=None)
+        return None
+    _SANDBOX_STATE.update(checked=True, bwrap=cmd[0])
+    return cmd[0]
+
+
+def _probe_sandbox_sync() -> Optional[str]:
+    """Синхронная проба bwrap (initialize); результат пишется в тот же _SANDBOX_STATE."""
+    if _SANDBOX_STATE.get("checked") or _SANDBOX_STATE.get("sync_probed"):
+        return _SANDBOX_STATE.get("bwrap")
+    _SANDBOX_STATE["sync_probed"] = True
+    cmd = _probe_command()
+    if cmd is None:
+        return None
+    try:
+        proc = subprocess.run(
+            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            timeout=_SANDBOX_SYNC_PROBE_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return _record_probe(cmd, None, b"", "проба bwrap не уложилась в таймаут")
+    except OSError as exc:
+        return _record_probe(cmd, None, b"", f"не удалось запустить bwrap: {exc}")
+    return _record_probe(cmd, proc.returncode, proc.stderr or b"", "")
+
+
+async def _find_sandbox() -> Optional[str]:
+    """Возвращает путь к рабочему bwrap или None (с одним WARNING); однозначный результат кэшируется."""
+    if _SANDBOX_STATE.get("checked"):
+        return _SANDBOX_STATE.get("bwrap")
+    if time.monotonic() < _SANDBOX_STATE.get("retry_after", 0.0):
+        return None
+    cmd = _probe_command()
+    if cmd is None:
+        return None
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, err = await asyncio.wait_for(
+                proc.communicate(), timeout=_SANDBOX_PROBE_TIMEOUT_SECONDS
+            )
+        except asyncio.TimeoutError:
+            # Процесс пробы не лидер группы, поэтому убиваем только его
+            proc.kill()
+            await proc.wait()
+            return _record_probe(cmd, None, b"", "проба bwrap не уложилась в таймаут")
+    except OSError as exc:
+        return _record_probe(cmd, None, b"", f"не удалось запустить bwrap: {exc}")
+    return _record_probe(cmd, proc.returncode, err or b"", "")
+
+
+def _sandbox_expected() -> bool:
+    """Для get_spec: изоляцию обещаем только после успешной пробы."""
+    return _SANDBOX_STATE.get("bwrap") is not None
+
+
 async def _read_bounded(
     stream: Optional[asyncio.StreamReader],
     limit: int,
@@ -120,8 +313,14 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import sys
 import traceback
+
+
+def _uses(code, *names):
+    # Регулярка намеренно с запасом: лишний импорт стоит секунд, а пропущенный ломает код
+    return any(re.search(r"\b" + n + r"\b", code) for n in names)
 
 
 def _write_manifest(path, payload):
@@ -157,33 +356,41 @@ def main():
 
     os.makedirs(plots_dir, exist_ok=True)
 
+    with open(code_path, "r", encoding="utf-8") as fh:
+        code = fh.read()
+
     np = None
     pd = None
     matplotlib = None
     plt = None
     px = None
 
-    try:
-        import numpy as np  # type: ignore
-    except ImportError:
-        pass
+    # Тяжёлые библиотеки грузим только если код на них ссылается (или нужен df из data_path)
+    if _uses(code, "np"):
+        try:
+            import numpy as np  # type: ignore
+        except ImportError:
+            pass
 
-    try:
-        import pandas as pd  # type: ignore
-    except ImportError:
-        pass
+    if data_path or _uses(code, "pd"):
+        try:
+            import pandas as pd  # type: ignore
+        except ImportError:
+            pass
 
-    try:
-        import matplotlib  # type: ignore
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt  # type: ignore
-    except ImportError:
-        pass
+    if _uses(code, "plt", "matplotlib"):
+        try:
+            import matplotlib  # type: ignore
+            matplotlib.use("Agg")
+            import matplotlib.pyplot as plt  # type: ignore
+        except ImportError:
+            pass
 
-    try:
-        import plotly.express as px  # type: ignore
-    except ImportError:
-        pass
+    if _uses(code, "px"):
+        try:
+            import plotly.express as px  # type: ignore
+        except ImportError:
+            pass
 
     exec_globals = {
         "__name__": "__main__",
@@ -209,9 +416,6 @@ def main():
             exec_globals["data_path"] = data_path
             if pd is not None:
                 exec_globals["df"] = _load_dataframe(pd, data_path)
-
-        with open(code_path, "r", encoding="utf-8") as fh:
-            code = fh.read()
 
         compiled = compile(code, "<codeinterpreter>", "exec")
         exec(compiled, exec_globals, exec_globals)
@@ -256,6 +460,8 @@ def main():
     sys.stdout.flush()
 
     saved_plots = []
+    # pyplot мог подгрузить и сам код (df.plot(), seaborn, pylab) — берём его из sys.modules
+    plt = sys.modules.get("matplotlib.pyplot")
     if plt is not None:
         try:
             for idx, fig_num in enumerate(list(plt.get_fignums()), 1):
@@ -266,7 +472,7 @@ def main():
         finally:
             plt.close("all")
 
-    if importlib.util.find_spec("kaleido") is not None:
+    if "plotly" in sys.modules and importlib.util.find_spec("kaleido") is not None:
         try:
             import plotly.graph_objects as go  # type: ignore
 
@@ -362,6 +568,11 @@ class CodeInterpreterPlugin(Plugin):
         self.output_dir = runtime_output_dir()
         self.plots_dir = runtime_plots_dir()
 
+    def initialize(self, openai=None, bot=None, storage_root: str | None = None) -> None:
+        super().initialize(openai=openai, bot=bot, storage_root=storage_root)
+        # Проба до первого get_spec: описание инструмента строится по её результату
+        _probe_sandbox_sync()
+
     def get_source_name(self) -> str:
         return "Code Interpreter"
 
@@ -424,10 +635,15 @@ class CodeInterpreterPlugin(Plugin):
             "name": "deep_analysis",
             "description": (
                 "Use for tasks that need executing code or working with data files/plots or complex calculations. "
-                "Run Python data analysis in a sandboxed Jupyter-style environment "
+                "Run Python data analysis in a Jupyter-style environment "
                 "(pandas, numpy, matplotlib, plotly, sympy). Use for numeric and symbolic math, "
                 "data manipulation, statistics, matplotlib/plotly plots, and ML inference. "
-                "Do not use for simple closed-form math or factual lookup."
+                "Do not use for simple closed-form math or factual lookup. "
+                + (
+                    "Code runs in a bubblewrap sandbox without network access."
+                    if _sandbox_expected()
+                    else "Code runs with no OS-level isolation."
+                )
             ),
             "parameters": {
                 "type": "object",
@@ -542,7 +758,7 @@ class CodeInterpreterPlugin(Plugin):
         - Код должен содержать if __name__ == "__main__": для получения результата
         - В ответе должен быть только код на python, даже без ``` и ничего лишнего! Это важно!
         - Если передан файл на вход, необходимо сгенерировать функцию для получения имен колонок из файла, названия колонок case sensitive.
-        - Если в коде используется построение графиков - сделай их сохранение в каталог '{self._plots_dir()}'.
+        - Если в коде используется построение графиков - сохраняй их в относительный каталог 'plots/' (рабочий каталог запуска).
         - Во всех именах файлов обязательно используй суффикс _{session_id}
 
         Задача:
@@ -716,12 +932,17 @@ class CodeInterpreterPlugin(Plugin):
 
             clean_env = self._build_subprocess_env(run_dir)
 
+            cmd = [sys.executable, "-I", "-u", str(runner_path), str(config_path)]
+            bwrap = await _find_sandbox()
+            if bwrap:
+                alias_dir = clean_env["PATH"].split(os.pathsep)[0]
+                sandbox_args = _sandbox_args(run_dir, data_path, alias_dir)
+                if sandbox_args is not None:
+                    cmd = [bwrap, *sandbox_args, "--", *cmd]
+                else:
+                    _warn_no_sandbox("не удалось собрать аргументы песочницы")
             proc = await asyncio.create_subprocess_exec(
-                sys.executable,
-                "-I",
-                "-u",
-                str(runner_path),
-                str(config_path),
+                *cmd,
                 cwd=str(run_dir),
                 env=clean_env,
                 stdout=asyncio.subprocess.PIPE,

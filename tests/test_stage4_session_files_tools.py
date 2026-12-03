@@ -106,6 +106,7 @@ async def test_prepare_and_finalize_standalone_temp_file_survives_cleanup(isolat
         photo=[SimpleNamespace(file_id="tg-small"), SimpleNamespace(file_id="tg-full")],
         document=None,
         animation=None,
+        caption="F1 — Architecture diagram",
     )
     await finalize_direct_result_session_files(db, session_id, staged, [sent_msg])
 
@@ -195,11 +196,11 @@ async def test_prepare_and_finalize_final_with_multiple_artifacts_and_no_dup(iso
     assert all_rows[2]["kind"] == "image"
 
     sent_messages = [
-        SimpleNamespace(message_id=101, photo=[SimpleNamespace(file_id="tg-f1")], document=None, animation=None),
-        SimpleNamespace(message_id=102, photo=None, document=SimpleNamespace(file_id="tg-f2"), animation=None),
-        SimpleNamespace(message_id=103, photo=[SimpleNamespace(file_id="tg-f3")], document=None, animation=None),
+        SimpleNamespace(message_id=101, photo=[SimpleNamespace(file_id="tg-f1")], document=None, animation=None, caption="F1"),
+        SimpleNamespace(message_id=102, photo=None, document=SimpleNamespace(file_id="tg-f2"), animation=None, caption="F2"),
+        SimpleNamespace(message_id=103, photo=[SimpleNamespace(file_id="tg-f3")], document=None, animation=None, caption="F3 — Sales chart"),
         # Trailing text message (no media) should be ignored by zip
-        SimpleNamespace(message_id=104, photo=None, document=None, animation=None, text="Here are your results"),
+        SimpleNamespace(message_id=104, photo=None, document=None, animation=None, caption=None, text="Here are your results"),
     ]
     await finalize_direct_result_session_files(db, session_id, staged, sent_messages)
 
@@ -231,6 +232,7 @@ async def test_send_agent_response_auto_registers_and_backfills(isolated_db, tmp
                 photo=None,
                 document=SimpleNamespace(file_id="tg-doc-888"),
                 animation=None,
+                caption="F1 — CSV export",
             )
         ),
         send_message=AsyncMock(return_value=SimpleNamespace(message_id=889)),
@@ -289,6 +291,7 @@ async def test_telegram_bot_handle_direct_result_registers_tool_output(isolated_
         photo=None,
         document=SimpleNamespace(file_id="tg-html-901"),
         animation=None,
+        caption="F1",
     )
 
     async def fake_handle_direct_result(config, update, resp, bot=None, session_id=None):
@@ -861,3 +864,129 @@ async def test_session_id_none_with_chat_id_fallback_passes_path_checks(isolated
     assert deliv_res["success"] is True
     assert deliv_res["direct_result"]["artifacts"][0]["value"] == os.path.realpath(str(cached_pdf))
     assert deliv_res["direct_result"]["artifacts"][0]["session_file_short_id"] == "F1"
+
+
+# ---------------------------------------------------------------------------
+# T10: проверка deliverable до копирования, сопоставление file_id по подписи
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_prepare_skips_undeliverable_path_before_copy(isolated_db):
+    from bot.artifact_paths import artifact_workspace, session_files_workspace
+
+    db, storage_root = isolated_db
+    session_id = db.create_session(user_id=42)
+
+    foreign_dir = artifact_workspace(str(storage_root), "chat:999")
+    foreign_dir.mkdir(parents=True, exist_ok=True)
+    secret = foreign_dir / "secret.txt"
+    secret.write_text("secret", encoding="utf-8")
+    payload = {"kind": "file", "format": "path", "value": str(secret), "caption": "cap"}
+
+    staged = await prepare_direct_result_session_files(
+        db, {"direct_result": payload}, session_id=session_id, chat_id=100, user_id=42,
+        storage_root=storage_root,
+    )
+
+    assert staged == []
+    assert await db.list_session_files_async(session_id) == []
+    workspace = session_files_workspace(storage_root, session_id)
+    assert not workspace.exists() or not any(workspace.iterdir())
+    assert "session_file_short_id" not in payload
+    assert payload["caption"] == "cap"
+
+    own_dir = artifact_workspace(str(storage_root), "chat:100")
+    own_dir.mkdir(parents=True, exist_ok=True)
+    mine = own_dir / "mine.txt"
+    mine.write_text("mine", encoding="utf-8")
+    staged = await prepare_direct_result_session_files(
+        db,
+        {"direct_result": {"kind": "file", "format": "path", "value": str(mine)}},
+        session_id=session_id, chat_id=100, user_id=42, storage_root=storage_root,
+    )
+    assert [s["short_id"] for s in staged] == ["F1"]
+
+
+def _sent(message_id, caption, *, photo=None, document=None):
+    return SimpleNamespace(
+        message_id=message_id, photo=photo, document=document, animation=None, caption=caption
+    )
+
+
+async def _two_rows(db, session_id):
+    for name in ("a.png", "b.png"):
+        await db.register_session_file_async(
+            session_id=session_id, chat_id=100, user_id=42, kind="image",
+            origin="tool_output", file_name=name,
+        )
+    return [{"short_id": "F1", "kind": "file"}, {"short_id": "F2", "kind": "photo"}]
+
+
+@pytest.mark.asyncio
+async def test_finalize_does_not_mix_ids_when_artifact_rejected(isolated_db):
+    db, _ = isolated_db
+    session_id = db.create_session(user_id=42)
+    staged = await _two_rows(db, session_id)
+    sent = [
+        _sent(10, "Full response", document=SimpleNamespace(file_id="tg-html")),
+        _sent(11, "F2 — chart", photo=[SimpleNamespace(file_id="tg-f2")]),
+    ]
+    await finalize_direct_result_session_files(db, session_id, staged, sent)
+
+    r1 = await db.get_session_file_by_short_id_async(session_id, "F1")
+    r2 = await db.get_session_file_by_short_id_async(session_id, "F2")
+    assert r1["telegram_file_id"] is None
+    assert (r2["telegram_file_id"], r2["telegram_message_id"]) == ("tg-f2", 11)
+
+
+@pytest.mark.asyncio
+async def test_finalize_caption_leading_id_wins_and_ambiguous_skipped(isolated_db):
+    db, _ = isolated_db
+    session_id = db.create_session(user_id=42)
+    staged = await _two_rows(db, session_id)
+    await finalize_direct_result_session_files(
+        db, session_id, staged,
+        [_sent(20, "F2 — основан на F1", photo=[SimpleNamespace(file_id="tg-f2")])],
+    )
+    assert (await db.get_session_file_by_short_id_async(session_id, "F2"))["telegram_file_id"] == "tg-f2"
+    assert (await db.get_session_file_by_short_id_async(session_id, "F1"))["telegram_file_id"] is None
+
+    await finalize_direct_result_session_files(
+        db, session_id, [{"short_id": "F1", "kind": "file"}, {"short_id": "F3", "kind": "file"}],
+        [_sent(21, "see also F1 and F3", document=SimpleNamespace(file_id="tg-x"))],
+    )
+    assert (await db.get_session_file_by_short_id_async(session_id, "F1"))["telegram_file_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_prepare_rejected_plus_html_document_end_to_end(isolated_db):
+    from bot.artifact_paths import artifact_workspace
+
+    db, storage_root = isolated_db
+    session_id = db.create_session(user_id=42)
+    foreign = artifact_workspace(str(storage_root), "chat:999")
+    foreign.mkdir(parents=True, exist_ok=True)
+    (foreign / "a.txt").write_text("a", encoding="utf-8")
+    own = artifact_workspace(str(storage_root), "chat:100")
+    own.mkdir(parents=True, exist_ok=True)
+    (own / "b.txt").write_text("b", encoding="utf-8")
+
+    response = {"direct_result": {"kind": "final", "artifacts": [
+        {"kind": "file", "format": "path", "value": str(foreign / "a.txt")},
+        {"kind": "file", "format": "path", "value": str(own / "b.txt")},
+    ]}}
+    staged = await prepare_direct_result_session_files(
+        db, response, session_id=session_id, chat_id=100, user_id=42, storage_root=storage_root
+    )
+    assert [s["short_id"] for s in staged] == ["F1"]
+    caption_b = response["direct_result"]["artifacts"][1]["caption"]
+
+    sent = [
+        _sent(30, None, document=None),
+        _sent(31, caption_b, document=SimpleNamespace(file_id="tg-b")),
+        _sent(32, "Full response", document=SimpleNamespace(file_id="tg-html")),
+    ]
+    await finalize_direct_result_session_files(db, session_id, staged, sent)
+    row = await db.get_session_file_by_short_id_async(session_id, "F1")
+    assert (row["telegram_file_id"], row["telegram_message_id"]) == ("tg-b", 31)

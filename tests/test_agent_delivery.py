@@ -227,7 +227,7 @@ async def test_send_agent_response_rich_enabled_sends_single_rich_message():
         "chat_id": 123,
         "message_thread_id": 88,
         "rich_message": {"markdown": "**hello**"},
-        "reply_parameters": {"message_id": 77},
+        "reply_parameters": {"message_id": 77, "allow_sending_without_reply": True},
     }
     assert call["kwargs"] == {"api_kwargs": None}
 
@@ -266,3 +266,68 @@ async def test_send_text_chunks_rich_required_failure_raises():
         )
 
     assert [kind for kind, _kwargs in bot.calls] == ["post"]
+
+
+@pytest.mark.asyncio
+async def test_send_text_chunks_reply_allows_sending_without_reply():
+    bot = FakeBot()
+
+    await send_text_chunks(bot, chat_id=1, text="hi", reply_to_message_id=5)
+    await send_text_chunks(bot, chat_id=1, text="hi")
+
+    assert bot.calls[0][1]["allow_sending_without_reply"] is True
+    assert "allow_sending_without_reply" not in bot.calls[1][1]
+
+
+@pytest.mark.asyncio
+async def test_send_agent_response_file_reply_allows_sending_without_reply(tmp_path):
+    artifact = tmp_path / "report.txt"
+    artifact.write_text("hello", encoding="utf-8")
+    bot = FakeBot()
+
+    await send_agent_response(
+        bot,
+        chat_id=1,
+        response={"direct_result": {"kind": "file", "format": "path", "file_path": str(artifact)}},
+        reply_to_message_id=9,
+        storage_root=str(tmp_path),
+    )
+
+    document_calls = [kw for kind, kw in bot.calls if kind == "document"]
+    assert document_calls and document_calls[0]["allow_sending_without_reply"] is True
+
+
+@pytest.mark.asyncio
+async def test_send_agent_response_session_file_requires_session_id(tmp_path):
+    from bot.session_files import session_files_workspace
+    workspace = session_files_workspace(str(tmp_path), "sess-1")
+    workspace.mkdir(parents=True)
+    artifact = workspace / "F1_a.txt"
+    artifact.write_text("hello", encoding="utf-8")
+    response = {"direct_result": {"kind": "file", "format": "path", "file_path": str(artifact)}}
+
+    rejected = FakeBot()
+    await send_agent_response(rejected, chat_id=1, response=response, storage_root=str(tmp_path))
+    assert [kind for kind, _ in rejected.calls] == ["message"]
+
+    accepted = FakeBot()
+    await send_agent_response(
+        accepted, chat_id=1, response=response, storage_root=str(tmp_path), session_id="sess-1"
+    )
+    assert [kind for kind, _ in accepted.calls] == ["document"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_delivery_session_id_returns_id_or_none_on_error():
+    from bot.agent_delivery import resolve_delivery_session_id
+
+    class Db:
+        async def get_active_session_id_async(self, chat_id):
+            return "s-1"
+
+    class BrokenDb:
+        async def get_active_session_id_async(self, chat_id):
+            raise RuntimeError("db down")
+
+    assert await resolve_delivery_session_id(SimpleNamespace(db=Db()), 1) == "s-1"
+    assert await resolve_delivery_session_id(SimpleNamespace(db=BrokenDb()), 1) is None

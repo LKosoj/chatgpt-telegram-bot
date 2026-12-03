@@ -489,7 +489,6 @@ def _make_helper(plugin_manager, db=None, client=None):
         "tts_voice": "kseniya",
         "tts_response_format": "wav",
         "transcription_model": "llmgateway/whisper-large-v3",
-        "yandex_api_token": "",
         "assemblyai_api_key": "",
         "big_model_to_use": "llmgateway/big_context",
         "light_model": "llmgateway/light_model",
@@ -1193,6 +1192,11 @@ async def test_interpret_image_tool_reentry_uses_request_session():
         ]),
     )
     helper.conversations[state_key] = [{"role": "system", "content": "isolated"}]
+    # режим распознан (без ключа tools) -> доступны все плагины
+    helper.chat_modes_registry = types.SimpleNamespace(
+        get_mode_by_system_prompt=lambda _content: {"name": "isolated"},
+        get_mode_by_key=lambda _key: None,
+    )
 
     with helper._with_chat_state(state_key):
         answer, total_tokens = await helper.interpret_image(
@@ -1661,11 +1665,91 @@ async def test_resolve_allowed_plugins_defaults_to_all_without_mode_tools():
     pm = DummyPluginManager({})
     helper = _make_helper(pm, db=DummyDB(saved_context))
     helper.chat_modes_registry = types.SimpleNamespace(
-        get_mode_by_system_prompt=lambda _content: None,
+        get_mode_by_system_prompt=lambda _content: {"name": "x"},
     )
 
     assert await helper.resolve_allowed_plugins(chat_id=1, session_id="session-1") == ["All"]
     assert pm.filtered[-1] == ["All"]
+
+
+_SAFE_PLUGIN = type("SafePlugin", (), {"dangerous_tools": frozenset()})
+_DANGER_PLUGIN = type("DangerPlugin", (), {"dangerous_tools": frozenset({"x"})})
+_BARE_PLUGIN = type("BarePlugin", (), {})
+
+
+def _unknown_mode_helper(messages, plugins=None, db=None):
+    pm = DummyPluginManager(
+        {},
+        plugins=plugins if plugins is not None else {
+            "safe": _SAFE_PLUGIN, "danger": _DANGER_PLUGIN, "bare": _BARE_PLUGIN,
+        },
+    )
+    helper = _make_helper(pm, db=db or DummyDB({"messages": messages}))
+    helper.chat_modes_registry = types.SimpleNamespace(
+        get_mode_by_system_prompt=lambda _content: None,
+        get_mode_by_key=lambda _key: None,
+    )
+    return helper, pm
+
+
+@pytest.mark.asyncio
+async def test_resolve_allowed_plugins_unknown_prompt_withholds_dangerous_plugins(caplog):
+    helper, pm = _unknown_mode_helper([{"role": "system", "content": "unknown prompt"}])
+
+    with caplog.at_level("WARNING"):
+        result = await helper.resolve_allowed_plugins(chat_id=1, session_id="s1")
+
+    assert result == ["safe", "bare"]
+    assert pm.filtered[-1] == ["safe", "bare"]
+    warnings = [r for r in caplog.records if "Unrecognized chat mode" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "unknown prompt" not in warnings[0].getMessage()
+
+
+@pytest.mark.asyncio
+async def test_resolve_allowed_plugins_unknown_warning_logged_once_per_session(caplog):
+    helper, _ = _unknown_mode_helper([{"role": "system", "content": "unknown prompt"}])
+
+    with caplog.at_level("WARNING"):
+        await helper.resolve_allowed_plugins(chat_id=1, session_id="s1")
+        await helper.resolve_allowed_plugins(chat_id=1, session_id="s1")
+
+    assert len([r for r in caplog.records if "Unrecognized chat mode" in r.getMessage()]) == 1
+
+
+@pytest.mark.asyncio
+async def test_resolve_allowed_plugins_missing_mode_key_withholds_dangerous_plugins():
+    helper, _ = _unknown_mode_helper([{"role": "system", "content": "", "mode_key": "gone_mode"}])
+
+    assert await helper.resolve_allowed_plugins(chat_id=1, session_id="s1") == ["safe", "bare"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", ["", "   ", "[prior_summary]: earlier talk"])
+async def test_resolve_allowed_plugins_empty_or_summary_system_keeps_all(content):
+    helper, _ = _unknown_mode_helper([{"role": "system", "content": content}])
+
+    assert await helper.resolve_allowed_plugins(chat_id=1, session_id="s1") == ["All"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_allowed_plugins_unknown_mode_respects_user_disabled_plugins():
+    db = DummyDB({"messages": [{"role": "system", "content": "unknown prompt"}]})
+    db.user_settings[42] = {"disabled_plugins": ["safe"]}
+    helper, _ = _unknown_mode_helper([], db=db)
+
+    assert await helper.resolve_allowed_plugins(chat_id=1, session_id="s1", user_id=42) == ["bare"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_allowed_plugins_unknown_mode_without_safe_plugins_is_empty():
+    helper, pm = _unknown_mode_helper(
+        [{"role": "system", "content": "unknown prompt"}],
+        plugins={"danger": _DANGER_PLUGIN},
+    )
+
+    assert await helper.resolve_allowed_plugins(chat_id=1, session_id="s1") == []
+    assert pm.filtered[-1] == []
 
 
 @pytest.mark.asyncio

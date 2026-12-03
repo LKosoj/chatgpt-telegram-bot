@@ -1,6 +1,7 @@
 import asyncio
 import importlib
 import json
+import logging
 import sys
 import textwrap
 from pathlib import Path
@@ -1513,6 +1514,63 @@ def test_package_plugin_enabled_plugins_and_validation(tmp_path, monkeypatch):
             )
     finally:
         _cleanup_plugin_sys_modules("pkg_good", "pkg_broken")
+
+
+@pytest.fixture
+def restore_real_plugin_modules():
+    """Временные agent_tools/skills затирают в sys.modules настоящие модули — возвращаем их."""
+    names = ("agent_tools", "skills")
+    saved = {
+        k: v for k, v in sys.modules.items()
+        if any(k == f"bot.plugins.{n}" or k.startswith(f"bot.plugins.{n}.") for n in names)
+    }
+    yield
+    _cleanup_plugin_sys_modules(*names)
+    sys.modules.update(saved)
+
+
+def test_legacy_skills_alias_in_plugins_allow_list(tmp_path, monkeypatch, caplog, restore_real_plugin_modules):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    _write_plugin(plugin_dir / "agent_tools.py", "AgentToolsLegacyPlugin", "do")
+    monkeypatch.setenv("PLUGIN_STRICT_VALIDATION", "true")
+    with caplog.at_level(logging.WARNING):
+        pm = PluginManager(config={"plugins": ["skills"]}, plugins_directory=str(plugin_dir))
+    assert list(pm.plugins.keys()) == ["agent_tools"]
+    assert pm.enabled_plugins == ["agent_tools"]
+    assert any("deprecated" in r.getMessage() for r in caplog.records)
+
+
+def test_legacy_alias_not_applied_when_real_plugin_exists(tmp_path, caplog, restore_real_plugin_modules):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    _write_plugin(plugin_dir / "skills.py", "RealSkillsPlugin", "do")
+    _write_plugin(plugin_dir / "agent_tools.py", "AgentToolsLegacyPlugin", "do")
+    with caplog.at_level(logging.WARNING):
+        pm = PluginManager(config={"plugins": ["skills"]}, plugins_directory=str(plugin_dir))
+    assert list(pm.plugins.keys()) == ["skills"]
+    assert not any("deprecated" in r.getMessage() for r in caplog.records)
+
+
+def test_filter_allowed_plugins_maps_legacy_name(tmp_path, monkeypatch, restore_real_plugin_modules):
+    plugin_dir = tmp_path / "plugins"
+    plugin_dir.mkdir()
+    _write_plugin(plugin_dir / "agent_tools.py", "AgentToolsLegacyPlugin", "do")
+    monkeypatch.setenv("PLUGIN_STRICT_VALIDATION", "true")
+    pm = PluginManager(config={"plugins": []}, plugins_directory=str(plugin_dir))
+    assert pm.filter_allowed_plugins(["skills", "agent_tools"]) == ["agent_tools"]
+    pm.plugins.clear()
+    with pytest.raises(ValueError):
+        pm.filter_allowed_plugins(["skills"])
+
+
+def test_legacy_alias_tables_are_consistent():
+    from bot.plugin_manager import LEGACY_PLUGIN_ALIASES
+    from bot.plugins.agent_tools import AgentToolsPlugin
+
+    assert AgentToolsPlugin.legacy_plugin_ids == {
+        old for old, new in LEGACY_PLUGIN_ALIASES.items() if new == AgentToolsPlugin.plugin_id
+    }
 
 
 def test_package_plugin_supports_future_annotations_with_dataclass(tmp_path):

@@ -3165,3 +3165,61 @@ def test_active_skills_catalog_respects_allow_scripts_flag(tmp_path, monkeypatch
     catalog_enabled = plugin_enabled._build_active_skills_catalog({"demo": {"step": 0}})
     assert "Запускайте через agent_tools.run_skill_script" in catalog_enabled
 
+
+
+def _legacy_helper(disabled_plugins):
+    class FakePluginManager:
+        def disabled_plugins_for_user(self, user_id):
+            return set(disabled_plugins)
+
+        def disabled_skills_for_user(self, user_id):
+            return set()
+
+    return SimpleNamespace(plugin_manager=FakePluginManager())
+
+
+@pytest.mark.asyncio
+async def test_legacy_skills_plugin_disabled_hides_skills(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    helper = _legacy_helper({"skills"})
+    plugin.openai = helper
+
+    listed = await plugin.execute("list_skills", helper=helper, chat_id=10, user_id=42)
+    details = await plugin.execute("get_skill", helper=helper, skill_name="demo", chat_id=10, user_id=42)
+    activated = await plugin.execute("activate_skill", helper=helper, skill_name="demo", chat_id=10, user_id=42)
+    installed = await plugin.execute("install_skill", helper=helper, source="x", chat_id=10, user_id=42)
+
+    for result in (listed, details, activated, installed):
+        assert result["success"] is False
+        assert "disabled" in result["error"]
+    fragment = await plugin.contribute_prompt_fragment("auto_mode_priority", SimpleNamespace(user_id=42))
+    assert fragment is None
+    messages = [{"role": "system", "content": "x", "mode_key": "skills_agent"}]
+    payload = SimpleNamespace(chat_id=10, user_id=42, mode_key="skills_agent")
+    assert await plugin._on_before_chat_request_skills(messages, payload) is None
+
+
+@pytest.mark.asyncio
+async def test_legacy_skills_plugin_disabled_via_db_fallback(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    helper = SimpleNamespace(db=FakeSettingsDB({42: {"disabled_plugins": ["skills"]}}))
+
+    listed = await plugin.execute("list_skills", helper=helper, chat_id=10, user_id=42)
+    details = await plugin.execute("get_skill", helper=helper, skill_name="demo", chat_id=10, user_id=42)
+
+    assert listed["success"] is False
+    assert details["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_legacy_skills_plugin_not_disabled_keeps_skills(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    helper = _legacy_helper({"other"})
+    plugin.openai = helper
+
+    listed = await plugin.execute("list_skills", helper=helper, chat_id=10, user_id=42)
+    assert [s["id"] if isinstance(s, dict) and "id" in s else s for s in listed["skills"]]
+
+    helper_off = _legacy_helper({"skills"})
+    no_user = await plugin.execute("list_skills", helper=helper_off, chat_id=10, user_id=None)
+    assert no_user["skills"]

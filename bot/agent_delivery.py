@@ -19,6 +19,7 @@ from .artifact_paths import is_deliverable
 from .session_files import (
     finalize_direct_result_session_files,
     prepare_direct_result_session_files,
+    resolve_effective_session_id,
 )
 from .tool_result import direct_result_payload, json_dict
 from .utils import (
@@ -35,6 +36,15 @@ logger = logging.getLogger(__name__)
 
 def _direct_result_payload(response: Any) -> dict | None:
     return direct_result_payload(response)
+
+
+async def resolve_delivery_session_id(helper, chat_id: int) -> str | None:
+    """Активная сессия чата на старте фоновой задачи (None, если не удалось определить)."""
+    try:
+        return await resolve_effective_session_id(helper, chat_id=chat_id)
+    except Exception:
+        logger.warning("Failed to resolve delivery session chat_id=%s", chat_id, exc_info=True)
+        return None
 
 
 async def send_text_chunks(
@@ -91,6 +101,7 @@ async def send_text_chunks(
             kwargs["entities"] = entities
         if reply_to_message_id and index == 0:
             kwargs["reply_to_message_id"] = reply_to_message_id
+            kwargs["allow_sending_without_reply"] = True
         if message_thread_id:
             kwargs["message_thread_id"] = message_thread_id
         try:
@@ -220,6 +231,7 @@ async def _send_direct_payload(
     common: dict[str, Any] = {"chat_id": chat_id}
     if reply_to_message_id:
         common["reply_to_message_id"] = reply_to_message_id
+        common["allow_sending_without_reply"] = True
     if message_thread_id:
         common["message_thread_id"] = message_thread_id
     caption = payload.get("caption")

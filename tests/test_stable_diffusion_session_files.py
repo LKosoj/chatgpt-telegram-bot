@@ -388,6 +388,7 @@ async def test_handle_direct_result_backfills_session_file_telegram_ids(isolated
         message_id=555,
         photo=[SimpleNamespace(file_id="tg-small"), SimpleNamespace(file_id="tg-large")],
         document=None,
+        caption="F1",
     )
     monkeypatch.setattr(telegram_bot, "handle_direct_result", AsyncMock(return_value=[sent_msg]))
 

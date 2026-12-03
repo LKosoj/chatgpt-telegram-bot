@@ -1957,7 +1957,7 @@ async def test_background_job_failure_uses_rich_config(tmp_path):
                 "rich_message": {
                     "markdown": f"Background job `{job['id']}` failed: background failed"
                 },
-                "reply_parameters": {"message_id": 555},
+                "reply_parameters": {"message_id": 555, "allow_sending_without_reply": True},
             },
             {"api_kwargs": None},
         )
@@ -2724,6 +2724,58 @@ async def test_pending_question_survives_restart_in_sqlite_for_multi_select_and_
 
 
 @pytest.mark.asyncio
+async def test_skill_confirm_with_legacy_plugin_payload_executes_on_agent_tools(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    bot = FakeBot()
+    helper = SimpleNamespace(user_id=42, bot=bot)
+    confirm_res = await plugin._ask_telegram_user(
+        helper,
+        chat_id=10,
+        user_id=42,
+        session_id="s-legacy",
+        question="Approve skill?",
+        options=["Разрешить", "Отказать"],
+        allow_free_text=False,
+        kind="skill_confirm",
+        payload={"plugin": "skills", "function_name": "create_skill", "kwargs": {"skill_name": "demo", "user_id": 42}},
+    )
+    confirmed_ops = []
+    asked = []
+
+    async def _dispatch(update, context, text, *, session_id=None):
+        asked.append(text)
+
+    class FakeSkillsPlugin:
+        async def execute_confirmed_operation(self, fn_name, op_kwargs, *, helper=None):
+            confirmed_ops.append((fn_name, op_kwargs))
+            return {"success": True}
+
+    plugin.openai = SimpleNamespace(
+        bot=bot,
+        dispatch_callback_turn=_dispatch,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: FakeSkillsPlugin() if name == "agent_tools" else None),
+    )
+
+    class Query:
+        def __init__(self, data):
+            self.data = data
+            self.from_user = SimpleNamespace(id=42)
+            self.answers = []
+
+        async def answer(self, text=None, show_alert=False):
+            self.answers.append((text, show_alert))
+
+        async def edit_message_reply_markup(self, reply_markup=None):
+            pass
+
+    query = Query(f"agentask:{confirm_res['question_id']}:0")
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=query), SimpleNamespace())
+
+    assert confirmed_ops == [("create_skill", {"skill_name": "demo", "user_id": 42})]
+    assert not any("недоступен" in (text or "") for text, _ in query.answers)
+
+
+@pytest.mark.asyncio
 async def test_ask_callback_double_click_is_idempotent(tmp_path, agent_db):
     plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
     bot = FakeBot()
@@ -3448,3 +3500,64 @@ async def test_session_before_delete_cancels_only_deleted_session_waiting_questi
 
     assert (await plugin._pq_get(q_deleted["question_id"]))["status"] == "cancelled"
     assert (await plugin._pq_get(q_other["question_id"]))["status"] == "waiting"
+
+
+@pytest.mark.asyncio
+async def test_background_job_pins_session_and_delivers_with_it(tmp_path, monkeypatch):
+    import bot.plugins.agent_tools as agent_tools_module
+
+    plugin = AgentToolsPlugin()
+    helper = FakeBackgroundHelper()
+    helper.db = SimpleNamespace(get_active_session_id_async=AsyncMock(return_value="sess-9"))
+    plugin.initialize(openai=helper, storage_root=str(tmp_path))
+    delivered = {}
+
+    async def fake_send(bot, **kwargs):
+        delivered.update(kwargs)
+
+    monkeypatch.setattr(agent_tools_module, "send_agent_response", fake_send)
+    job = plugin._create_background_job(
+        chat_id=100, user_id=42, prompt="work", reply_to_message_id=None, message_thread_id=None,
+    )
+    await plugin._run_background_job(FakeBot(), job["scope"], job["id"])
+
+    ctx = helper.requests[0]["request_context"]
+    assert ctx.background is True
+    assert ctx.session_id == "sess-9"
+    assert delivered["session_id"] == "sess-9"
+    assert delivered["storage_root"] == str(tmp_path)
+    # Файлы фоновой задачи регистрируются в сессии так же, как в обычном ответе
+    assert delivered["db"] is helper.db
+    assert delivered["user_id"] == 42
+
+
+@pytest.mark.asyncio
+async def test_goal_run_pins_session_and_delivers_with_it(tmp_path, agent_db, monkeypatch):
+    import bot.plugins.agent_tools as agent_tools_module
+
+    plugin, _helper = _db_backed_agent_plugin(tmp_path, agent_db)
+    helper = FakeGoalRunHelper(agent_db, "goal done")
+    helper.db = SimpleNamespace(get_active_session_id_async=AsyncMock(return_value="sess-7"))
+    plugin.openai = helper
+    delivered = {}
+
+    async def fake_send(bot, **kwargs):
+        delivered.update(kwargs)
+
+    monkeypatch.setattr(agent_tools_module, "send_agent_response", fake_send)
+    started = await plugin.execute(
+        "manage_goal_runs", helper, chat_id=10, user_id=42, action="start", prompt="Long task",
+        definition_of_done={
+            "goal": "G", "success_criteria": ["done"], "verification": ["check"],
+        },
+    )
+    await plugin._run_goal_run(SimpleNamespace(bot=FakeBot()), started["goal_run"]["run_id"])
+
+    ctx = helper.requests[0]["request_context"]
+    assert ctx.background is True
+    assert ctx.session_id == "sess-7"
+    assert delivered["session_id"] == "sess-7"
+    assert delivered["storage_root"] == str(tmp_path)
+    # Файлы фоновой задачи регистрируются в сессии так же, как в обычном ответе
+    assert delivered["db"] is helper.db
+    assert delivered["user_id"] == 42
