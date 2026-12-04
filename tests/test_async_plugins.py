@@ -258,7 +258,10 @@ async def test_slow_http_does_not_block_parallel_async_task(
 def test_weather_spec_constraints_and_description():
     specs = {spec["name"]: spec for spec in WeatherPlugin().get_spec()}
     forecast_spec = specs["get_forecast_weather"]
-    assert "APIs. Today is " in forecast_spec["description"]
+    assert forecast_spec["description"] == (
+        "Get daily weather forecast for a location using Open Meteo APIs."
+    )
+    assert "Today is " not in forecast_spec["description"]
     forecast_days = forecast_spec["parameters"]["properties"]["forecast_days"]
     assert forecast_days["minimum"] == 1
     assert forecast_days["maximum"] == 14

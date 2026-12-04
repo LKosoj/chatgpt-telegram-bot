@@ -419,6 +419,23 @@ async def test_ask_honours_an_explicit_model_argument():
 
 
 @pytest.mark.asyncio
+async def test_ask_places_current_time_at_end_not_in_system_prompt():
+    helper = _make_helper_ask()
+
+    await helper.ask("test prompt", user_id=7)
+
+    sent_messages = helper.chat_completion.await_args.kwargs['messages']
+    assert sent_messages[0]["role"] == "system"
+    assert "Текущая дата и время:" not in sent_messages[0]["content"]
+    assert sent_messages[-1]["role"] == "user"
+    assert sent_messages[-1]["content"].startswith("test prompt\n\nТекущая дата и время: ")
+    assert sent_messages[-1]["content"].endswith(":00 UTC")
+    # History still records the original user prompt without the synthetic timestamp.
+    first_history_call = helper._add_to_history.call_args_list[0]
+    assert first_history_call.kwargs.get("content") == "test prompt"
+
+
+@pytest.mark.asyncio
 async def test_async_mutators_serialize_and_allow_reentry_without_deadlock():
     """reset_chat_history / replace_system_message / record_plugin_exchange /
     prepare_chat_mode acquire the per-chat lock, do not deadlock on nested

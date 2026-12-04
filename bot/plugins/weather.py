@@ -35,7 +35,6 @@ class WeatherPlugin(Plugin):
             return {"error": f"Weather response JSON parse error: {e}"}
 
     def get_spec(self) -> List[Dict]:
-        today = datetime.today().strftime("%A, %B %d, %Y")
         latitude_param = {
             "type": "string",
             "description": "Latitude of the location",
@@ -73,7 +72,7 @@ class WeatherPlugin(Plugin):
                 "name": "get_forecast_weather",
                 "description": (
                     "Get daily weather forecast for a location "
-                    f"using Open Meteo APIs. Today is {today}"
+                    "using Open Meteo APIs."
                 ),
                 "parameters": {
                     "type": "object",

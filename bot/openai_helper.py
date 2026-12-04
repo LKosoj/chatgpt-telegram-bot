@@ -1296,9 +1296,16 @@ class OpenAIHelper:
                         # Если нет контекста в БД, начинаем новый чат
                         await self.reset_chat_history(user_id, session_id=None)
 
-            add_prompt1 = f" Текущая дата и время: {datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}"
+            current_time_note = None
             if assistant_prompt is None:
-                assistant_prompt = "Ты помощник, который отвечает на вопросы пользователя. Ты должен использовать все свои знания и навыки для того, чтобы помочь пользователю. " + add_prompt1
+                assistant_prompt = (
+                    "Ты помощник, который отвечает на вопросы пользователя. "
+                    "Ты должен использовать все свои знания и навыки для того, чтобы помочь пользователю."
+                )
+                current_time_note = (
+                    f"Текущая дата и время: "
+                    f"{datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%d %H:00 UTC')}"
+                )
 
             # Основная модель по умолчанию: ask() отдаёт содержательный ответ
             # пользователю, а не служебную классификацию. Вызывающий может
@@ -1306,10 +1313,16 @@ class OpenAIHelper:
             model_to_use = cast(str, model or self.config.get('model'))
             logger.info(f"Используемая модель: {model_to_use}")
 
+            user_content = prompt
+            if current_time_note is not None and isinstance(prompt, str):
+                user_content = f"{prompt}\n\n{current_time_note}" if prompt else current_time_note
+
             messages = [
                 {"role": "system", "content": assistant_prompt},
-                {"role": "user", "content": prompt}
+                {"role": "user", "content": user_content},
             ]
+            if current_time_note is not None and not isinstance(prompt, str):
+                messages.append({"role": "user", "content": current_time_note})
 
             if not skip_history:
                 await self._add_to_history(user_id, role="user", content=prompt)
