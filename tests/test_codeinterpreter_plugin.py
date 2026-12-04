@@ -307,7 +307,7 @@ async def test_execute_code_timeout_kills_process_group(tmp_path):
     for _ in range(100):
         if not survivors:
             break
-        time.sleep(0.05)
+        await asyncio.sleep(0.05)
         survivors = _host_pids_with_marker(marker)
     assert not survivors, f"Grandchild processes {survivors} survived timeout kill"
 

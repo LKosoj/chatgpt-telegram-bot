@@ -13,16 +13,24 @@ exclude = [
 ]
 
 [tool.ruff.lint]
-# Сознательно узкий набор: E4 (import), E7 (statement), E9 (синтаксис/runtime-ошибки)
-# + F (pyflakes). Начиная с ruff 0.15 дефолтный набор без конфига гораздо шире (сотни
-# правил, ~1900 замечаний на этом дереве), поэтому фиксируем правила явно, чтобы CI
-# ловил только реальные ошибки и не менял поведение молча при обновлении ruff
-# (см. docs/architecture_code_review_2026-09-04.md §3.4). Расширять набор — отдельной задачей.
-select = ["E4", "E7", "E9", "F"]
+# Явно зафиксированный набор правил: E4/E7/E9 (import/statement/syntax), F (pyflakes),
+# B (flake8-bugbear), ASYNC (flake8-async). Фиксируем явно, чтобы CI ловил реальные
+# ошибки и не менял поведение молча при обновлении ruff.
+select = ["E4", "E7", "E9", "F", "B", "ASYNC"]
+ignore = [
+    # asyncio codebase uses explicit `timeout=` parameters on public async methods
+    # (LLMGatewayClient, net_safety, PluginManager.stop_background_tasks) rather than trio-style caller-only timeouts.
+    "ASYNC109",
+    # Blocking open()/Path I/O in async functions has 100+ pre-existing occurrences
+    # (including python-telegram-bot file-handle uploads `with open(...) as fh: await bot.send_photo(photo=fh)`
+    # and async test helpers). High-signal ASYNC rules (ASYNC110, ASYNC251, etc.) remain enforced.
+    "ASYNC230",
+    "ASYNC240",
+]
 
 [tool.mypy]
 python_version = "3.12"
 ignore_missing_imports = true
-exclude = ["bot/tests/", "bot/skills/"]
+exclude = ["bot/skills/"]
 warn_unused_ignores = true
 files = ["bot"]

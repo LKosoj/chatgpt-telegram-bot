@@ -7,7 +7,7 @@ import os
 import re
 import threading
 import time
-from collections import namedtuple
+from collections import OrderedDict, namedtuple
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Optional
@@ -15,6 +15,10 @@ from typing import Optional
 from .session_otel import build_otel_bridge
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_QUEUE_MAXSIZE = 4096
+DEFAULT_MAX_STATS_ENTRIES = 2048
+_DROP_WARN_INTERVAL_SECONDS = 60.0
 
 # ---------------------------------------------------------------------------
 # Trace context
@@ -189,13 +193,19 @@ class SessionLogger:
         otel_service_name: str = 'chatgpt-telegram-bot',
         otel_headers: dict | None = None,
         otel_insecure: bool = True,
+        queue_maxsize: int = DEFAULT_QUEUE_MAXSIZE,
+        max_stats_entries: int = DEFAULT_MAX_STATS_ENTRIES,
     ):
         self.enabled = enabled
         self.base_dir = base_dir
-        self._stats: dict = {}      # (safe_uid, safe_sid) -> _SessionStats
+        self._stats: OrderedDict[tuple[str, str], _SessionStats] = OrderedDict()  # (safe_uid, safe_sid) -> _SessionStats
         self.max_file_bytes = max(0, int(max_file_bytes or 0))
         self.retention_seconds = max(0, int(retention_seconds or 0))
         self.cleanup_interval_seconds = max(0, int(cleanup_interval_seconds or 0))
+        self.queue_maxsize = max(1, int(queue_maxsize))
+        self.max_stats_entries = max(1, int(max_stats_entries))
+        self._dropped_events = 0
+        self._last_drop_warn_monotonic: float | None = None
         self._queue: asyncio.Queue | None = None
         self._writer_task: asyncio.Task | None = None
         self._summary_tasks: dict[tuple[str, str], asyncio.Task] = {}
@@ -217,7 +227,7 @@ class SessionLogger:
     def _ensure_writer(self) -> asyncio.Queue:
         asyncio.get_running_loop()
         if self._queue is None:
-            self._queue = asyncio.Queue()
+            self._queue = asyncio.Queue(maxsize=self.queue_maxsize)
         if self._writer_task is None or self._writer_task.done():
             self._writer_task = asyncio.create_task(
                 self._writer_loop(),
@@ -301,9 +311,13 @@ class SessionLogger:
         safe_uid = _sanitize_id(user_id)
         safe_sid = _sanitize_id(session_id)
 
-        # Update in-memory aggregator
+        # Update in-memory aggregator (bounded LRU so unflushed sessions cannot leak)
         key = (safe_uid, safe_sid)
-        if key not in self._stats:
+        if key in self._stats:
+            self._stats.move_to_end(key)
+        else:
+            while len(self._stats) >= self.max_stats_entries:
+                self._stats.popitem(last=False)
             self._stats[key] = _SessionStats()
         stats = self._stats[key]
         etype = event.get('type')
@@ -335,6 +349,19 @@ class SessionLogger:
         try:
             queue = self._ensure_writer()
             queue.put_nowait(_WriteItem(path, line))
+        except asyncio.QueueFull:
+            self._dropped_events += 1
+            now = time.monotonic()
+            if (
+                self._last_drop_warn_monotonic is None
+                or now - self._last_drop_warn_monotonic >= _DROP_WARN_INTERVAL_SECONDS
+            ):
+                self._last_drop_warn_monotonic = now
+                logger.warning(
+                    "session_logger queue full (maxsize=%d); dropped_events=%d",
+                    self.queue_maxsize,
+                    self._dropped_events,
+                )
         except RuntimeError:
             # No running event loop — write synchronously as fallback
             _cleanup_old_logs(self.base_dir, self.retention_seconds)

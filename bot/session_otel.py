@@ -22,12 +22,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
 
 _DEFAULT_SPAN_MAX_ATTR_CHARS = 2000
 _TRUNCATION_SUFFIX = "...[truncated]"
+MAX_ACTIVE_TURN_SPANS = 1024
+TURN_SPAN_TTL_SECONDS = 3600.0
 
 # Event types that create/close their own span.
 _TURN_START = "turn_start"
@@ -211,6 +214,8 @@ class _OtelBridge:
         status_cls,
         status_code_cls,
         span_max_attr_chars: int = _DEFAULT_SPAN_MAX_ATTR_CHARS,
+        max_active_turn_spans: int = MAX_ACTIVE_TURN_SPANS,
+        turn_span_ttl_seconds: float = TURN_SPAN_TTL_SECONDS,
     ):
         self._provider = provider
         self._tracer = tracer
@@ -218,7 +223,10 @@ class _OtelBridge:
         self._status_cls = status_cls
         self._status_code_cls = status_code_cls
         self._span_max_attr_chars = span_max_attr_chars
-        self._turn_spans: dict[Any, Any] = {}
+        self._max_active_turn_spans = max(1, int(max_active_turn_spans))
+        self._turn_span_ttl_ns = int(max(0.0, float(turn_span_ttl_seconds)) * 1_000_000_000)
+        self._turn_spans: OrderedDict[Any, Any] = OrderedDict()
+        self._turn_span_started_ns: dict[Any, int] = {}
         self._shut_down = False
 
     # -- public API -----------------------------------------------------
@@ -257,6 +265,7 @@ class _OtelBridge:
                     )
                 finally:
                     self._turn_spans.pop(turn_id, None)
+                    self._turn_span_started_ns.pop(turn_id, None)
             await self.force_flush(timeout_ms)
             await asyncio.to_thread(self._provider.shutdown)
         except Exception:
@@ -285,9 +294,41 @@ class _OtelBridge:
 
     # -- span builders ------------------------------------------------------
 
+    def _close_evicted_span(self, turn_id, span, now_ns: int, reason: str) -> None:
+        try:
+            span.set_attribute('orphaned', True)
+            span.set_status(self._status_cls(self._status_code_cls.ERROR, reason))
+            span.end(end_time=now_ns)
+        except Exception:
+            logger.debug(
+                "session_otel: failed to close evicted span turn_id=%s", turn_id, exc_info=True,
+            )
+
+    def _sweep_stale_turn_spans(self, now_ns: int) -> None:
+        if self._turn_span_ttl_ns <= 0 or not self._turn_spans:
+            return
+        cutoff_ns = now_ns - self._turn_span_ttl_ns
+        for stale_id in list(self._turn_spans.keys()):
+            started_ns = self._turn_span_started_ns.get(stale_id)
+            if started_ns is not None and started_ns <= cutoff_ns:
+                span = self._turn_spans.pop(stale_id, None)
+                self._turn_span_started_ns.pop(stale_id, None)
+                if span is not None:
+                    self._close_evicted_span(stale_id, span, now_ns, 'turn_span_ttl_exceeded')
+
     def _start_turn(self, event: dict, user_id, session_id, turn_id, now_ns: int) -> None:
         if turn_id is None:
             return
+        self._sweep_stale_turn_spans(now_ns)
+        if turn_id in self._turn_spans:
+            prev_span = self._turn_spans.pop(turn_id, None)
+            self._turn_span_started_ns.pop(turn_id, None)
+            if prev_span is not None:
+                self._close_evicted_span(turn_id, prev_span, now_ns, 'duplicate_turn_start')
+        while len(self._turn_spans) >= self._max_active_turn_spans:
+            oldest_id, oldest_span = self._turn_spans.popitem(last=False)
+            self._turn_span_started_ns.pop(oldest_id, None)
+            self._close_evicted_span(oldest_id, oldest_span, now_ns, 'turn_span_capacity_exceeded')
         span = self._tracer.start_span('bot.turn', start_time=now_ns)
         span.set_attribute('openinference.span.kind', 'AGENT')
         if user_id is not None:
@@ -297,11 +338,13 @@ class _OtelBridge:
         for key, value in _safe_attrs(event, self._span_max_attr_chars).items():
             span.set_attribute(key, value)
         self._turn_spans[turn_id] = span
+        self._turn_span_started_ns[turn_id] = now_ns
 
     def _end_turn(self, event: dict, turn_id, now_ns: int) -> None:
         if turn_id is None:
             return
         span = self._turn_spans.pop(turn_id, None)
+        self._turn_span_started_ns.pop(turn_id, None)
         if span is None:
             return
         for key, value in _safe_attrs(event, self._span_max_attr_chars).items():
@@ -380,6 +423,8 @@ def build_otel_bridge(
     headers: Optional[dict] = None,
     insecure: bool = True,
     span_max_attr_chars: int = _DEFAULT_SPAN_MAX_ATTR_CHARS,
+    max_active_turn_spans: int = MAX_ACTIVE_TURN_SPANS,
+    turn_span_ttl_seconds: float = TURN_SPAN_TTL_SECONDS,
 ):
     """Build an OTel export bridge, or a no-op one if disabled/unavailable.
 
@@ -417,6 +462,8 @@ def build_otel_bridge(
             status_cls=Status,
             status_code_cls=StatusCode,
             span_max_attr_chars=span_max_attr_chars,
+            max_active_turn_spans=max_active_turn_spans,
+            turn_span_ttl_seconds=turn_span_ttl_seconds,
         )
     except Exception:
         logger.warning(

@@ -11,6 +11,29 @@ import yaml
 logger = logging.getLogger(__name__)
 
 
+def get_localized_mode_field(mode_info: dict, field: str, lang: str) -> str:
+    """Resolve a localized user-visible field from a chat mode dict.
+
+    Lookup order: ``<field>_i18n[lang]`` (and base language before ``-``),
+    then ``<field>_i18n["en"]``, then the legacy ``<field>`` value.
+    """
+    if not isinstance(mode_info, dict) or not field:
+        return ""
+
+    normalized_lang = str(lang or "en").strip().lower().replace("_", "-")
+    base_lang = normalized_lang.split("-", 1)[0] if "-" in normalized_lang else normalized_lang
+
+    i18n_map = mode_info.get(f"{field}_i18n")
+    if isinstance(i18n_map, dict):
+        for candidate in (normalized_lang, base_lang, "en"):
+            value = i18n_map.get(candidate)
+            if value is not None and str(value).strip():
+                return str(value)
+
+    fallback = mode_info.get(field)
+    return str(fallback) if fallback is not None else ""
+
+
 @dataclass
 class ChatMode:
     key: str

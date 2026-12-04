@@ -25,6 +25,7 @@ from bot.ai_provider import (
     ProviderStreamError,
 )
 from bot.llm_gateway_client import LLMGatewayError
+from bot.utils import is_direct_result
 
 CreateChatCompletion = Callable[..., Awaitable[Any]]
 
@@ -119,12 +120,24 @@ class OpenAICompatibleProvider:
         self._get_gateway_client = get_gateway_client
 
     async def stream_response(self, request: AIProviderRequest) -> AsyncIterator[AIEvent]:
-        yield AIResponseStart(model=request.model, provider=self.provider_name)
         response = await self.create_response(request)
         if request.stream:
-            async for event in _streaming_events(response):
-                yield event
+            events = _streaming_events(response)
+            started = False
+            try:
+                yield AIResponseStart(model=request.model, provider=self.provider_name)
+                started = True
+                async for event in events:
+                    yield event
+            finally:
+                if started:
+                    await events.aclose()
+                else:
+                    aclose = getattr(response, "aclose", None)
+                    if callable(aclose):
+                        await aclose()
             return
+        yield AIResponseStart(model=request.model, provider=self.provider_name)
         for event in _response_events(response):
             yield event
 
@@ -229,11 +242,19 @@ def _response_events(response: Any) -> tuple[AIEvent, ...]:
 
 async def _streaming_events(response: Any) -> AsyncIterator[AIEvent]:
     recorder = OpenAIStreamEventRecorder()
-    async for chunk in response:
-        for event in recorder.record_chunk(chunk):
+    try:
+        async for chunk in response:
+            if is_direct_result(chunk):
+                yield chunk
+                continue
+            for event in recorder.record_chunk(chunk):
+                yield event
+        for event in recorder.final_events():
             yield event
-    for event in recorder.final_events():
-        yield event
+    finally:
+        aclose = getattr(response, "aclose", None)
+        if callable(aclose):
+            await aclose()
 
 
 def stream_chunk_has_choice(chunk: Any) -> bool:

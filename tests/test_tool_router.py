@@ -13,7 +13,6 @@ from bot.tool_router import (
     ENABLE_DOMAIN_TOOL_NAME,
     TOOL_DOMAINS,
     ToolRoutingState,
-    append_enable_domain_tool,
     build_decision_state,
     build_enable_domain_tool_spec,
     route_chat_mode_via_decisions,

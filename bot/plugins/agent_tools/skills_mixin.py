@@ -694,6 +694,18 @@ class _SkillsMixin:
                             "type": "number",
                             "description": "Optional subagent temperature.",
                         },
+                        "expected_output": {
+                            "type": "string",
+                            "description": "Optional expected output format or required sections for the skill agent.",
+                        },
+                        "background": {
+                            "type": "boolean",
+                            "description": (
+                                "When true, schedule the skill agent in the background and return immediately; "
+                                "only for non-user-facing background work."
+                            ),
+                            "default": False,
+                        },
                     },
                     "required": ["skill_name", "agent_name"],
                 },

@@ -1,0 +1,483 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from telegram import Update
+from telegram.ext import ContextTypes
+
+from ..conversation_key import get_conversation_key
+from ..steering import SteeringMessage, SteeringQueue
+from ..utils import is_group_chat, log_exception_shape
+
+logger = logging.getLogger(__name__)
+
+
+class MessageBufferMixin:
+    """Message buffering, media-group buffering, steering queue, and event-driven buffer scheduling."""
+
+    config: dict
+    openai: Any
+    message_buffer: dict[int, dict[str, Any]]
+    buffer_lock: asyncio.Lock
+    buffer_timeout: float
+    media_group_buffer: dict[tuple, dict[str, Any]]
+    media_group_lock: asyncio.Lock
+    media_group_timeout: float
+    _inflight_session_ids: dict[int, dict[str, int]]
+
+    async def _queue_vision_media_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.message
+        image = self._image_attachment_from_message(message)
+        if image is None:
+            logger.warning("Vision media group item has no supported image attachment")
+            return
+        # _image_attachment_from_message returns None whenever message is falsy, so
+        # reaching here guarantees message is set.
+        assert message is not None
+
+        media_group_id = getattr(message, "media_group_id", None)
+        if not media_group_id:
+            return
+
+        if not hasattr(self, "media_group_buffer"):
+            self.media_group_buffer = {}
+        if not hasattr(self, "media_group_lock"):
+            self.media_group_lock = asyncio.Lock()
+        if not hasattr(self, "media_group_timeout"):
+            self.media_group_timeout = float(self.config.get("media_group_timeout", self.buffer_timeout))
+
+        assert update.effective_chat is not None
+        assert message.from_user is not None
+        key = (update.effective_chat.id, media_group_id)
+        item = {
+            "update": update,
+            "context": context,
+            "chat_id": update.effective_chat.id,
+            "user_id": message.from_user.id,
+            "message_id": message.message_id,
+            "message_timestamp": self._message_timestamp(update),
+            "caption": message.caption,
+            "is_forwarded": self._is_forwarded_message(message),
+            "file_id": image.file_id,
+            "file_name": getattr(image, "file_name", None),
+            "mime_type": getattr(image, "mime_type", None),
+            "file_size": getattr(image, "file_size", None),
+        }
+
+        async with self.media_group_lock:
+            buffer_data = self.media_group_buffer.setdefault(key, {"items": [], "timer": None})
+            buffer_data["items"].append(item)
+            if buffer_data["timer"] is None or buffer_data["timer"].done():
+                buffer_data["timer"] = self._track_task(
+                    self._delayed_process_vision_media_group(key),
+                    name=f"vision_media_group_{key[0]}_{key[1]}",
+                )
+
+    async def _delayed_process_vision_media_group(self, key) -> None:
+        await asyncio.sleep(getattr(self, "media_group_timeout", getattr(self, "buffer_timeout", 1.0)))
+        async with self.media_group_lock:
+            buffer_data = self.media_group_buffer.pop(key, None)
+        if not buffer_data:
+            return
+        try:
+            await self._process_vision_media_group(buffer_data["items"])
+        except Exception as exc:
+            logger.error(
+                "Failed to process Telegram vision media group error=%s",
+                log_exception_shape(exc),
+            )
+
+    def _prune_idle_message_buffers(self) -> None:
+        """Удаляет записи буфера, которые не активны: нет сообщений, не обрабатываются, таймер завершён.
+        Вызывается оппортунистически при создании новой записи буфера."""
+        idle_keys = [
+            key
+            for key, data in list(self.message_buffer.items())
+            if not data.get("messages")
+            and not data.get("processing")
+            and (data.get("timer") is None or data["timer"].done())
+        ]
+        for key in idle_keys:
+            del self.message_buffer[key]
+
+    @staticmethod
+    def _buffer_timer_idle(timer) -> bool:
+        # Why: finally в process_buffer выполняется внутри самой задачи-таймера — она ещё не done(),
+        # но уже никого не обработает, поэтому считаем её свободной.
+        return timer is None or timer.done() or timer is asyncio.current_task()
+
+    def _ensure_message_buffer(self, chat_id: int) -> dict:
+        if chat_id not in self.message_buffer:
+            # Оппортунистически очищаем неактивные записи перед добавлением новой
+            self._prune_idle_message_buffers()
+            self.message_buffer[chat_id] = {
+                "messages": [],
+                "processing": False,
+                "timer": None,
+            }
+        return self.message_buffer[chat_id]
+
+    def _buffer_message_payload(
+        self,
+        *,
+        prompt: str,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        message_id: int,
+    ) -> dict:
+        return {
+            "text": prompt,
+            "update": update,
+            "context": context,
+            "message_id": message_id,
+            "message_timestamp": self._message_timestamp(update),
+        }
+
+    def _ensure_buffer_wakeup_event(self) -> asyncio.Event:
+        event = getattr(self, "_buffer_wakeup_event", None)
+        if event is None:
+            event = asyncio.Event()
+            self._buffer_wakeup_event = event
+        return event
+
+    def _signal_buffer_wakeup(self) -> None:
+        event = getattr(self, "_buffer_wakeup_event", None)
+        if event is not None:
+            event.set()
+
+    def _is_message_processing_locked(self, chat_id: int, update: Update) -> bool:
+        buffer_data = self.message_buffer.get(chat_id)
+        if buffer_data and buffer_data.get("processing"):
+            return True
+        conversation_key = get_conversation_key(update)
+        return self._conversation_has_locked_work(conversation_key)
+
+    def _conversation_lock_matches(self, lock_key, conversation_key) -> bool:
+        if lock_key == conversation_key:
+            return True
+        return isinstance(lock_key, tuple) and bool(lock_key) and lock_key[0] == conversation_key
+
+    def _conversation_has_locked_work(self, conversation_key) -> bool:
+        return any(
+            self._conversation_lock_matches(lock_key, conversation_key) and lock.locked()
+            for lock_key, lock in getattr(self, "_conversation_locks", {}).items()
+        )
+
+    async def _wait_until_conversation_idle(self, update: Update) -> None:
+        conversation_key = get_conversation_key(update)
+        while True:
+            locked = [
+                lock
+                for lock_key, lock in list(getattr(self, "_conversation_locks", {}).items())
+                if self._conversation_lock_matches(lock_key, conversation_key) and lock.locked()
+            ]
+            if not locked:
+                return
+            for lock in locked:
+                async with lock:
+                    pass
+
+    def _ensure_fallback_steering_queue(self) -> SteeringQueue:
+        queue = getattr(self, "_fallback_steering_queue", None)
+        if queue is None:
+            queue = SteeringQueue()
+            self._fallback_steering_queue = queue
+        return queue
+
+    def _enqueue_steering_message(
+        self,
+        *,
+        chat_id: int,
+        text: str,
+        raw_text: str,
+        user_id: int | None,
+        session_id: str | None,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        message_id: int | None,
+        message_timestamp: float | None = None,
+    ) -> int:
+        ts = time.time() if message_timestamp is None else message_timestamp
+        enqueue = getattr(getattr(self, "openai", None), "enqueue_steering_message", None)
+        if callable(enqueue):
+            return enqueue(
+                chat_id,
+                text,
+                raw_text=raw_text,
+                user_id=user_id,
+                session_id=session_id,
+                update=update,
+                context=context,
+                message_id=message_id,
+                message_timestamp=ts,
+            )
+        item = SteeringMessage(
+            text=text,
+            raw_text=raw_text,
+            chat_id=chat_id,
+            user_id=user_id,
+            session_id=session_id,
+            update=update,
+            context=context,
+            message_id=message_id,
+            message_timestamp=ts,
+        )
+        return self._ensure_fallback_steering_queue().enqueue(chat_id, item)
+
+    def _drain_steering_messages(
+        self,
+        chat_id: int,
+        *,
+        session_id: str | None = None,
+    ) -> list[SteeringMessage]:
+        drain = getattr(getattr(self, "openai", None), "drain_steering_messages", None)
+        if callable(drain):
+            return drain(chat_id, session_id=session_id)
+        queue = getattr(self, "_fallback_steering_queue", None)
+        if queue is not None:
+            return queue.drain(chat_id, session_id=session_id)
+        return []
+
+    async def _flush_steering_to_buffer(self, chat_id: int) -> None:
+        items = self._drain_steering_messages(chat_id)
+        if not items:
+            return
+        async with self.buffer_lock:
+            buffer_data = self._ensure_message_buffer(chat_id)
+            for item in items:
+                buffer_data["messages"].append(
+                    {
+                        "text": item.raw_text,
+                        "update": item.update,
+                        "context": item.context,
+                        "message_id": item.message_id,
+                        "message_timestamp": item.message_timestamp,
+                    }
+                )
+            if not buffer_data["processing"] and self._buffer_timer_idle(buffer_data["timer"]):
+                buffer_data["timer"] = self._track_task(
+                    self._delayed_process_buffer(chat_id),
+                    name=f"message_buffer_{chat_id}",
+                )
+                self._signal_buffer_wakeup()
+
+    def _should_accept_group_steering(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        prompt: str,
+    ) -> tuple[bool, str]:
+        if not is_group_chat(update):
+            cleaned = (prompt or "").strip()
+            if not cleaned:
+                return False, ""
+            return True, cleaned
+        message = update.message
+        if message is None:
+            return False, ""
+        trigger_keyword = self.config.get("group_trigger_keyword", "")
+        raw_msg_text = getattr(message, "text", None) or ""
+        bot_id = getattr(getattr(context, "bot", None), "id", None)
+        if prompt.lower().startswith(trigger_keyword.lower()) or raw_msg_text.lower().startswith("/chat"):
+            cleaned = (
+                prompt[len(trigger_keyword) :].strip()
+                if prompt.lower().startswith(trigger_keyword.lower())
+                else prompt.strip()
+            )
+            reply_to = getattr(message, "reply_to_message", None)
+            if reply_to and getattr(reply_to, "text", None):
+                reply_from_id = getattr(getattr(reply_to, "from_user", None), "id", None)
+                if bot_id is None or reply_from_id != bot_id:
+                    cleaned = f'"{reply_to.text}" {cleaned}'.strip()
+            if not cleaned:
+                return False, ""
+            return True, cleaned
+        reply_to = getattr(message, "reply_to_message", None)
+        if (
+            reply_to
+            and bot_id is not None
+            and getattr(getattr(reply_to, "from_user", None), "id", None) == bot_id
+        ):
+            cleaned = (prompt or "").strip()
+            if not cleaned:
+                return False, ""
+            return True, cleaned
+        return False, ""
+
+    def _ensure_inflight_session_ids(self) -> dict:
+        if not hasattr(self, "_inflight_session_ids"):
+            self._inflight_session_ids = {}
+        return self._inflight_session_ids
+
+    def _protected_session_ids(self, conversation_key) -> set:
+        return set(self._ensure_inflight_session_ids().get(conversation_key, {}).keys())
+
+    def _remember_inflight_session(self, conversation_key, session_id: str | None) -> None:
+        if not session_id:
+            return
+        sessions = self._ensure_inflight_session_ids().setdefault(conversation_key, {})
+        sessions[session_id] = sessions.get(session_id, 0) + 1
+
+    def _forget_inflight_session(self, conversation_key, session_id: str | None) -> None:
+        if not session_id:
+            return
+        inflight_sessions = self._ensure_inflight_session_ids()
+        sessions = inflight_sessions.get(conversation_key)
+        if not sessions or session_id not in sessions:
+            return
+        remaining = sessions[session_id] - 1
+        if remaining > 0:
+            sessions[session_id] = remaining
+            return
+        sessions.pop(session_id, None)
+        if not sessions:
+            inflight_sessions.pop(conversation_key, None)
+
+    async def _delayed_process_buffer(self, chat_id: int):
+        """
+        Задержка перед обработкой буфера для сбора всех сообщений
+        """
+        await asyncio.sleep(self.buffer_timeout)
+        await self.process_buffer(chat_id)
+
+    async def process_buffer(self, chat_id: int):
+        """
+        Process all messages in the buffer sequentially, combining messages from the same user
+        within the buffer timeout period
+        """
+        started_processing = False
+        try:
+            async with self.buffer_lock:
+                if chat_id not in self.message_buffer:
+                    return
+
+                buffer_data = self.message_buffer[chat_id]
+                if buffer_data["processing"]:
+                    return
+
+                buffer_data["processing"] = True
+                started_processing = True
+                messages = buffer_data["messages"]
+                buffer_data["messages"] = []
+
+            if not messages:
+                return
+
+            # Group messages by user_id and sort by timestamp
+            user_messages: dict[int, list] = {}
+            for msg in messages:
+                user_id = msg["update"].message.from_user.id
+                if user_id not in user_messages:
+                    user_messages[user_id] = []
+                user_messages[user_id].append(msg)
+
+            for user_msg_list in user_messages.values():
+                if not user_msg_list:
+                    continue
+
+                # Sort messages by timestamp
+                user_msg_list.sort(key=lambda x: x["message_timestamp"])
+                combined_messages = []
+                current_group = [user_msg_list[0]]
+
+                for msg in user_msg_list[1:]:
+                    time_diff = msg["message_timestamp"] - current_group[-1]["message_timestamp"]
+                    if time_diff <= self.buffer_timeout:
+                        current_group.append(msg)
+                    else:
+                        combined_messages.append(current_group)
+                        current_group = [msg]
+
+                if current_group:
+                    combined_messages.append(current_group)
+
+                # Process each group
+                for msg_group in combined_messages:
+                    combined_text = " ".join(msg["text"] for msg in msg_group)
+                    first_msg = msg_group[0]
+
+                    try:
+                        await self._wait_until_conversation_idle(first_msg["update"])
+                        await self.process_message(
+                            combined_text,
+                            first_msg["update"],
+                            first_msg["context"],
+                            request_started_at=first_msg["message_timestamp"],
+                        )
+                    except Exception as e:
+                        logger.error("Error processing buffered message error=%s", log_exception_shape(e))
+                        continue
+
+                    await asyncio.sleep(0.1)  # Prevent flooding
+
+        except Exception as e:
+            logger.error("Error in process_buffer error=%s", log_exception_shape(e))
+        finally:
+            # Reset processing flag
+            if started_processing:
+                async with self.buffer_lock:
+                    if chat_id in self.message_buffer:
+                        buffer_data = self.message_buffer[chat_id]
+                        leftover_steering = self._drain_steering_messages(chat_id)
+                        for item in leftover_steering:
+                            buffer_data["messages"].append(
+                                {
+                                    "text": item.raw_text,
+                                    "update": item.update,
+                                    "context": item.context,
+                                    "message_id": item.message_id,
+                                    "message_timestamp": item.message_timestamp,
+                                }
+                            )
+                        buffer_data["processing"] = False
+                        if buffer_data["messages"] and self._buffer_timer_idle(buffer_data["timer"]):
+                            buffer_data["timer"] = self._track_task(
+                                self._delayed_process_buffer(chat_id),
+                                name=f"message_buffer_{chat_id}",
+                            )
+                            self._signal_buffer_wakeup()
+
+    @staticmethod
+    def _message_timestamp(update: Update) -> float:
+        message_date = getattr(getattr(update, "message", None), "date", None)
+        timestamp = getattr(message_date, "timestamp", None)
+        if callable(timestamp):
+            return float(timestamp())
+        return time.time()
+
+    async def _sweep_pending_message_buffers(self) -> None:
+        async with self.buffer_lock:
+            for chat_id, buffer_data in list(self.message_buffer.items()):
+                if not buffer_data["processing"] and buffer_data["messages"]:
+                    existing = buffer_data.get("timer")
+                    # Why: не пересоздаём активный timer — это убьёт идущую обработку.
+                    if existing is not None and not existing.done():
+                        continue
+                    buffer_data["timer"] = self._track_task(
+                        self.process_buffer(chat_id),
+                        name=f"buffer_checker_{chat_id}",
+                    )
+
+    async def buffer_data_checker(self):
+        """Event-driven watcher for buffered messages (replaces 1-second busy-polling).
+
+        Sweeps any pre-populated unscheduled buffers once on start, then sleeps on an
+        ``asyncio.Event`` until signaled by buffer activity or cancelled on shutdown.
+        """
+        event = self._ensure_buffer_wakeup_event()
+        while True:
+            try:
+                event.clear()
+                await self._sweep_pending_message_buffers()
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    pass
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                logger.error("Error in buffer data checker error=%s", log_exception_shape(e))
+                await asyncio.sleep(1.0)

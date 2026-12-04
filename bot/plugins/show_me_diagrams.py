@@ -27,6 +27,7 @@ import subprocess
 import logging
 from pathlib import Path
 
+from ..env_utils import build_safe_subprocess_env
 from .plugin import Plugin
 
 logger = logging.getLogger(__name__)
@@ -212,6 +213,7 @@ class ShowMeDiagramsPlugin(Plugin):
                 subprocess.run,
                 ['java', '-DPLANTUML_SECURITY_PROFILE=SANDBOX', '-jar', self.plantuml_jar, '-tpng', puml_file, '-o', temp_dir],
                 capture_output=True, text=True, timeout=60, check=False,
+                env=build_safe_subprocess_env(),
             )
 
             # Пытаемся исправить ошибки до 3 раз
@@ -261,6 +263,7 @@ class ShowMeDiagramsPlugin(Plugin):
                     subprocess.run,
                     ['java', '-DPLANTUML_SECURITY_PROFILE=SANDBOX', '-jar', self.plantuml_jar, '-tpng', puml_file, '-o', temp_dir],
                     capture_output=True, text=True, timeout=60, check=False,
+                    env=build_safe_subprocess_env(),
                 )
 
                 if result.returncode == 0:

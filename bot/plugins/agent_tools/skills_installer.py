@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 import yaml
 
 from ... import net_safety
+from ...env_utils import build_safe_subprocess_env
 from .skills_registry import MARKDOWN_SUFFIX
 
 
@@ -547,6 +548,7 @@ class _SkillsInstallerMixin:
                 text=True,
                 timeout=self.install_timeout,
                 check=False,
+                env=build_safe_subprocess_env({"GIT_TERMINAL_PROMPT": "0"}),
             )
         except Exception as exc:
             return None, f"Failed to clone git source: {exc}"
@@ -960,9 +962,7 @@ class _SkillsInstallerMixin:
 
         self._ensure_paths()
         command = [npx_path, "-y", "skills", *args]
-        env = os.environ.copy()
-        env["NO_COLOR"] = "1"
-        env["FORCE_COLOR"] = "0"
+        env = build_safe_subprocess_env({"NO_COLOR": "1", "FORCE_COLOR": "0"})
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,

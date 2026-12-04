@@ -235,7 +235,7 @@ class PravoGovRuAPIPlugin(Plugin):
                     for _, endpoint, name, _ in lookup_specs
                 )
             )
-            for (param_key, _, _, error_msg), resolved_id in zip(lookup_specs, resolved_ids):
+            for (param_key, _, _, error_msg), resolved_id in zip(lookup_specs, resolved_ids, strict=True):
                 if not resolved_id:
                     raise ValueError(error_msg)
                 params[param_key] = resolved_id

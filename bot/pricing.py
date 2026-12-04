@@ -16,6 +16,7 @@ convention (not per 1M tokens), to avoid mixing units.
 from __future__ import annotations
 
 import logging
+import math
 
 # Populated only via the MODEL_TOKEN_PRICES env var (see
 # load_model_token_prices / bot/__main__.py). Left empty here on purpose:
@@ -62,6 +63,11 @@ def load_model_token_prices(env_value: str | None) -> dict[str, tuple[float, flo
         except ValueError:
             logging.warning(
                 'Skipping invalid MODEL_TOKEN_PRICES value for %s value=%r', model, value,
+            )
+            continue
+        if not math.isfinite(price_in) or not math.isfinite(price_out):
+            logging.warning(
+                'Skipping non-finite MODEL_TOKEN_PRICES value for %s value=%r', model, value,
             )
             continue
         if price_in < 0 or price_out < 0:

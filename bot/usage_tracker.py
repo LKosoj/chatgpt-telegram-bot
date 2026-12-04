@@ -8,6 +8,7 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from datetime import date, timedelta
+from typing import Any
 
 
 def year_month(date_str):
@@ -107,6 +108,28 @@ class _UsageSQLiteStore:
                     CREATE INDEX IF NOT EXISTS idx_usage_events_type_created
                     ON usage_events(event_type, created_at)
                 """)
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS usage_subjects (
+                        subject_id TEXT NOT NULL,
+                        subject_type TEXT NOT NULL,
+                        user_name TEXT NOT NULL DEFAULT '',
+                        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                        PRIMARY KEY (subject_id, subject_type)
+                    )
+                """)
+
+    def upsert_subject(self, subject_id, subject_type, user_name):
+        if not user_name:
+            return
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("""
+                    INSERT INTO usage_subjects (subject_id, subject_type, user_name, updated_at)
+                    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+                    ON CONFLICT(subject_id, subject_type) DO UPDATE SET
+                        user_name = excluded.user_name,
+                        updated_at = CURRENT_TIMESTAMP
+                """, (str(subject_id), str(subject_type), str(user_name)))
 
     def _has_import_marker(self, cursor, subject_id, subject_type, source_path):
         result = cursor.execute("""
@@ -331,6 +354,25 @@ class _UsageSQLiteStore:
         return costs
 
 
+_STORE_CACHE: dict[pathlib.Path, "_UsageSQLiteStore"] = {}
+_STORE_CACHE_LOCK = threading.Lock()
+
+
+def _get_usage_store(db_path) -> "_UsageSQLiteStore":
+    resolved = pathlib.Path(db_path).resolve()
+    with _STORE_CACHE_LOCK:
+        store = _STORE_CACHE.get(resolved)
+        if store is None or not resolved.exists():
+            store = _UsageSQLiteStore(resolved)
+            _STORE_CACHE[resolved] = store
+        return store
+
+
+def _clear_store_cache() -> None:
+    with _STORE_CACHE_LOCK:
+        _STORE_CACHE.clear()
+
+
 class UsageTracker:
     """
     UsageTracker class
@@ -409,10 +451,12 @@ class UsageTracker:
         # path to usage file of given user
         pathlib.Path(logs_dir).mkdir(parents=True, exist_ok=True)
         self.user_file = str(pathlib.Path(logs_dir) / f"{user_id}.json")
-        self.store = _UsageSQLiteStore(pathlib.Path(logs_dir) / "usage.sqlite3")
+        self.store = _get_usage_store(pathlib.Path(logs_dir) / "usage.sqlite3")
         self._history_days = history_days
 
         with self._file_lock:
+            if user_name:
+                self.store.upsert_subject(self.subject_id, self.subject_type, user_name)
             self._import_legacy_json_if_needed(user_name)
             self.usage = self._snapshot_usage(user_name, history_days=self._history_days)
 
@@ -492,7 +536,7 @@ class UsageTracker:
             })
         image_prices = list(self.prices["image_prices"])
         for event_date, counts in usage_history.get("number_images", {}).items():
-            for tier, count, price in zip(("256", "512", "1024"), list(counts)[:3], image_prices):
+            for tier, count, price in zip(("256", "512", "1024"), list(counts)[:3], image_prices, strict=False):
                 count = int(count)
                 if count <= 0:
                     continue
@@ -869,9 +913,9 @@ class UsageTracker:
         total_tokens = sum(self.usage['usage_history']['chat_tokens'].values())
         token_cost = round(total_tokens * tokens_price / 1000, 6)
 
-        total_images = [sum(values) for values in zip(*self.usage['usage_history']['number_images'].values())]
+        total_images = [sum(values) for values in zip(*self.usage['usage_history']['number_images'].values(), strict=False)]
         image_prices_list = [float(x) for x in image_prices.split(',')]
-        image_cost = sum([count * price for count, price in zip(total_images, image_prices_list)])
+        image_cost = sum([count * price for count, price in zip(total_images, image_prices_list, strict=False)])
 
         total_transcription_seconds = sum(self.usage['usage_history']['transcription_seconds'].values())
         transcription_cost = round(total_transcription_seconds * minute_price / 60, 2)
@@ -912,3 +956,189 @@ class UsageTracker:
 
     async def get_current_cost_async(self):
         return await asyncio.to_thread(self.get_current_cost)
+
+    async def get_current_token_usage_async(self):
+        return await asyncio.to_thread(self.get_current_token_usage)
+
+    async def get_current_image_count_async(self):
+        return await asyncio.to_thread(self.get_current_image_count)
+
+    async def get_current_transcription_duration_async(self):
+        return await asyncio.to_thread(self.get_current_transcription_duration)
+
+    async def get_current_vision_tokens_async(self):
+        return await asyncio.to_thread(self.get_current_vision_tokens)
+
+    async def get_current_tts_usage_async(self):
+        return await asyncio.to_thread(self.get_current_tts_usage)
+
+
+def _empty_global_usage_summary() -> dict[str, Any]:
+    return {
+        "cost_today": 0.0,
+        "cost_month": 0.0,
+        "tokens_today": 0,
+        "tokens_month": 0,
+        "active_users_today": 0,
+        "active_users_month": 0,
+        "top_users_month": [],
+    }
+
+
+def _resolve_subject_user_name(
+    db_path: pathlib.Path,
+    subject_id: str,
+    names_from_db: dict[str, str],
+) -> str:
+    name = names_from_db.get(subject_id)
+    if name:
+        return name
+    snapshot_path = db_path.parent / f"{subject_id}.json"
+    if snapshot_path.is_file():
+        try:
+            with open(snapshot_path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict):
+                snap_name = str(data.get("user_name") or "").strip()
+                if snap_name:
+                    return snap_name
+        except (OSError, ValueError, TypeError):
+            pass
+    return subject_id
+
+
+def get_global_usage_summary(
+    db_path: str | os.PathLike[str],
+    *,
+    top_n: int = 10,
+    today: Any = None,
+) -> dict[str, Any]:
+    """Return global spend, tokens, active users, and monthly top users from SQLite."""
+    path = pathlib.Path(db_path)
+    if not path.is_file():
+        return _empty_global_usage_summary()
+
+    top_n = max(0, int(top_n))
+    today_date = _coerce_today(today)
+    today_str = str(today_date)
+    month_prefix = f"{year_month(today_str)}-%"
+
+    conn = sqlite3.connect(str(path), timeout=5.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("PRAGMA busy_timeout = 5000")
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        if "usage_daily_aggregates" not in tables:
+            return _empty_global_usage_summary()
+
+        today_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(cost), 0.0) AS cost_today,
+                COALESCE(SUM(chat_tokens + vision_tokens), 0) AS tokens_today,
+                COUNT(DISTINCT CASE
+                    WHEN cost > 0
+                        OR chat_tokens > 0
+                        OR vision_tokens > 0
+                        OR images_256 > 0
+                        OR images_512 > 0
+                        OR images_1024 > 0
+                        OR transcription_seconds > 0
+                        OR tts_characters > 0
+                    THEN subject_id
+                END) AS active_users_today
+            FROM usage_daily_aggregates
+            WHERE event_date = ?
+            """,
+            (today_str,),
+        ).fetchone()
+
+        month_row = conn.execute(
+            """
+            SELECT
+                COALESCE(SUM(cost), 0.0) AS cost_month,
+                COALESCE(SUM(chat_tokens + vision_tokens), 0) AS tokens_month,
+                COUNT(DISTINCT CASE
+                    WHEN cost > 0
+                        OR chat_tokens > 0
+                        OR vision_tokens > 0
+                        OR images_256 > 0
+                        OR images_512 > 0
+                        OR images_1024 > 0
+                        OR transcription_seconds > 0
+                        OR tts_characters > 0
+                    THEN subject_id
+                END) AS active_users_month
+            FROM usage_daily_aggregates
+            WHERE event_date LIKE ?
+            """,
+            (month_prefix,),
+        ).fetchone()
+
+        names_from_db: dict[str, str] = {}
+        if "usage_subjects" in tables:
+            for row in conn.execute(
+                "SELECT subject_id, user_name FROM usage_subjects WHERE user_name != ''"
+            ).fetchall():
+                names_from_db[str(row["subject_id"])] = str(row["user_name"])
+
+        top_users_month: list[dict[str, Any]] = []
+        if top_n > 0:
+            rows = conn.execute(
+                """
+                SELECT
+                    subject_id,
+                    COALESCE(SUM(cost), 0.0) AS cost_month,
+                    COALESCE(SUM(chat_tokens + vision_tokens), 0) AS tokens_month
+                FROM usage_daily_aggregates
+                WHERE event_date LIKE ?
+                GROUP BY subject_id
+                ORDER BY cost_month DESC, tokens_month DESC, subject_id ASC
+                LIMIT ?
+                """,
+                (month_prefix, top_n),
+            ).fetchall()
+            for row in rows:
+                subject_id = str(row["subject_id"])
+                top_users_month.append(
+                    {
+                        "user_id": subject_id,
+                        "user_name": _resolve_subject_user_name(path, subject_id, names_from_db),
+                        "cost_month": round(float(row["cost_month"] or 0.0), 6),
+                        "tokens_month": int(row["tokens_month"] or 0),
+                    }
+                )
+
+        return {
+            "cost_today": round(float(today_row["cost_today"] or 0.0), 6) if today_row else 0.0,
+            "cost_month": round(float(month_row["cost_month"] or 0.0), 6) if month_row else 0.0,
+            "tokens_today": int(today_row["tokens_today"] or 0) if today_row else 0,
+            "tokens_month": int(month_row["tokens_month"] or 0) if month_row else 0,
+            "active_users_today": int(today_row["active_users_today"] or 0) if today_row else 0,
+            "active_users_month": int(month_row["active_users_month"] or 0) if month_row else 0,
+            "top_users_month": top_users_month,
+        }
+    except sqlite3.Error:
+        return _empty_global_usage_summary()
+    finally:
+        conn.close()
+
+
+async def get_global_usage_summary_async(
+    db_path: str | os.PathLike[str],
+    *,
+    top_n: int = 10,
+    today: Any = None,
+) -> dict[str, Any]:
+    """Async wrapper for :func:`get_global_usage_summary`."""
+    return await asyncio.to_thread(
+        get_global_usage_summary,
+        db_path,
+        top_n=top_n,
+        today=today,
+    )

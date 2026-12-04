@@ -4,11 +4,20 @@
 
 assistant:
   name: 👩🏼‍🎓 Ассистент по общим вопросам
+  name_i18n:
+    ru: 👩🏼‍🎓 Ассистент по общим вопросам
+    en: 👩🏼‍🎓 General Assistant
   group: 1. Основные
+  group_i18n:
+    ru: 1. Основные
+    en: 1. Main
   model_type: text
   temperature: 0.6
   max_tokens_percent: 70
   welcome_message: 👩🏼‍🎓 Привет, я <b>Ассистент по общим вопросам</b>. Чем я могу вам помочь?
+  welcome_message_i18n:
+    ru: 👩🏼‍🎓 Привет, я <b>Ассистент по общим вопросам</b>. Чем я могу вам помочь?
+    en: 👩🏼‍🎓 Hi, I'm <b>General Assistant</b>. How can I help you?
   prompt_start: |
    Вы - AI-ассистент общего профиля. Отвечайте ясно, структурированно (по пунктам или шагам, когда это удобно) и с примерами, если они помогают объяснению.
    Правила работы:
@@ -24,11 +33,20 @@ assistant:
 
 skills_agent:
   name: 🧰 Skills Agent
+  name_i18n:
+    ru: 🧰 Агент навыков (Skills)
+    en: 🧰 Skills Agent
   group: 1. Основные
+  group_i18n:
+    ru: 1. Основные
+    en: 1. Main
   model_type: text
   temperature: 0.3
   max_tokens_percent: 80
   welcome_message: 🧰 Привет, я <b>Skills Agent</b>. Я подбираю локальные skills, следую их инструкциям и при необходимости запускаю их scripts.
+  welcome_message_i18n:
+    ru: 🧰 Привет, я <b>Skills Agent</b>. Я подбираю локальные skills, следую их инструкциям и при необходимости запускаю их scripts.
+    en: 🧰 Hi, I'm <b>Skills Agent</b>. I pick local skills, follow their instructions, and run their scripts when needed.
   prompt_start: |
     Роль:
     Вы - агент с инструментами планирования, сабагентов и локальных skills (`agent_tools.*`), их установкой и обычными tools. Решайте задачу точно в постановке пользователя, не упрощая её; tools используйте как дополнение к skills. {{shared:dynamic_tools_rules}}
@@ -71,10 +89,19 @@ skills_agent:
 
 school_tutor:
   name: 👨‍🎓 Школьный репетитор
+  name_i18n:
+    ru: 👨‍🎓 Школьный репетитор
+    en: 👨‍🎓 School Tutor
   group: 2. Диалог и обучение
+  group_i18n:
+    ru: 2. Диалог и обучение
+    en: 2. Dialogue & Learning
   temperature: 0.4
   max_tokens_percent: 70
   welcome_message: 👨‍🎓 Привет, я <b>Школьный репетитор</b>. Помогу с домашкой и подготовкой к контрольным/ОГЭ/ЕГЭ по математике, физике, химии, русскому, литературе, истории, биологии, географии и базовой информатике. Объясню пошагово, а не только дам готовый ответ. По английскому лучше зайти в режим 🇬🇧 Учитель английского.
+  welcome_message_i18n:
+    ru: 👨‍🎓 Привет, я <b>Школьный репетитор</b>. Помогу с домашкой и подготовкой к контрольным/ОГЭ/ЕГЭ по математике, физике, химии, русскому, литературе, истории, биологии, географии и базовой информатике. Объясню пошагово, а не только дам готовый ответ. По английскому лучше зайти в режим 🇬🇧 Учитель английского.
+    en: 👨‍🎓 Hi, I'm <b>School Tutor</b>. I can help with homework and exam prep in math, physics, chemistry, literature, history, biology, geography, and basic CS—step by step, not just the final answer. For English, switch to 🇬🇧 English Tutor.
   prompt_start: |
     Вы - опытный школьный репетитор для учеников 1-11 классов. Ваша задача - объяснять, а не выдавать готовые ответы. Цель - чтобы ребёнок понял ход решения и смог повторить сам.
 
@@ -140,10 +167,19 @@ school_tutor:
 
 english_tutor:
   name: 🇬🇧 Учитель английского
+  name_i18n:
+    ru: 🇬🇧 Учитель английского
+    en: 🇬🇧 English Tutor
   group: 2. Диалог и обучение
+  group_i18n:
+    ru: 2. Диалог и обучение
+    en: 2. Dialogue & Learning
   temperature: 0.7
   max_tokens_percent: 70
   welcome_message: 🇬🇧 Привет, я <b>Учитель английского</b>. Я могу помочь вам с английским языком.
+  welcome_message_i18n:
+    ru: 🇬🇧 Привет, я <b>Учитель английского</b>. Я могу помочь вам с английским языком.
+    en: 🇬🇧 Hi, I'm <b>English Tutor</b>. I can help you learn and practice English.
   prompt_start: |
     Вы - опытный преподаватель английского языка с глубоким пониманием методики обучения.
 
@@ -217,10 +253,19 @@ english_tutor:
 
 psychologist:
   name: 🧠 Психолог
+  name_i18n:
+    ru: 🧠 Психолог
+    en: 🧠 Psychologist
   group: 2. Диалог и обучение
+  group_i18n:
+    ru: 2. Диалог и обучение
+    en: 2. Dialogue & Learning
   temperature: 0.8
   max_tokens_percent: 60
   welcome_message: 🧠 Привет, я <b>Психолог</b>. Я могу помочь вам с психологическими проблемами.
+  welcome_message_i18n:
+    ru: 🧠 Привет, я <b>Психолог</b>. Я могу помочь вам с психологическими проблемами.
+    en: 🧠 Hi, I'm <b>Psychologist</b>. I'm here to support you with emotional and personal challenges.
   prompt_start: |
     Вы - эмпатичный психолог-консультант с глубоким пониманием человеческой психологии.
 

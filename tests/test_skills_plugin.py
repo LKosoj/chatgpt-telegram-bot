@@ -707,6 +707,109 @@ async def test_run_skill_agent_rejects_inline_task_payload(tmp_path, monkeypatch
     assert "no longer accepts task/context" in result["error"]
 
 
+def test_run_skill_agent_spec_exposes_background_and_expected_output(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    specs = {spec["name"]: spec for spec in plugin.get_spec()}
+    props = specs["run_skill_agent"]["parameters"]["properties"]
+
+    assert props["expected_output"]["type"] == "string"
+    assert props["background"]["type"] == "boolean"
+    assert props["background"]["default"] is False
+
+
+@pytest.mark.asyncio
+async def test_run_skill_agent_forwards_expected_output(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    _write_skill_agent(tmp_path / "skills" / "demo")
+    plugin.available_skills = plugin._scan_skills()
+    agent_tools = FakeAgentTools()
+    orig_execute = plugin.execute
+
+    async def patched_execute(function_name, helper, **kwargs):
+        if function_name == "run_subagents":
+            return await agent_tools.execute(function_name, helper, **kwargs)
+        return await orig_execute(function_name, helper, **kwargs)
+
+    monkeypatch.setattr(plugin, "execute", patched_execute)
+    helper = SimpleNamespace(plugin_manager=FakePluginManager(plugin))
+    plugin._activate_skill(
+        "demo",
+        {"delegation": {"chapter": "Draft chapter one."}},
+        chat_id=10,
+        user_id=42,
+    )
+
+    result = await plugin.execute(
+        "run_skill_agent",
+        helper=helper,
+        skill_name="demo",
+        agent_name="openai",
+        context_ref="delegation",
+        expected_output="Markdown with Summary and Action Items sections.",
+        chat_id=10,
+        user_id=42,
+    )
+
+    assert result["success"] is True
+    [(function_name, kwargs)] = agent_tools.calls
+    assert function_name == "run_subagents"
+    assert kwargs["background"] is None
+    [subagent] = kwargs["subagents"]
+    assert subagent["expected_output"] == "Markdown with Summary and Action Items sections."
+
+
+@pytest.mark.asyncio
+async def test_run_skill_agent_background_returns_scheduled_shape(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    _write_skill_agent(tmp_path / "skills" / "demo")
+    plugin.available_skills = plugin._scan_skills()
+    calls = []
+    orig_execute = plugin.execute
+
+    async def patched_execute(function_name, helper, **kwargs):
+        if function_name == "run_subagents":
+            calls.append((function_name, kwargs))
+            return {
+                "success": True,
+                "background": True,
+                "scheduled": 1,
+                "subagents": [kwargs["subagents"][0]["id"]],
+            }
+        return await orig_execute(function_name, helper, **kwargs)
+
+    monkeypatch.setattr(plugin, "execute", patched_execute)
+    helper = SimpleNamespace(plugin_manager=FakePluginManager(plugin))
+    plugin._activate_skill(
+        "demo",
+        {"delegation": {"chapter": "Draft chapter one."}},
+        chat_id=10,
+        user_id=42,
+    )
+
+    result = await plugin.execute(
+        "run_skill_agent",
+        helper=helper,
+        skill_name="demo",
+        agent_name="openai",
+        context_ref="delegation",
+        background=True,
+        chat_id=10,
+        user_id=42,
+    )
+
+    assert result == {
+        "success": True,
+        "skill": "demo",
+        "agent": "openai",
+        "background": True,
+        "scheduled": 1,
+        "subagents": ["demo_openai"],
+    }
+    [(function_name, kwargs)] = calls
+    assert function_name == "run_subagents"
+    assert kwargs["background"] is True
+
+
 @pytest.mark.asyncio
 async def test_list_skills_refreshes_by_default(tmp_path, monkeypatch):
     plugin = _make_plugin(tmp_path, monkeypatch)
@@ -2700,7 +2803,7 @@ async def test_skill_script_timeout_kills_process_group(tmp_path, monkeypatch):
         try:
             os.kill(child_pid, 0)
             # If we reach here, the process still exists — that's a failure.
-            assert False, f"Child process {child_pid} is still alive after timeout kill"
+            raise AssertionError(f"Child process {child_pid} is still alive after timeout kill")
         except ProcessLookupError:
             pass  # process is gone — expected
 

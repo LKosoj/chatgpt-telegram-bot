@@ -364,9 +364,9 @@ class ChiefPlugin(Plugin):
             self._cache_recipes(cache_key, recipes)
             return recipes
             
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as exc:
             logging.error("API request timed out")
-            raise TimeoutError("Превышено время ожидания ответа от API")
+            raise TimeoutError("Превышено время ожидания ответа от API") from exc
         except aiohttp.ClientError as e:
             logging.error("Error searching recipes: %s", self._sanitize_error(e))
             raise
@@ -414,7 +414,7 @@ class ChiefPlugin(Plugin):
 
     def _format_output(self, recipes):
         output = ""
-        for idx, recipe in enumerate(recipes):
+        for _idx, recipe in enumerate(recipes):
             r = f"""🍳 {recipe['title']}
 ⏱ Время приготовления: {recipe['time']} минут
 🔗 {recipe['url']}
@@ -557,7 +557,7 @@ class ChiefPlugin(Plugin):
                 raise ValueError("Не удалось разобрать предпочтения. Пожалуйста, уточните ваши пожелания.")
         except (json.JSONDecodeError, ValidationError) as e:
             logging.error(f"Error parsing menu preferences: {str(e)}")
-            raise ValueError("Не удалось разобрать предпочтения. Пожалуйста, уточните ваши пожелания.")
+            raise ValueError("Не удалось разобрать предпочтения. Пожалуйста, уточните ваши пожелания.") from e
 
     def _format_menu_plan(self, menu_plan: Dict[int, Dict[str, str]]) -> str:
         """Форматирует план меню в читаемый текст"""
@@ -626,7 +626,7 @@ class ChiefPlugin(Plugin):
                     *(self._enhance_recipe(recipe, user_query, helper, user_id) for recipe in top_recipes)
                 )
                 enhanced = []
-                for recipe, (tips, tokens) in zip(top_recipes, enhanced_pairs):
+                for recipe, (tips, tokens) in zip(top_recipes, enhanced_pairs, strict=True):
                     total_tokens_used += tokens
                     enhanced.append({
                         'title': recipe['label'],

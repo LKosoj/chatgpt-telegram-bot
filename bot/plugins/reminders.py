@@ -8,7 +8,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List
 from .plugin import Plugin
 from .background import BackgroundTask
+from .hooks import DashboardTaskItem
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 # Lease window for a claimed-but-not-yet-delivered reminder. Short on purpose:
@@ -130,6 +132,7 @@ class RemindersPlugin(Plugin):
                 "handler_kwargs": {},
                 "args": self.t("reminders_args_set"),
                 "plugin_name": "reminders",
+                "add_to_menu": True,
             },
             {
                 "command": "list_reminders",
@@ -145,12 +148,19 @@ class RemindersPlugin(Plugin):
                 "args": self.t("reminders_args_delete"),
                 "handler": self.handle_delete_reminder_command,
                 "handler_kwargs": {},
-                "plugin_name": "reminders"
+                "plugin_name": "reminders",
+                "add_to_menu": True,
             },
             {
                 # Обработчик для всех callback_query плагина
                 "callback_query_handler": self.handle_reminder_callback,
                 "callback_pattern": "^reminder:",
+                "plugin_name": "reminders",
+                "handler_kwargs": {}
+            },
+            {
+                "callback_query_handler": self.handle_rem_ui_callback,
+                "callback_pattern": "^rem_ui:",
                 "plugin_name": "reminders",
                 "handler_kwargs": {}
             }
@@ -837,3 +847,88 @@ class RemindersPlugin(Plugin):
                 )
             except Exception as edit_err:
                 logging.debug(f"Не удалось отредактировать сообщение после ошибки callback: {edit_err}")
+
+    async def contribute_prompt_fragment(self, slot: str, payload: Any) -> Any | None:
+        if slot != "tasks_dashboard" or self.db_handle is None:
+            return None
+        scope = getattr(payload, "scope", "user")
+        if scope == "all":
+            rows = await self.db_handle.fetch_all(
+                "SELECT * FROM reminders WHERE status != 'sent' ORDER BY created_at ASC LIMIT 25",
+                (),
+            )
+        else:
+            user_id = str(getattr(payload, "user_id", ""))
+            if not user_id:
+                return []
+            rows = await self.db_handle.fetch_all(
+                "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent' ORDER BY created_at ASC LIMIT 25",
+                (user_id,),
+            )
+        delete_label = self.t("reminders_delete_button")
+        if delete_label == "reminders_delete_button":
+            delete_label = "🗑 Delete"
+        items: List[DashboardTaskItem] = []
+        for row in rows:
+            reminder_id = str(row["id"])
+            raw_time = str(row.get("time") or "")
+            try:
+                formatted_time = datetime.fromisoformat(raw_time).strftime("%d.%m.%Y %H:%M")
+            except ValueError:
+                formatted_time = raw_time
+            meta = formatted_time + self._repeat_summary(row)
+            items.append(
+                DashboardTaskItem(
+                    source="reminders",
+                    category="reminders",
+                    item_id=reminder_id,
+                    title=str(row.get("message") or "").strip(),
+                    status=str(row.get("status") or "pending"),
+                    schedule_or_meta=meta,
+                    actions=((delete_label, f"rem_ui:delete:{reminder_id}"),),
+                )
+            )
+        return items
+
+    async def handle_rem_ui_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        """Handle lightweight reminder callbacks triggered from the unified /tasks dashboard."""
+        query = update.callback_query
+        if query is None:
+            return
+        user = getattr(query, "from_user", None) or update.effective_user
+        if user is None:
+            return
+        data = str(query.data or "")
+        if not data.startswith("rem_ui:"):
+            return
+        rest = data[len("rem_ui:"):]
+        action, _, reminder_id = rest.partition(":")
+        reminder_id = reminder_id.strip()
+        if action != "delete" or not reminder_id or self.db_handle is None:
+            try:
+                await query.answer(self.t("reminders_not_found"), show_alert=True)
+            except TelegramError:
+                pass
+            return
+
+        owner_id = str(user.id)
+        existing = await self.db_handle.fetch_one(
+            "SELECT id FROM reminders WHERE owner_id = ? AND id = ?",
+            (owner_id, reminder_id),
+        )
+        if existing is None:
+            try:
+                await query.answer(self.t("reminders_not_found"), show_alert=True)
+            except TelegramError:
+                pass
+            return
+
+        await self.db_handle.execute(
+            "DELETE FROM reminders WHERE owner_id = ? AND id = ?",
+            (owner_id, reminder_id),
+        )
+        deleted_text = self.t("reminders_deleted", reminder_id=reminder_id)
+        try:
+            await query.answer(deleted_text)
+        except TelegramError:
+            pass

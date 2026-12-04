@@ -12,6 +12,7 @@ from telegram import InlineKeyboardButton
 from ..plugin import Plugin
 from ...chat_response_utils import first_choice_or_raise
 from ...env_utils import env_bool
+from ...i18n import localized_text
 from ...session_logger import get_trace
 from ...utils import (
     get_reply_to_message_id,
@@ -121,6 +122,7 @@ def _dynamic_insert_index(messages: List[Dict[str, Any]]) -> int:
 class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightStorageMixin, Plugin):
     plugin_id = "hindsight_memory"
     function_prefix = "hindsight_memory"
+    mode_scoped_hooks = True
 
     def get_config_prefix(self) -> str | None:
         return "hindsight_"
@@ -580,7 +582,8 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
             except Exception as exc:
                 return f"\nHindsight memory: enabled; bank `{bank_id}`; stats failed: {exc}\n"
         if slot == "settings_menu_buttons":
-            return [[InlineKeyboardButton("Hindsight memory", callback_data="memory:status")]]
+            lang = self._ui_language(getattr(payload, "bot_language", None))
+            return [[InlineKeyboardButton(localized_text("memory_settings_button", lang), callback_data="memory:status")]]
         return None
 
     def get_source_name(self) -> str:

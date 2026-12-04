@@ -1,6 +1,6 @@
 import types
 
-import httpx2
+import httpx
 import openai
 import pytest
 
@@ -223,19 +223,19 @@ async def test_openai_compatible_provider_aggregates_streamed_tool_calls():
 
 
 def _rate_limit_error(message="limited"):
-    request = httpx2.Request("POST", "https://example.com")
-    response = httpx2.Response(429, request=request)
+    request = httpx.Request("POST", "https://example.com")
+    response = httpx.Response(429, request=request)
     return openai.RateLimitError(message, response=response, body=None)
 
 
 def _bad_request_error(message="bad"):
-    request = httpx2.Request("POST", "https://example.com")
-    response = httpx2.Response(400, request=request)
+    request = httpx.Request("POST", "https://example.com")
+    response = httpx.Response(400, request=request)
     return openai.BadRequestError(message, response=response, body=None)
 
 
 def _generic_api_error(message="broken"):
-    request = httpx2.Request("POST", "https://example.com")
+    request = httpx.Request("POST", "https://example.com")
     return openai.APIConnectionError(message=message, request=request)
 
 

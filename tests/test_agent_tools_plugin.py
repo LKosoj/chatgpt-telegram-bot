@@ -1390,12 +1390,15 @@ async def test_run_subagents_rejects_empty_result(tmp_path):
         subagents=[{"id": "a1", "role": "reviewer", "task": "Check assumptions"}],
     )
 
-    assert result["subagents"][0] == {
-        "id": "a1",
-        "role": "reviewer",
-        "status": "error",
-        "error": "Subagent returned no result or published artifacts",
-    }
+    subagent = result["subagents"][0]
+    assert subagent["id"] == "a1"
+    assert subagent["role"] == "reviewer"
+    assert subagent["status"] == "error"
+    assert subagent["error"] == "Subagent returned no result or published artifacts"
+    assert subagent["published"] == []
+    assert subagent["model"] == helper.get_current_model(42)
+    assert subagent["rounds_used"] == 1
+    assert isinstance(subagent["duration_ms"], int) and subagent["duration_ms"] >= 0
 
 
 @pytest.mark.asyncio
@@ -3561,3 +3564,984 @@ async def test_goal_run_pins_session_and_delivers_with_it(tmp_path, agent_db, mo
     # Файлы фоновой задачи регистрируются в сессии так же, как в обычном ответе
     assert delivered["db"] is helper.db
     assert delivered["user_id"] == 42
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_includes_expected_output_without_map_reduce(tmp_path):
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper()
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[
+            {
+                "id": "a1",
+                "role": "analyst",
+                "task": "Summarize findings",
+                "expected_output": "Three bullet points with sources.",
+            }
+        ],
+    )
+
+    assert result["success"] is True
+    user_message = next(
+        message["content"]
+        for message in helper.completions.calls[0]["messages"]
+        if message.get("role") == "user"
+    )
+    assert "Map-reduce contract:" not in user_message
+    assert "\n\nExpected output:\nThree bullet points with sources." in user_message
+
+
+@pytest.mark.asyncio
+async def test_close_async_cancels_and_awaits_background_subagent_tasks(tmp_path):
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    cancelled_events = []
+
+    async def _hang(label: str):
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled_events.append(label)
+            raise
+
+    goal_task = asyncio.create_task(_hang("goal"))
+    subagent_task = asyncio.create_task(_hang("subagent"))
+    plugin._goal_run_tasks["run-1"] = goal_task
+    plugin._background_subagent_tasks.add(subagent_task)
+    await asyncio.sleep(0)
+
+    await plugin.close_async()
+
+    assert goal_task.cancelled()
+    assert subagent_task.cancelled()
+    assert set(cancelled_events) == {"goal", "subagent"}
+    assert plugin._goal_run_tasks == {}
+    assert plugin._background_subagent_tasks == set()
+
+
+def test_agent_tools_dangerous_tools_includes_run_subagents():
+    assert "run_subagents" in AgentToolsPlugin.dangerous_tools
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_handles_empty_response_choices(tmp_path, caplog):
+    class EmptyChoicesCompletions:
+        async def create(self, **kwargs):
+            return SimpleNamespace(choices=[])
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(completions=EmptyChoicesCompletions())
+
+    with caplog.at_level(logging.WARNING):
+        result = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=10,
+            user_id=42,
+            subagents=[{"id": "a1", "role": "reviewer", "task": "Check assumptions"}],
+        )
+
+    subagent = result["subagents"][0]
+    assert subagent["id"] == "a1"
+    assert subagent["role"] == "reviewer"
+    assert subagent["status"] == "error"
+    assert subagent["error"] == "Subagent returned no result or published artifacts"
+    assert subagent["published"] == []
+    assert subagent["model"] == helper.get_current_model(42)
+    assert subagent["rounds_used"] == 1
+    assert isinstance(subagent["duration_ms"], int) and subagent["duration_ms"] >= 0
+    assert any(
+        "Subagent received empty choices" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_subagent_timeout_normalization_and_env(monkeypatch):
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
+
+    assert agent_tools.MIN_SUBAGENT_TIMEOUT_SECONDS == 30
+    assert agent_tools.MAX_SUBAGENT_TIMEOUT_SECONDS == 1800
+    assert agent_tools.SUBAGENT_TIMEOUT_SECONDS == 400
+    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(None) == 400
+    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds("garbage") == 400
+    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(5) == 30
+    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(9999) == 1800
+    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(600) == 600
+    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(None, default=0.05) == 0.05
+
+    plugin = AgentToolsPlugin()
+    run_spec = next(spec for spec in plugin.get_spec() if spec["name"] == "run_subagents")
+    assert "timeout_seconds" in run_spec["parameters"]["properties"]
+    assert "timeout_seconds" in run_spec["parameters"]["properties"]["subagents"]["items"]["properties"]
+
+    monkeypatch.setenv("SUBAGENT_TIMEOUT_SECONDS", "520")
+    reloaded = importlib.reload(agent_tools)
+    try:
+        assert reloaded.SUBAGENT_TIMEOUT_SECONDS == 520
+        assert reloaded.AgentToolsPlugin._normalize_timeout_seconds(None) == 520
+        assert reloaded.AgentToolsPlugin._normalize_timeout_seconds(10) == 30
+        assert reloaded.AgentToolsPlugin._normalize_timeout_seconds(5000) == 1800
+    finally:
+        monkeypatch.delenv("SUBAGENT_TIMEOUT_SECONDS", raising=False)
+        importlib.reload(agent_tools)
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_timeout_preserves_published_and_siblings(tmp_path, monkeypatch):
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
+    monkeypatch.setattr(agent_tools, "SUBAGENT_TIMEOUT_SECONDS", 0.05)
+
+    class SlowAndFastCompletions:
+        async def create(self, **kwargs):
+            user_text = kwargs["messages"][1]["content"]
+            if "Subagent id: slow" in user_text:
+                has_tool_msg = any(m.get("role") == "tool" for m in kwargs["messages"])
+                if not has_tool_msg:
+                    return SimpleNamespace(
+                        choices=[
+                            SimpleNamespace(
+                                message=SimpleNamespace(
+                                    content=None,
+                                    tool_calls=[
+                                        SimpleNamespace(
+                                            id="pub_1",
+                                            function=SimpleNamespace(
+                                                name="agent_tools.internal_publish",
+                                                arguments=json.dumps({
+                                                    "kind": "text",
+                                                    "value": "partial finding",
+                                                }),
+                                            ),
+                                        )
+                                    ],
+                                )
+                            )
+                        ]
+                    )
+                await asyncio.sleep(5)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="fast ok", tool_calls=None)
+                    )
+                ]
+            )
+
+    plugin = agent_tools.AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(completions=SlowAndFastCompletions())
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        map_reduce={"reduce_goal": "Combine findings", "merge_strategy": "synthesize"},
+        subagents=[
+            {"id": "slow", "role": "researcher", "task": "Slow task"},
+            {"id": "fast", "role": "checker", "task": "Fast task"},
+        ],
+    )
+
+    assert result["success"] is True
+    by_id = {item["id"]: item for item in result["subagents"]}
+    assert by_id["slow"]["status"] == "timeout"
+    assert "timed out" in by_id["slow"]["error"].lower()
+    assert len(by_id["slow"]["published"]) == 1
+    assert by_id["slow"]["published"][0]["value"] == "partial finding"
+    assert by_id["slow"]["map_key"] == "slow"
+    assert by_id["fast"]["status"] == "completed"
+    assert by_id["fast"]["result"] == "fast ok"
+    assert result["map_reduce"]["completed"] == 1
+    assert result["map_reduce"]["timed_out"] == 1
+    assert result["map_reduce"]["errored"] == 0
+
+
+@pytest.mark.asyncio
+async def test_subagent_final_round_appends_wrap_up_nudge(tmp_path):
+    class RecordingCompletions:
+        def __init__(self):
+            self.calls = []
+
+        async def create(self, **kwargs):
+            self.calls.append({
+                "messages": list(kwargs["messages"]),
+                "tool_choice": kwargs.get("tool_choice"),
+            })
+            if len(self.calls) == 1 and kwargs.get("tool_choice") == "auto":
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        id="call_1",
+                                        function=SimpleNamespace(
+                                            name="agent_tools.list_skills",
+                                            arguments="{}",
+                                        ),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="final synthesis", tool_calls=None)
+                    )
+                ]
+            )
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+
+    # Case 1: max_rounds=1 -> final round (round_index=1 > 0) appends wrap-up nudge
+    comp_1 = RecordingCompletions()
+    helper_1 = FakeLLMHelper(completions=comp_1)
+    messages_1 = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "do task"},
+    ]
+    out_1 = await plugin._run_subagent_completion_loop(
+        helper_1,
+        "gpt-4o",
+        messages_1,
+        {"chat_id": 10, "user_id": 42},
+        max_rounds=1,
+        temperature=0.2,
+        parent_allowed_plugins=["All"],
+    )
+    assert out_1 == "final synthesis"
+    assert len(comp_1.calls) == 2
+    assert comp_1.calls[1]["tool_choice"] == "none"
+    last_msg = comp_1.calls[1]["messages"][-1]
+    assert last_msg["role"] == "user"
+    assert "Tool-call budget is exhausted" in last_msg["content"]
+
+    # Case 2: max_rounds=0 -> round_index=0 is final, must NOT append wrap-up nudge
+    comp_0 = RecordingCompletions()
+    helper_0 = FakeLLMHelper(completions=comp_0)
+    messages_0 = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "do task"},
+    ]
+    out_0 = await plugin._run_subagent_completion_loop(
+        helper_0,
+        "gpt-4o",
+        messages_0,
+        {"chat_id": 10, "user_id": 42},
+        max_rounds=0,
+        temperature=0.2,
+        parent_allowed_plugins=["All"],
+    )
+    assert out_0 == "final synthesis"
+    assert len(comp_0.calls) == 1
+    assert comp_0.calls[0]["tool_choice"] == "none"
+    assert not any(
+        "Tool-call budget is exhausted" in str(m.get("content", ""))
+        for m in comp_0.calls[0]["messages"]
+    )
+
+
+@pytest.mark.asyncio
+async def test_subagent_compacts_direct_result_tool_output(tmp_path):
+    class DirectResultPluginManager(FakePluginManager):
+        async def call_function(self, function_name, helper, arguments, **kwargs):
+            return json.dumps({
+                "direct_result": {
+                    "kind": "file",
+                    "format": "pdf",
+                    "file_path": "/tmp/report.pdf",
+                    "caption": "Quarterly report",
+                    "file_size": 12345,
+                    "status": "ok",
+                    "value": "V" * 2000,
+                    "text": "T" * 1500,
+                    "artifacts": [
+                        {"kind": "image", "file_path": "/tmp/chart1.png", "file_size": 4096},
+                        {"kind": "image", "file_path": "/tmp/chart2.png", "file_size": 8192},
+                    ],
+                    "raw_blob": "X" * 50000,
+                }
+            })
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(plugin_manager=DirectResultPluginManager())
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "a1", "role": "analyst", "task": "Inspect file"}],
+    )
+
+    assert result["subagents"][0]["status"] == "completed"
+    reentry_messages = helper.completions.calls[1]["messages"]
+    tool_messages = [m for m in reentry_messages if m.get("role") == "tool"]
+    assert len(tool_messages) == 1
+    parsed = json.loads(tool_messages[0]["content"])
+    dr = parsed["direct_result"]
+    assert dr["kind"] == "file"
+    assert dr["format"] == "pdf"
+    assert dr["file_path"] == "/tmp/report.pdf"
+    assert dr["caption"] == "Quarterly report"
+    assert dr["file_size"] == 12345
+    assert dr["status"] == "ok"
+    assert dr["value_chars"] == 2000
+    assert dr["value_preview"].endswith("... [truncated]")
+    assert "value" not in dr
+    assert dr["text_chars"] == 1500
+    assert dr["text_preview"].endswith("... [truncated]")
+    assert "text" not in dr
+    assert dr["artifacts_count"] == 2
+    assert len(dr["artifacts"]) == 2
+    assert "raw_blob" not in dr
+
+
+@pytest.mark.asyncio
+async def test_subagent_truncates_large_tool_output_before_untrusted_wrap(tmp_path, monkeypatch):
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
+    monkeypatch.setattr(agent_tools, "SUBAGENT_MAX_TOOL_RESULT_CHARS", 200)
+
+    class HugeUntrustedPluginManager(FakePluginManager):
+        def get_plugin(self, plugin_name):
+            if plugin_name == "agent_tools":
+                return SimpleNamespace(returns_untrusted_content=True)
+            raise KeyError(plugin_name)
+
+        async def call_function(self, function_name, helper, arguments, **kwargs):
+            return "A" * 1000
+
+    plugin = agent_tools.AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(plugin_manager=HugeUntrustedPluginManager())
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "a1", "role": "reader", "task": "Read output"}],
+    )
+
+    assert result["subagents"][0]["status"] == "completed"
+    reentry_messages = helper.completions.calls[1]["messages"]
+    tool_messages = [m for m in reentry_messages if m.get("role") == "tool"]
+    assert len(tool_messages) == 1
+    content = tool_messages[0]["content"]
+    prefix = '<untrusted_tool_output source="agent_tools">\n'
+    suffix = "\n</untrusted_tool_output>"
+    assert content.startswith(prefix)
+    assert content.endswith(suffix)
+    inner = content[len(prefix):-len(suffix)]
+    # wrap_untrusted_tool_output prepends a single header line before the tool payload
+    payload_body = inner.split("\n", 1)[1]
+    assert len(payload_body) <= 200
+    assert payload_body.endswith("... [truncated]")
+
+
+@pytest.mark.asyncio
+async def test_subagent_truncates_final_result_text(tmp_path, monkeypatch):
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
+    monkeypatch.setattr(agent_tools, "SUBAGENT_MAX_RESULT_CHARS", 120)
+
+    class HugeFinalAnswerCompletions:
+        async def create(self, **kwargs):
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="B" * 500, tool_calls=None)
+                    )
+                ]
+            )
+
+    plugin = agent_tools.AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(completions=HugeFinalAnswerCompletions())
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "a1", "role": "writer", "task": "Write long text"}],
+    )
+
+    assert result["subagents"][0]["status"] == "completed"
+    text = result["subagents"][0]["result"]
+    assert len(text) <= 120
+    assert text.endswith("... [truncated]")
+
+
+@pytest.mark.asyncio
+async def test_subagent_trims_oldest_tool_outputs_when_exceeding_context_budget(tmp_path, monkeypatch):
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
+    assert agent_tools.SUBAGENT_MAX_CONTEXT_TOKENS == 128000
+    monkeypatch.setattr(agent_tools, "SUBAGENT_MAX_CONTEXT_TOKENS", 2500)
+
+    class TwoRoundPluginManager(FakePluginManager):
+        def __init__(self):
+            super().__init__()
+            self._call_num = 0
+
+        async def call_function(self, function_name, helper, arguments, **kwargs):
+            self._call_num += 1
+            if self._call_num == 1:
+                return "O" * 3000
+            return "N" * 2400
+
+    class TwoRoundCompletions:
+        def __init__(self):
+            self.calls = []
+
+        async def create(self, **kwargs):
+            # Snapshot deep copies of message dicts so later in-place trims don't hide history
+            self.calls.append([dict(m) for m in kwargs["messages"]])
+            call_idx = len(self.calls)
+            if call_idx == 1:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        id="call_1",
+                                        function=SimpleNamespace(
+                                            name="agent_tools.list_skills",
+                                            arguments="{}",
+                                        ),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            if call_idx == 2:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        id="call_2",
+                                        function=SimpleNamespace(
+                                            name="agent_tools.get_skill",
+                                            arguments="{}",
+                                        ),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="budget ok", tool_calls=None)
+                    )
+                ]
+            )
+
+    completions = TwoRoundCompletions()
+    plugin = agent_tools.AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(completions=completions, plugin_manager=TwoRoundPluginManager())
+    helper.get_output_max_tokens = lambda: 200
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "a1", "role": "researcher", "task": "Investigate logs"}],
+    )
+
+    assert result["subagents"][0]["status"] == "completed"
+    assert result["subagents"][0]["result"] == "budget ok"
+    assert len(completions.calls) == 3
+
+    # Round 1 was still within budget so call_1 was not trimmed yet
+    round1_tools = [m for m in completions.calls[1] if m.get("role") == "tool"]
+    assert len(round1_tools) == 1
+    assert round1_tools[0]["content"] == "O" * 3000
+
+    final_messages = completions.calls[2]
+    # System prompt and initial user task remain intact
+    assert final_messages[0]["role"] == "system"
+    assert final_messages[0]["content"]
+    assert final_messages[1]["role"] == "user"
+    assert "Investigate logs" in final_messages[1]["content"]
+
+    tool_messages = [m for m in final_messages if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_messages] == ["call_1", "call_2"]
+    assert tool_messages[0]["content"] == "[earlier tool output trimmed to fit subagent context budget]"
+    assert tool_messages[1]["content"] == "N" * 2400
+
+
+def test_subagent_blocked_functions_include_side_effect_tools():
+    from bot.plugin_manager import PluginManager
+    from bot.plugins.agent_tools import SUBAGENT_BLOCKED_FUNCTIONS
+
+    expected_blocked = {
+        "reminders.set_reminder",
+        "reminders.delete_reminder",
+        "agent_cron.create_cron_job",
+        "mcp_server.register_mcp_server",
+        "mcp_server.remove_mcp_server",
+    }
+    assert expected_blocked.issubset(SUBAGENT_BLOCKED_FUNCTIONS)
+
+    manager = PluginManager(config={"plugins": []})
+    all_tool_names = sorted(expected_blocked) + ["reminders.list_reminders"]
+    manager.get_functions_specs = lambda helper, model, allowed: [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": name,
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+        for name in all_tool_names
+    ]
+
+    specs, allowed_names = manager.get_subagent_function_specs(
+        SimpleNamespace(),
+        "test-model",
+        parent_allowed_plugins=["All"],
+        blocked_function_names=SUBAGENT_BLOCKED_FUNCTIONS,
+    )
+    assert allowed_names == {"reminders.list_reminders"}
+    assert [s["function"]["name"] for s in specs] == ["reminders.list_reminders"]
+
+
+def test_narrow_subagent_allowed_plugins_cases():
+    narrow = AgentToolsPlugin._narrow_subagent_allowed_plugins
+
+    # requested=None preserves parent unchanged
+    assert narrow(["agent_tools", "web"], None) == ["agent_tools", "web"]
+    assert narrow(["All"], None) == ["All"]
+    assert narrow(None, None) == []
+
+    # parent=["All"]
+    assert narrow(["All"], ["All"]) == ["All"]
+    assert narrow(["All"], ["All", "All"]) == ["All"]
+    assert narrow(["All"], ["web", "agent_tools"]) == ["web", "agent_tools"]
+    assert narrow(["All"], ["All", "web"]) == ["web"]
+    assert narrow(["All"], ["None", "web"]) == ["web"]
+    assert narrow(["All"], ["None"]) == []
+    assert narrow(["All"], []) == []
+
+    # specific parent list (no escalation + normalization/deduplication)
+    assert narrow(["agent_tools", "web"], ["web"]) == ["web"]
+    assert narrow(["agent_tools", "web"], ["web", "terminal"]) == ["web"]
+    assert narrow(["agent_tools", "web"], ["All"]) == []
+    assert narrow(["agent_tools", "web"], ["None"]) == []
+    assert narrow(["agent_tools", "web"], []) == []
+    assert narrow(
+        ["agent_tools", "web"],
+        [" web ", "web", "", "   ", 123, None, "agent_tools", "terminal"],
+    ) == ["web", "agent_tools"]
+
+    # empty / ["None"] parent cannot escalate
+    assert narrow([], ["web"]) == []
+    assert narrow([], ["All"]) == []
+    assert narrow(["None"], ["web"]) == []
+    assert narrow(["None"], ["All"]) == []
+    assert narrow(None, ["web"]) == []
+
+    # non-list requested fails closed
+    assert narrow(["All"], "web") == []
+    assert narrow(["agent_tools", "web"], {"web": True}) == []
+    assert narrow(["agent_tools", "web"], 42) == []
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_narrows_allowed_plugins_per_worker(tmp_path):
+    class RecordingPluginManager(FakePluginManager):
+        def __init__(self):
+            super().__init__()
+            self.recorded_allowed = []
+
+        def get_functions_specs(self, helper, model_to_use, allowed_plugins):
+            return [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "agent_tools.list_skills",
+                        "description": "list skills",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "web.search",
+                        "description": "web search",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "terminal.run",
+                        "description": "terminal run",
+                        "parameters": {"type": "object", "properties": {}},
+                    },
+                },
+            ]
+
+        def get_subagent_function_specs(
+            self,
+            helper,
+            model_to_use,
+            parent_allowed_plugins=None,
+            blocked_function_names=None,
+        ):
+            self.recorded_allowed.append(list(parent_allowed_plugins or []))
+            return super().get_subagent_function_specs(
+                helper,
+                model_to_use,
+                parent_allowed_plugins=parent_allowed_plugins,
+                blocked_function_names=blocked_function_names,
+            )
+
+    class TextOnlyCompletions:
+        def __init__(self):
+            self.tools_by_worker = {}
+
+        async def create(self, **kwargs):
+            user_msg = kwargs["messages"][1]["content"]
+            worker_id = user_msg.splitlines()[0].split(": ", 1)[1].strip()
+            tool_names = [t["function"]["name"] for t in (kwargs.get("tools") or [])]
+            self.tools_by_worker[worker_id] = tool_names
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=f"done {worker_id}", tool_calls=None)
+                    )
+                ]
+            )
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    pm = RecordingPluginManager()
+    completions = TextOnlyCompletions()
+    helper = FakeLLMHelper(completions=completions, plugin_manager=pm)
+
+    async def _resolve_parent(chat_id, session_id=None, user_id=None):
+        return ["agent_tools", "web"]
+
+    helper.resolve_allowed_plugins = _resolve_parent
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[
+            {
+                "id": "w_narrow",
+                "role": "researcher",
+                "task": "Search web only",
+                "allowed_plugins": ["web", "terminal"],
+            },
+            {
+                "id": "w_inherit",
+                "role": "researcher",
+                "task": "Inherit parent plugins",
+            },
+        ],
+    )
+
+    assert result["success"] is True
+    assert [s["status"] for s in result["subagents"]] == ["completed", "completed"]
+    assert sorted(pm.recorded_allowed) == sorted([["web"], ["agent_tools", "web"]])
+    assert "web.search" in completions.tools_by_worker["w_narrow"]
+    assert "agent_tools.list_skills" not in completions.tools_by_worker["w_narrow"]
+    assert "terminal.run" not in completions.tools_by_worker["w_narrow"]
+    assert "web.search" in completions.tools_by_worker["w_inherit"]
+    assert "agent_tools.list_skills" in completions.tools_by_worker["w_inherit"]
+    assert "terminal.run" not in completions.tools_by_worker["w_inherit"]
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_rejects_when_background_cap_exceeded(tmp_path):
+    from bot.plugins.agent_tools import MAX_BACKGROUND_SUBAGENTS
+
+    assert MAX_BACKGROUND_SUBAGENTS == 10
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(
+        completions=SlowFakeCompletions(),
+        model_name="llmgateway/env-main",
+    )
+
+    gate = asyncio.Event()
+
+    async def _pending_worker():
+        await gate.wait()
+        return {"id": "dummy", "status": "completed"}
+
+    async def _done_worker():
+        return {"id": "done", "status": "completed"}
+
+    pending_tasks = [asyncio.create_task(_pending_worker()) for _ in range(MAX_BACKGROUND_SUBAGENTS - 2)]
+    done_tasks = [asyncio.create_task(_done_worker()) for _ in range(2)]
+    await asyncio.gather(*done_tasks)
+
+    plugin._background_subagent_tasks.update(pending_tasks)
+    plugin._background_subagent_tasks.update(done_tasks)
+
+    try:
+        # 8 active + 3 requested = 11 > 10 -> rejected (done tasks do not count)
+        rejected = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=10,
+            user_id=42,
+            background=True,
+            subagents=[
+                {"id": f"over_{i}", "role": "worker", "task": "do work"}
+                for i in range(3)
+            ],
+        )
+        assert rejected["success"] is False
+        assert str(MAX_BACKGROUND_SUBAGENTS) in rejected["error"]
+        assert "8 active" in rejected["error"]
+        assert "3 requested" in rejected["error"]
+
+        # 8 active + 2 requested = 10 == MAX_BACKGROUND_SUBAGENTS -> succeeds
+        accepted = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=10,
+            user_id=42,
+            background=True,
+            subagents=[
+                {"id": "ok_1", "role": "worker", "task": "do work 1"},
+                {"id": "ok_2", "role": "worker", "task": "do work 2"},
+            ],
+        )
+        assert accepted["success"] is True
+        assert accepted["background"] is True
+        assert accepted["scheduled"] == 2
+        assert accepted["subagents"] == ["ok_1", "ok_2"]
+    finally:
+        gate.set()
+        remaining = list(plugin._background_subagent_tasks)
+        await asyncio.gather(*remaining, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_reports_telemetry_on_completed(tmp_path, caplog):
+    class TwoRoundCompletions:
+        async def create(self, **kwargs):
+            has_tool_msg = any(m.get("role") == "tool" for m in kwargs["messages"])
+            if not has_tool_msg:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        id="pub_1",
+                                        function=SimpleNamespace(
+                                            name="agent_tools.internal_publish",
+                                            arguments=json.dumps({
+                                                "kind": "text",
+                                                "value": "note",
+                                            }),
+                                        ),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="done", tool_calls=None)
+                    )
+                ]
+            )
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(
+        completions=TwoRoundCompletions(),
+        model_name="llmgateway/telemetry-model",
+    )
+
+    with caplog.at_level(logging.INFO):
+        result = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=10,
+            user_id=42,
+            subagents=[{"id": "w1", "role": "analyst", "task": "Analyze"}],
+        )
+
+    assert result["success"] is True
+    worker = result["subagents"][0]
+    assert worker["status"] == "completed"
+    assert worker["result"] == "done"
+    assert worker["model"] == "llmgateway/telemetry-model"
+    assert worker["rounds_used"] == 2
+    assert isinstance(worker["duration_ms"], int) and worker["duration_ms"] >= 0
+    assert any(
+        "Subagent finish id=w1 status=completed" in record.getMessage()
+        and "rounds_used=2" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_reports_telemetry_on_error(tmp_path, caplog):
+    class FailingOnSecondRoundCompletions:
+        async def create(self, **kwargs):
+            has_tool_msg = any(m.get("role") == "tool" for m in kwargs["messages"])
+            if not has_tool_msg:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        id="pub_1",
+                                        function=SimpleNamespace(
+                                            name="agent_tools.internal_publish",
+                                            arguments=json.dumps({
+                                                "kind": "text",
+                                                "value": "partial before crash",
+                                            }),
+                                        ),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            raise RuntimeError("upstream boom")
+
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(
+        completions=FailingOnSecondRoundCompletions(),
+        model_name="llmgateway/error-model",
+    )
+
+    with caplog.at_level(logging.INFO):
+        result = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=10,
+            user_id=42,
+            subagents=[{
+                "id": "w_err",
+                "role": "checker",
+                "task": "Check",
+                "map_key": "err_slice",
+            }],
+        )
+
+    assert result["success"] is True
+    worker = result["subagents"][0]
+    assert worker["id"] == "w_err"
+    assert worker["role"] == "checker"
+    assert worker["status"] == "error"
+    assert worker["error"] == "upstream boom"
+    assert worker["model"] == "llmgateway/error-model"
+    assert worker["rounds_used"] == 2
+    assert isinstance(worker["duration_ms"], int) and worker["duration_ms"] >= 0
+    assert worker["map_key"] == "err_slice"
+    assert len(worker["published"]) == 1
+    assert worker["published"][0]["value"] == "partial before crash"
+    assert any(
+        "Subagent finish id=w_err status=error" in record.getMessage()
+        and "rounds_used=2" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_reports_telemetry_on_timeout(tmp_path, monkeypatch, caplog):
+    agent_tools = importlib.import_module("bot.plugins.agent_tools")
+    monkeypatch.setattr(agent_tools, "SUBAGENT_TIMEOUT_SECONDS", 0.05)
+
+    class SlowSecondRoundCompletions:
+        async def create(self, **kwargs):
+            has_tool_msg = any(m.get("role") == "tool" for m in kwargs["messages"])
+            if not has_tool_msg:
+                return SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(
+                                content=None,
+                                tool_calls=[
+                                    SimpleNamespace(
+                                        id="pub_1",
+                                        function=SimpleNamespace(
+                                            name="agent_tools.internal_publish",
+                                            arguments=json.dumps({
+                                                "kind": "text",
+                                                "value": "partial before timeout",
+                                            }),
+                                        ),
+                                    )
+                                ],
+                            )
+                        )
+                    ]
+                )
+            await asyncio.sleep(5)
+
+    plugin = agent_tools.AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    helper = FakeLLMHelper(
+        completions=SlowSecondRoundCompletions(),
+        model_name="llmgateway/timeout-model",
+    )
+
+    with caplog.at_level(logging.INFO):
+        result = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=10,
+            user_id=42,
+            subagents=[{"id": "w_slow", "role": "researcher", "task": "Slow"}],
+        )
+
+    assert result["success"] is True
+    worker = result["subagents"][0]
+    assert worker["id"] == "w_slow"
+    assert worker["status"] == "timeout"
+    assert "timed out" in worker["error"].lower()
+    assert worker["model"] == "llmgateway/timeout-model"
+    assert worker["rounds_used"] == 2
+    assert isinstance(worker["duration_ms"], int) and worker["duration_ms"] >= 0
+    assert len(worker["published"]) == 1
+    assert worker["published"][0]["value"] == "partial before timeout"
+    assert any(
+        "Subagent finish id=w_slow status=timeout" in record.getMessage()
+        and "rounds_used=2" in record.getMessage()
+        for record in caplog.records
+    )

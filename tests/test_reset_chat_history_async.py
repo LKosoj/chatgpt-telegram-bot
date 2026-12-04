@@ -181,7 +181,7 @@ async def test_async_method_signatures():
     import inspect
     assert inspect.iscoroutinefunction(OpenAIHelper.get_conversation_stats)
     assert inspect.iscoroutinefunction(OpenAIHelper.resolve_allowed_plugins)
-    add = getattr(OpenAIHelper, "_add_to_history")
+    add = OpenAIHelper._add_to_history
     assert inspect.iscoroutinefunction(add)
 
 

@@ -8,7 +8,7 @@ import logging
 import sys
 import types
 
-import httpx2
+import httpx
 import openai
 import pytest
 
@@ -295,8 +295,8 @@ def _fake_rate_limit_error(message: str) -> openai.RateLimitError:
     (openai==3.8.0) requires (response/body kwargs), so it is caught by
     OpenAICompatibleProvider's isinstance-based translation to
     ProviderRateLimitError, same as production code hitting a live 429."""
-    request = httpx2.Request("POST", "https://example.com")
-    response = httpx2.Response(429, request=request)
+    request = httpx.Request("POST", "https://example.com")
+    response = httpx.Response(429, request=request)
     return openai.RateLimitError(message, response=response, body=None)
 
 
@@ -305,8 +305,8 @@ def _fake_bad_request_error(message: str) -> openai.BadRequestError:
     requires (response/body kwargs), so it is caught by
     OpenAICompatibleProvider's isinstance-based translation to
     ProviderBadRequestError, same as production code hitting a live 400."""
-    request = httpx2.Request("POST", "https://example.com")
-    response = httpx2.Response(400, request=request)
+    request = httpx.Request("POST", "https://example.com")
+    response = httpx.Response(400, request=request)
     return openai.BadRequestError(message, response=response, body=None)
 
 
@@ -778,7 +778,7 @@ async def test_get_chat_response_rate_limit_does_not_duplicate_user_message():
     db = SavingDummyDB()
     helper = _make_helper(DummyPluginManager({}), db=db, client=AlwaysRateLimitedClient())
 
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match="."):
         await helper.get_chat_response(chat_id=1, query="hello", user_id=1)
 
     user_messages = [
@@ -867,7 +867,7 @@ async def test_get_chat_response_provider_failure_logs_debug_values(caplog):
     helper = _make_helper(DummyPluginManager({}), client=FailingClient())
 
     caplog.set_level(logging.INFO, logger="bot.openai_helper")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match="."):
         await helper.get_chat_response(
             chat_id=1,
             query="secret user prompt",
@@ -895,7 +895,7 @@ async def test_chat_run_variant_b_provider_failure_logs_provider_error_event():
     helper = _make_helper(DummyPluginManager({}), client=FailingClient())
     helper.session_logger = CaptureSessionLogger()
 
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match="."):
         await helper.get_chat_response(
             chat_id=1,
             query="hello",

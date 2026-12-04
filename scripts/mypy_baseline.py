@@ -84,8 +84,13 @@ def diff_counts(
 
 
 def run_mypy() -> str:
-    """Invoke mypy via subprocess, return combined stdout (ignore returncode: mypy
-    exits 1 whenever there is at least one error, which is expected/normal here)."""
+    """Invoke mypy via subprocess and return stdout.
+
+    mypy returns 0 when clean and 1 when type errors are reported on stdout.
+    Any other exit code (or exit 1 with empty stdout and non-empty stderr, e.g.
+    missing module or internal crash) raises RuntimeError so failures never
+    silently pass as 0 errors.
+    """
     repo_root = Path(__file__).resolve().parent.parent
     config_file = repo_root / "pyproject.toml"
     python_executable = os.environ.get("MYPY_PYTHON", sys.executable)
@@ -94,6 +99,11 @@ def run_mypy() -> str:
          "--python-executable", python_executable],
         cwd=repo_root, capture_output=True, text=True,
     )
+    if result.returncode not in (0, 1) or (
+        result.returncode != 0 and not result.stdout.strip() and result.stderr.strip()
+    ):
+        stderr = result.stderr.strip() or f"mypy exited with code {result.returncode}"
+        raise RuntimeError(f"mypy failed (exit {result.returncode}): {stderr}")
     return result.stdout
 
 
@@ -104,7 +114,12 @@ def main(argv: list[str]) -> int:
         return 2
 
     command = argv[0]
-    current = parse_mypy_output(run_mypy())
+    try:
+        output = run_mypy()
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    current = parse_mypy_output(output)
 
     if command == "update":
         save_baseline(BASELINE_PATH, current)

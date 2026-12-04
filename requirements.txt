@@ -2,10 +2,8 @@ python-dotenv>=1.2.2,<2
 pydub~=0.25.1
 tiktoken>=0.14.0
 openai>=3.8
-httpx2>=2.7,<3
 python-telegram-bot>=22.8,<23
 httpx>=0.27,<0.29
-requests>=2.32.4,<3
 wolframalpha~=5.0.0
 ddgs>=9.16
 spotipy>=2.26
@@ -15,20 +13,20 @@ readability-lxml>=0.9
 lxml>=6.1.3
 lxml-html-clean>=0.4.5
 google-api-python-client==2.140.0
-plotly
-numpy
-sympy
+plotly>=6.0,<7
+numpy>=2.0,<3
+sympy>=1.13,<2
 aiohttp>=3.8.0
-matplotlib
+matplotlib>=3.9,<4
 PyYAML~=6.0
-pandas
+pandas>=3.0,<4
 jsonschema>=4.0.0
 telegramify-markdown>=1.2
 beautifulsoup4>=4.12.2
 Pygments>=2.21
 pypdf>=6.0
-pdfminer.six
-markdown2
+pdfminer.six>=20260107
+markdown2>=2.5,<3
 mcp>=2.1
 # Optional: only needed when SESSION_LOG_OTEL_ENDPOINT is set. Left uninstalled by
 # default because the grpc exporter pulls ~19 MB of wheels that nothing imports while

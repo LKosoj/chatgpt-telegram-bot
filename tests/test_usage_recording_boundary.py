@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -24,7 +24,7 @@ from bot.ai_provider import AIProviderRequest
 from bot.openai_helper import OpenAIHelper, _SUPPRESS_AUTO_USAGE_RECORDING, _USAGE_CONTEXT
 from bot.openai_tool_handler import _call_function_bounded
 from bot.request_context import RequestContext
-from bot.session_logger import clear_trace, set_trace
+from bot.session_logger import clear_trace
 from bot.telegram_bot import ChatGPTTelegramBot
 from bot.usage_tracker import UsageTracker
 from bot.utils import _resolve_chat_token_charge, record_chat_tokens, record_chat_tokens_async
@@ -328,7 +328,10 @@ async def test_autonomous_cron_context_and_lazy_usage_tracker(tmp_path, monkeypa
 
     # setdefault preserves an already-present tracker if inserted concurrently before to_thread returns
     preexisting = UsageTracker(999, "preexisting", logs_dir=str(tmp_path), token_price=0.002)
-    orig_make = lambda cfg, uid, name: (bot.usage.setdefault(uid, preexisting) and UsageTracker(uid, "race", logs_dir=str(tmp_path), token_price=cfg["token_price"]))
+    def orig_make(cfg, uid, name):
+        return bot.usage.setdefault(uid, preexisting) and UsageTracker(
+            uid, "race", logs_dir=str(tmp_path), token_price=cfg["token_price"]
+        )
     monkeypatch.setattr("bot.telegram_bot.make_usage_tracker", orig_make)
     await bot._record_background_usage(999, 25, source="cron")
     assert bot.usage[999] is preexisting

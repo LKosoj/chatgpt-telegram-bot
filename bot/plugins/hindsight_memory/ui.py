@@ -10,6 +10,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
+from ...i18n import localized_text
 from ...utils import (
     get_reply_to_message_id,
     get_thread_id,
@@ -42,11 +43,28 @@ def _pkg_attr(name: str, default: Any) -> Any:
 
 
 class HindsightUIMixin:
+    def _ui_language(self, explicit_lang: str | None = None) -> str:
+        if explicit_lang:
+            return str(explicit_lang)
+        cfg = getattr(self, "config", None)
+        if isinstance(cfg, dict) and cfg.get("bot_language"):
+            return str(cfg["bot_language"])
+        get_lang = getattr(self, "get_bot_language", None)
+        if callable(get_lang):
+            return str(get_lang())
+        return "en"
+
+    def _ui_text(self, key: str, lang: str | None = None, **kwargs: Any) -> str:
+        text = localized_text(key, self._ui_language(lang))
+        if kwargs:
+            return text.format(**kwargs)
+        return text
+
     def get_commands(self) -> List[Dict]:
         return [
             {
                 "command": "memory",
-                "description": "Show, search, export, report, or clear Hindsight memory.",
+                "description": self._ui_text("memory_command_description"),
                 "handler": self.handle_memory_command,
                 "handler_kwargs": {},
                 "add_to_menu": True,
@@ -75,7 +93,7 @@ class HindsightUIMixin:
             return
         helper = getattr(self, "openai", None)
         if not self.is_active:
-            await message.reply_text("Hindsight memory is not configured.")
+            await message.reply_text(self._ui_text("memory_not_configured"))
             return
 
         msg_text_fn = _pkg_attr("message_text", message_text)
@@ -101,10 +119,10 @@ class HindsightUIMixin:
             return
         if action == "clear":
             await message.reply_text(
-                "Clear all Hindsight memories for this Telegram user?",
+                self._ui_text("memory_clear_confirm_prompt"),
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("Clear memory", callback_data="memory:clear_confirm")],
-                    [InlineKeyboardButton("Cancel", callback_data="memory:status")],
+                    [InlineKeyboardButton(self._ui_text("memory_btn_clear_confirm"), callback_data="memory:clear_confirm")],
+                    [InlineKeyboardButton(self._ui_text("memory_btn_cancel"), callback_data="memory:status")],
                 ]),
             )
             return
@@ -128,7 +146,7 @@ class HindsightUIMixin:
         action = str(query.data or "memory:status").split(":", 1)[1]
         try:
             if not self.is_active:
-                await self._safe_edit_message_text(query, "Hindsight memory is not configured.")
+                await self._safe_edit_message_text(query, self._ui_text("memory_not_configured"))
                 return
             if action == "close":
                 delete_fn = getattr(query.message, "delete", None)
@@ -192,10 +210,10 @@ class HindsightUIMixin:
             if action == "clear":
                 await self._safe_edit_message_text(
                     query,
-                    "Clear all Hindsight memories for this Telegram user?",
+                    self._ui_text("memory_clear_confirm_prompt"),
                     reply_markup=InlineKeyboardMarkup([
-                        [InlineKeyboardButton("Clear memory", callback_data="memory:clear_confirm")],
-                        [InlineKeyboardButton("Cancel", callback_data="memory:status")],
+                        [InlineKeyboardButton(self._ui_text("memory_btn_clear_confirm"), callback_data="memory:clear_confirm")],
+                        [InlineKeyboardButton(self._ui_text("memory_btn_cancel"), callback_data="memory:status")],
                     ]),
                 )
                 return
@@ -206,7 +224,7 @@ class HindsightUIMixin:
                     logger.warning("Hindsight memory clear failed for user_id=%s: %s", user_id, exc)
                     await self._safe_edit_message_text(
                         query,
-                        f"Failed to clear memory: {exc}",
+                        self._ui_text("memory_clear_failed", error=exc),
                         reply_markup=self._memory_menu(),
                         parse_mode=None,
                     )
@@ -232,36 +250,35 @@ class HindsightUIMixin:
             try:
                 await self._safe_edit_message_text(
                     query,
-                    f"Memory action failed: {exc}",
+                    self._ui_text("memory_action_failed", error=exc),
                     reply_markup=self._memory_menu(),
                     parse_mode=None,
                 )
             except TelegramError as edit_exc:
                 logger.debug("Failed to show memory callback error message: %s", edit_exc)
 
-    @staticmethod
-    def _memory_menu() -> InlineKeyboardMarkup:
+    def _memory_menu(self, lang: str | None = None) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup([
             [
-                InlineKeyboardButton("Refresh", callback_data="memory:status"),
-                InlineKeyboardButton("Export", callback_data="memory:export"),
+                InlineKeyboardButton(self._ui_text("memory_btn_refresh", lang), callback_data="memory:status"),
+                InlineKeyboardButton(self._ui_text("memory_btn_export", lang), callback_data="memory:export"),
             ],
-            [InlineKeyboardButton("Report", callback_data="memory:report")],
-            [InlineKeyboardButton("Candidates", callback_data="memory:candidates")],
-            [InlineKeyboardButton("Clear", callback_data="memory:clear")],
-            [InlineKeyboardButton("Close", callback_data="memory:close")],
+            [InlineKeyboardButton(self._ui_text("memory_btn_report", lang), callback_data="memory:report")],
+            [InlineKeyboardButton(self._ui_text("memory_btn_candidates", lang), callback_data="memory:candidates")],
+            [InlineKeyboardButton(self._ui_text("memory_btn_clear", lang), callback_data="memory:clear")],
+            [InlineKeyboardButton(self._ui_text("memory_btn_close", lang), callback_data="memory:close")],
         ])
 
-    async def _memory_status_text(self, helper, user_id: int) -> str:
+    async def _memory_status_text(self, helper, user_id: int, lang: str | None = None) -> str:
         bank_id = self.bank_id_for(user_id)
         count_text = await self._memory_count_text(bank_id)
         candidate_count = await self._candidate_count(user_id)
         return (
-            f"Hindsight memory is enabled.\n"
-            f"Bank: `{bank_id}`\n"
-            f"Memories: `{count_text}`\n"
-            f"Pending candidates: `{candidate_count}`\n\n"
-            "Commands:\n"
+            f"{self._ui_text('memory_menu_title', lang)}\n"
+            f"{self._ui_text('memory_status_bank', lang, bank_id=bank_id)}\n"
+            f"{self._ui_text('memory_status_memories', lang, count=count_text)}\n"
+            f"{self._ui_text('memory_status_pending_candidates', lang, count=candidate_count)}\n\n"
+            f"{self._ui_text('memory_status_commands_header', lang)}\n"
             "`/memory search <query>`\n"
             "`/memory candidates`\n"
             "`/memory export`\n"
@@ -277,11 +294,10 @@ class HindsightUIMixin:
         except (TypeError, ValueError):
             return None
 
-    @staticmethod
-    def _memory_candidates_text(rows: list[dict[str, Any]]) -> str:
+    def _memory_candidates_text(self, rows: list[dict[str, Any]], lang: str | None = None) -> str:
         if not rows:
-            return "No pending memory candidates."
-        lines = ["Pending memory candidates:"]
+            return self._ui_text("memory_candidates_empty", lang)
+        lines = [self._ui_text("memory_candidates_header", lang)]
         for row in rows:
             preview = str(row.get("content") or "").replace("\n", " ")
             if len(preview) > 120:
@@ -292,10 +308,9 @@ class HindsightUIMixin:
             )
         return "\n".join(lines)
 
-    @staticmethod
-    def _memory_candidate_detail_text(row: dict[str, Any] | None) -> str:
+    def _memory_candidate_detail_text(self, row: dict[str, Any] | None, lang: str | None = None) -> str:
         if not row:
-            return "Memory candidate not found."
+            return self._ui_text("memory_candidate_not_found", lang)
         content = str(row.get("content") or "")
         if len(content) > 3000:
             content = content[:3000] + f"\n...[truncated {len(content) - 3000} chars]"
@@ -307,38 +322,36 @@ class HindsightUIMixin:
             f"{content}"
         )
 
-    @staticmethod
-    def _memory_candidates_menu(rows: list[dict[str, Any]]) -> InlineKeyboardMarkup:
+    def _memory_candidates_menu(self, rows: list[dict[str, Any]], lang: str | None = None) -> InlineKeyboardMarkup:
         buttons = [
             [InlineKeyboardButton(str(row["path"])[:48], callback_data=f"memory:candidate:{row['id']}")]
             for row in rows[:10]
         ]
-        buttons.append([InlineKeyboardButton("Refresh", callback_data="memory:candidates")])
-        buttons.append([InlineKeyboardButton("Back", callback_data="memory:status")])
+        buttons.append([InlineKeyboardButton(self._ui_text("memory_btn_refresh", lang), callback_data="memory:candidates")])
+        buttons.append([InlineKeyboardButton(self._ui_text("memory_btn_back", lang), callback_data="memory:status")])
         return InlineKeyboardMarkup(buttons)
 
-    @staticmethod
-    def _memory_candidate_detail_menu(document_id: int | None) -> InlineKeyboardMarkup:
+    def _memory_candidate_detail_menu(self, document_id: int | None, lang: str | None = None) -> InlineKeyboardMarkup:
         if document_id is None:
-            return InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="memory:candidates")]])
+            return InlineKeyboardMarkup([[InlineKeyboardButton(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")]])
         return InlineKeyboardMarkup([
             [
-                InlineKeyboardButton("Approve", callback_data=f"memory:approve:{document_id}"),
-                InlineKeyboardButton("Discard", callback_data=f"memory:discard:{document_id}"),
+                InlineKeyboardButton(self._ui_text("memory_btn_approve", lang), callback_data=f"memory:approve:{document_id}"),
+                InlineKeyboardButton(self._ui_text("memory_btn_discard", lang), callback_data=f"memory:discard:{document_id}"),
             ],
-            [InlineKeyboardButton("Back", callback_data="memory:candidates")],
+            [InlineKeyboardButton(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")],
         ])
 
     async def _approve_candidate_document(self, user_id: int, document_id: int | None) -> str:
         if self.db_handle is None or document_id is None:
-            return "Memory candidate not found."
+            return self._ui_text("memory_candidate_not_found")
 
         async with self._memory_user_lock(user_id):
             row = await self._db_run_sync(
                 self._load_candidate_for_approval_sync, user_id, document_id,
             )
             if not row:
-                return "Memory candidate not found."
+                return self._ui_text("memory_candidate_not_found")
             try:
                 retained = await self._retain_memory_document(user_id, row)
             except Exception as exc:
@@ -352,19 +365,19 @@ class HindsightUIMixin:
                 str(row["path"]),
             )
             if not changed:
-                return "Memory candidate not found."
-            return f"Approved memory candidate {row['id']}."
+                return self._ui_text("memory_candidate_not_found")
+            return self._ui_text("memory_candidate_approved", id=row["id"])
 
     async def _discard_candidate_document(self, user_id: int, document_id: int | None) -> str:
         if self.db_handle is None or document_id is None:
-            return "Memory candidate not found."
+            return self._ui_text("memory_candidate_not_found")
         async with self._memory_user_lock(user_id):
             changed = await self._db_run_sync(
                 self._discard_candidate_sync, user_id, document_id,
             )
         if not changed:
-            return "Memory candidate not found."
-        return f"Discarded memory candidate {document_id}."
+            return self._ui_text("memory_candidate_not_found")
+        return self._ui_text("memory_candidate_discarded", id=document_id)
 
     async def _send_memory_search(self, message, helper, user_id: int, query: str) -> None:
         bank_id = self.bank_id_for(user_id)
@@ -378,9 +391,9 @@ class HindsightUIMixin:
                 memory_types=self.memory_types,
             )
             data = self._filter_recall_data(data)
-            summary = format_recall_results(data) or "No matching memories found."
+            summary = format_recall_results(data) or self._ui_text("memory_search_empty")
         except Exception as exc:
-            summary = f"Memory search failed: {exc}"
+            summary = self._ui_text("memory_search_failed", error=exc)
         await message.reply_text(summary, parse_mode=None)
 
     async def _send_memory_export(self, message, helper, user_id: int) -> None:
@@ -394,10 +407,10 @@ class HindsightUIMixin:
             await message.reply_document(
                 document=file_obj,
                 filename=file_obj.name,
-                caption=f"Hindsight memory export for {bank_id}",
+                caption=self._ui_text("memory_export_caption", bank_id=bank_id),
             )
         except Exception as exc:
-            await message.reply_text(f"Memory export failed: {exc}")
+            await message.reply_text(self._ui_text("memory_export_failed", error=exc))
 
     def _sanitize_memory_report_text(self, text: str, *, context: str) -> str:
         """Defense-in-depth PII filter for the report: the write-time filter

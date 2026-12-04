@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from telegram import MessageEntity
@@ -53,7 +53,7 @@ async def test_background_opens_list_without_starting_job(callback):
 
     plugin._format_background_jobs.assert_called_once_with(123, 42)
     plugin._create_background_job.assert_not_called()
-    update.message.reply_text.assert_awaited_once_with("jobs")
+    update.message.reply_text.assert_awaited_once_with("jobs", reply_markup=ANY)
 
 
 @pytest.mark.parametrize("callback", [True, False])
@@ -65,4 +65,4 @@ async def test_cron_opens_list(callback):
     await plugin.handle_cron_command(update, None)
 
     plugin._format_jobs.assert_awaited_once_with(123, 42)
-    update.message.reply_text.assert_awaited_once_with("jobs")
+    update.message.reply_text.assert_awaited_once_with("jobs", reply_markup=ANY)

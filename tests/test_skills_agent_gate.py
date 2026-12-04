@@ -47,7 +47,7 @@ from bot.openai_helper import (  # noqa: E402
     INFORMATION_ONLY_TOOLS,
     OpenAIHelper,
 )
-from tests.fakes import FakeChoice, FakeEncoding  # noqa: E402
+from tests.fakes import FakeEncoding  # noqa: E402
 
 for _module_name in _INSERTED_MODULES:
     sys.modules.pop(_module_name, None)

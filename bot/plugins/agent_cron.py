@@ -10,14 +10,16 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, cast
 
-from telegram import Update
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from ..agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
+from ..i18n import localized_text
 from ..request_context import RequestContext
 from ..utils import compute_scope_key, get_thread_id, message_text
 from .background import BackgroundTask
-from .hooks import AssistantResponsePayload
+from .hooks import AssistantResponsePayload, DashboardTaskItem
 from .plugin import Plugin
 
 
@@ -40,6 +42,15 @@ WEEKDAYS = {
 # headroom rather than copied from that unrelated worker.
 AGENT_CRON_JOB_LEASE_SECONDS = 1800
 
+CRON_UI_PRESETS = (
+    ("every 1 hour", "every 1 hour"),
+    ("every 6 hours", "every 6 hours"),
+    ("daily 09:00", "daily 09:00"),
+    ("weekly mon 09:00", "weekly mon 09:00"),
+)
+CRON_UI_PENDING_TTL_SECONDS = 600
+CRON_UI_MAX_PENDING = 256
+
 
 class AgentCronPlugin(Plugin):
     plugin_id = "agent_cron"
@@ -50,6 +61,7 @@ class AgentCronPlugin(Plugin):
         self.jobs_file = os.path.join(os.path.dirname(__file__), "agent_cron_jobs.json")
         self.db_handle: Any = None
         self._running_tasks: Dict[str, asyncio.Task] = {}
+        self._pending_cron_add: Dict[tuple[int, int], tuple[str, float]] = {}
 
     def get_source_name(self) -> str:
         return "Agent Cron"
@@ -199,13 +211,110 @@ class AgentCronPlugin(Plugin):
         return {"direct_result": {"kind": "text", "format": "markdown", "value": self._format_created(job)}}
 
     def get_commands(self) -> List[Dict]:
-        return [{
-            "command": "cron",
-            "description": "Schedule, list, pause, resume, run, or remove agent tasks.",
-            "handler": self.handle_cron_command,
-            "handler_kwargs": {},
-            "add_to_menu": True,
-        }]
+        return [
+            {
+                "command": "cron",
+                "description": "Schedule, list, pause, resume, run, or remove agent tasks.",
+                "handler": self.handle_cron_command,
+                "handler_kwargs": {},
+                "add_to_menu": True,
+            },
+            {
+                "callback_query_handler": self.handle_cron_callback,
+                "callback_pattern": "^cron_ui:",
+                "handler_kwargs": {},
+                "add_to_menu": False,
+            },
+        ]
+
+    def get_prompt_handlers(self) -> List[Dict]:
+        return [
+            {
+                "handler": self.handle_cron_add_prompt,
+                "plugin_name": "agent_cron",
+                "mirror_in_session": False,
+            }
+        ]
+
+    def _t(self, key: str, fallback: str, **kwargs: Any) -> str:
+        text = localized_text(key, self.get_bot_language())
+        if text == key:
+            text = fallback
+        if kwargs:
+            try:
+                return text.format(**kwargs)
+            except Exception:
+                return fallback.format(**kwargs)
+        return text
+
+    @staticmethod
+    async def _safe_edit_message_text(query, text: str, **kwargs: Any) -> None:
+        try:
+            await query.edit_message_text(text, **kwargs)
+        except BadRequest as exc:
+            if "message is not modified" in str(exc).lower():
+                return
+            raise
+
+    @staticmethod
+    def _is_callback_owner(query, user_id: int) -> bool:
+        msg = getattr(query, "message", None)
+        reply_to = getattr(msg, "reply_to_message", None)
+        origin_user = getattr(reply_to, "from_user", None)
+        origin_user_id = getattr(origin_user, "id", None)
+        if origin_user_id is not None and int(origin_user_id) != int(user_id):
+            return False
+        return True
+
+    def _prune_pending_cron_add(self) -> None:
+        now = time.time()
+        expired = [
+            key
+            for key, (_, ts) in self._pending_cron_add.items()
+            if now - ts > CRON_UI_PENDING_TTL_SECONDS
+        ]
+        for key in expired:
+            self._pending_cron_add.pop(key, None)
+        while len(self._pending_cron_add) > CRON_UI_MAX_PENDING:
+            oldest_key = min(self._pending_cron_add, key=lambda k: self._pending_cron_add[k][1])
+            self._pending_cron_add.pop(oldest_key, None)
+
+    async def handle_cron_add_prompt(
+        self,
+        *,
+        prompt: str,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        helper=None,
+        bot=None,
+    ) -> bool:
+        message = update.effective_message
+        if not message or not update.effective_user:
+            return False
+        self._prune_pending_cron_add()
+        key = (int(message.chat_id), int(update.effective_user.id))
+        pending = self._pending_cron_add.get(key)
+        if not pending:
+            return False
+        text = str(prompt or "").strip()
+        if not text:
+            return False
+        schedule, _ = self._pending_cron_add.pop(key)
+        parsed = self._parse_schedule(schedule)
+        if not parsed:
+            await message.reply_text(self._usage(), parse_mode="Markdown")
+            return True
+        job = await self._create_job(
+            chat_id=int(message.chat_id),
+            user_id=int(update.effective_user.id),
+            schedule=schedule,
+            prompt=text,
+            parsed=parsed,
+            reply_to_message_id=message.message_id,
+            message_thread_id=get_thread_id(update),
+        )
+        await message.reply_text(self._format_created(job), parse_mode="Markdown")
+        return True
 
     async def handle_cron_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         message = update.effective_message
@@ -215,7 +324,10 @@ class AgentCronPlugin(Plugin):
         user_id = update.effective_user.id if update.effective_user else chat_id
         args_text = "" if update.callback_query else message_text(message).strip()
         if not args_text or args_text == "list":
-            await message.reply_text(await self._format_jobs(chat_id, user_id))
+            jobs = await self._list_jobs(chat_id, user_id)
+            text = await self._format_jobs(chat_id, user_id)
+            markup = self._build_cron_keyboard(jobs)
+            await message.reply_text(text, reply_markup=markup)
             return
 
         action, _, rest = args_text.partition(" ")
@@ -246,6 +358,208 @@ class AgentCronPlugin(Plugin):
             return
 
         await message.reply_text(self._usage(), parse_mode="Markdown")
+
+    def _build_cron_keyboard(self, jobs: List[Dict[str, Any]]) -> InlineKeyboardMarkup:
+        rows: List[List[InlineKeyboardButton]] = []
+        pause_label = self._t("cron_ui_btn_pause", "⏸️ Pause")
+        resume_label = self._t("cron_ui_btn_resume", "▶️ Resume")
+        run_label = self._t("cron_ui_btn_run", "⚡ Run")
+        delete_label = self._t("cron_ui_btn_delete", "🗑 Delete")
+        for idx, job in enumerate(jobs[:10], start=1):
+            job_id = str(job["id"])
+            if job.get("paused"):
+                toggle_btn = InlineKeyboardButton(
+                    f"{idx}. {resume_label}",
+                    callback_data=f"cron_ui:resume:{job_id}",
+                )
+            else:
+                toggle_btn = InlineKeyboardButton(
+                    f"{idx}. {pause_label}",
+                    callback_data=f"cron_ui:pause:{job_id}",
+                )
+            rows.append([
+                toggle_btn,
+                InlineKeyboardButton(run_label, callback_data=f"cron_ui:run:{job_id}"),
+                InlineKeyboardButton(delete_label, callback_data=f"cron_ui:delete:{job_id}"),
+            ])
+        rows.append([
+            InlineKeyboardButton(self._t("cron_ui_add", "➕ Add"), callback_data="cron_ui:add_menu"),
+            InlineKeyboardButton(self._t("cron_ui_btn_refresh", "🔄 Refresh"), callback_data="cron_ui:refresh"),
+        ])
+        return InlineKeyboardMarkup(rows)
+
+    def _build_cron_add_keyboard(self) -> InlineKeyboardMarkup:
+        rows: List[List[InlineKeyboardButton]] = []
+        for i in range(0, len(CRON_UI_PRESETS), 2):
+            row = []
+            for label, schedule in CRON_UI_PRESETS[i:i + 2]:
+                row.append(
+                    InlineKeyboardButton(
+                        f"🕒 {label}",
+                        callback_data=f"cron_ui:add_preset:{schedule}",
+                    )
+                )
+            rows.append(row)
+        rows.append([
+            InlineKeyboardButton(self._t("cron_ui_btn_back", "⬅️ Back"), callback_data="cron_ui:refresh"),
+        ])
+        return InlineKeyboardMarkup(rows)
+
+    async def handle_cron_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        message = getattr(query, "message", None)
+        user = update.effective_user
+        if not query or not message or not user:
+            return
+        chat_id = int(message.chat_id)
+        user_id = int(user.id)
+        if not self._is_callback_owner(query, user_id):
+            try:
+                await query.answer(
+                    self._t("cron_ui_unauthorized", "You cannot manage another user's cron jobs."),
+                    show_alert=True,
+                )
+            except TelegramError:
+                pass
+            return
+
+        data = str(query.data or "")
+        if not data.startswith("cron_ui:"):
+            return
+        rest = data[len("cron_ui:"):]
+        action, _, target = rest.partition(":")
+        scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
+
+        if action == "add_menu":
+            try:
+                await query.answer()
+            except TelegramError:
+                pass
+            prompt_text = self._t(
+                "cron_ui_add_choose_schedule",
+                "Choose a schedule preset for the new cron job, or use:\n`/cron add <schedule> | <prompt>`",
+            )
+            await self._safe_edit_message_text(
+                query,
+                prompt_text,
+                reply_markup=self._build_cron_add_keyboard(),
+                parse_mode="Markdown",
+            )
+            return
+
+        if action == "add_preset":
+            schedule = target.strip()
+            if not self._parse_schedule(schedule):
+                try:
+                    await query.answer(self._t("cron_ui_invalid_schedule", "Invalid schedule preset."), show_alert=True)
+                except TelegramError:
+                    pass
+                return
+            self._prune_pending_cron_add()
+            self._pending_cron_add[(chat_id, user_id)] = (schedule, time.time())
+            try:
+                await query.answer()
+            except TelegramError:
+                pass
+            ask_text = self._t(
+                "cron_ui_enter_prompt",
+                "Schedule selected: `{schedule}`.\nReply to this message with the task prompt (or run `/cron add {schedule} | <prompt>`).",
+                schedule=schedule,
+            )
+            await message.reply_text(
+                ask_text,
+                parse_mode="Markdown",
+                reply_markup=ForceReply(selective=True),
+            )
+            return
+
+        if action == "refresh":
+            try:
+                await query.answer()
+            except TelegramError:
+                pass
+            jobs = await self._list_jobs(chat_id, user_id)
+            text = await self._format_jobs(chat_id, user_id)
+            await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs))
+            return
+
+        if action in {"pause", "resume", "run", "delete"}:
+            job_id = target.strip()
+            if not job_id or self.db_handle is None:
+                try:
+                    await query.answer(self._t("cron_ui_not_found", "Cron job not found."), show_alert=True)
+                except TelegramError:
+                    pass
+                return
+            job = await self.db_handle.fetch_one(
+                "SELECT * FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
+            )
+            if not job or int(job.get("user_id", -1)) != user_id or int(job.get("chat_id", -1)) != chat_id:
+                try:
+                    await query.answer(
+                        self._t("cron_ui_unauthorized", "Cron job not found or access denied."),
+                        show_alert=True,
+                    )
+                except TelegramError:
+                    pass
+                return
+
+            notice = ""
+            if action == "pause":
+                await self.db_handle.execute(
+                    "UPDATE agent_cron_jobs SET paused = 1 WHERE id = ? AND scope = ?", (job_id, scope)
+                )
+                notice = self._t("cron_ui_paused", "Job paused.")
+            elif action == "resume":
+                if self._parse_iso(job.get("next_run_at")) is None:
+                    parsed = self._parse_schedule(job.get("schedule", ""))
+                    if parsed:
+                        await self.db_handle.execute(
+                            '''UPDATE agent_cron_jobs
+                               SET paused = 0, schedule_type = ?, next_run_at = ?, interval_seconds = ?,
+                                   hour = ?, minute = ?, weekday = ?
+                               WHERE id = ? AND scope = ?''',
+                            (
+                                parsed.get("schedule_type"), parsed.get("next_run_at"), parsed.get("interval_seconds"),
+                                parsed.get("hour"), parsed.get("minute"), parsed.get("weekday"), job_id, scope,
+                            ),
+                        )
+                    else:
+                        await self.db_handle.execute(
+                            "UPDATE agent_cron_jobs SET paused = 0 WHERE id = ? AND scope = ?", (job_id, scope)
+                        )
+                else:
+                    await self.db_handle.execute(
+                        "UPDATE agent_cron_jobs SET paused = 0 WHERE id = ? AND scope = ?", (job_id, scope)
+                    )
+                notice = self._t("cron_ui_resumed", "Job resumed.")
+            elif action == "delete":
+                await self.db_handle.execute(
+                    "DELETE FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
+                )
+                notice = self._t("cron_ui_deleted", "Job deleted.")
+            elif action == "run":
+                existing = self._running_tasks.get(job_id)
+                if existing is not None and not existing.done():
+                    notice = self._t("cron_ui_already_running", "Job is already running.")
+                else:
+                    task = asyncio.create_task(self._run_job(context.bot, scope, job_id, manual=True))
+                    self._track_running_task(job_id, task)
+                    notice = self._t("cron_ui_run_queued", "Manual run started.")
+
+            try:
+                await query.answer(notice)
+            except TelegramError:
+                pass
+            jobs = await self._list_jobs(chat_id, user_id)
+            text = await self._format_jobs(chat_id, user_id)
+            await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs))
+            return
+
+        try:
+            await query.answer()
+        except TelegramError:
+            pass
 
     async def _handle_job_action(self, action: str, job_id: str, chat_id: int, user_id: int, bot, message) -> None:
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
@@ -652,9 +966,61 @@ class AgentCronPlugin(Plugin):
                 next_run += timedelta(days=7)
             job["next_run_at"] = next_run.isoformat(timespec="seconds")
 
-    async def _format_jobs(self, chat_id: int, user_id: int) -> str:
+    async def contribute_prompt_fragment(self, slot: str, payload: Any) -> Any | None:
+        if slot != "tasks_dashboard" or self.db_handle is None:
+            return None
+        scope_mode = getattr(payload, "scope", "user")
+        if scope_mode == "all":
+            jobs = await self.db_handle.fetch_all(
+                '''SELECT * FROM agent_cron_jobs
+                   ORDER BY CASE WHEN paused = 0 AND next_run_at IS NOT NULL THEN 0 ELSE 1 END ASC,
+                            created_at DESC
+                   LIMIT 25''',
+                (),
+            )
+        else:
+            jobs = await self._list_jobs(int(payload.chat_id), int(payload.user_id))
+
+        pause_label = self._t("cron_ui_btn_pause", "⏸️ Pause")
+        resume_label = self._t("cron_ui_btn_resume", "▶️ Resume")
+        run_label = self._t("cron_ui_btn_run", "⚡ Run")
+        delete_label = self._t("cron_ui_btn_delete", "🗑 Delete")
+
+        items: List[DashboardTaskItem] = []
+        for job in jobs:
+            job_id = str(job["id"])
+            is_paused = bool(job.get("paused"))
+            status = "paused" if is_paused else str(job.get("status") or "active")
+            schedule = str(job.get("schedule") or "").strip()
+            next_run = str(job.get("next_run_at") or "").strip()
+            meta = f"{schedule} · next {next_run}" if (schedule and next_run) else (schedule or next_run)
+            toggle_action = (
+                (resume_label, f"cron_ui:resume:{job_id}")
+                if is_paused
+                else (pause_label, f"cron_ui:pause:{job_id}")
+            )
+            items.append(
+                DashboardTaskItem(
+                    source="agent_cron",
+                    category="cron",
+                    item_id=job_id,
+                    title=str(job.get("prompt") or "").replace("\n", " ").strip(),
+                    status=status,
+                    schedule_or_meta=meta,
+                    actions=(
+                        toggle_action,
+                        (run_label, f"cron_ui:run:{job_id}"),
+                        (delete_label, f"cron_ui:delete:{job_id}"),
+                    ),
+                )
+            )
+        return items
+
+    async def _list_jobs(self, chat_id: int, user_id: int) -> List[Dict[str, Any]]:
+        if self.db_handle is None:
+            return []
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
-        jobs = await self.db_handle.fetch_all(
+        return await self.db_handle.fetch_all(
             '''SELECT * FROM agent_cron_jobs
                WHERE scope = ?
                ORDER BY CASE WHEN paused = 0 AND next_run_at IS NOT NULL THEN 0 ELSE 1 END ASC,
@@ -662,15 +1028,20 @@ class AgentCronPlugin(Plugin):
                LIMIT 20''',
             (scope,),
         )
+
+    async def _format_jobs(self, chat_id: int, user_id: int) -> str:
+        jobs = await self._list_jobs(chat_id, user_id)
         if not jobs:
             return self._usage()
-        lines = ["Agent cron jobs:"]
-        for job in jobs:
+        lines = [self._t("cron_ui_title", "Agent cron jobs:")]
+        for idx, job in enumerate(jobs, start=1):
             prompt = str(job.get("prompt") or "").replace("\n", " ")
             if len(prompt) > 70:
                 prompt = prompt[:67] + "..."
-            state = "paused" if job.get("paused") else job.get("status", "active")
-            lines.append(f"- `{job['id']}` {state}; next: {job.get('next_run_at') or '-'}; {prompt}")
+            is_paused = bool(job.get("paused"))
+            icon = "⏸️" if is_paused else "▶️"
+            state = "paused" if is_paused else job.get("status", "active")
+            lines.append(f"{idx}. {icon} `{job['id']}` {state}; next: {job.get('next_run_at') or '-'}; {prompt}")
         return "\n".join(lines)
 
     @staticmethod

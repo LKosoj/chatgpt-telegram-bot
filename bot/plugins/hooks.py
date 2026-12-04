@@ -104,3 +104,23 @@ class StatsBlockPayload:
 class SettingsMenuPayload:
     user_id: int | None
     bot_language: str
+
+
+@dataclass(frozen=True, slots=True)
+class TasksDashboardPayload:
+    user_id: int
+    chat_id: int
+    bot_language: str = "en"
+    is_admin: bool = False
+    scope: str = "user"
+
+
+@dataclass(frozen=True, slots=True)
+class DashboardTaskItem:
+    source: str
+    category: str
+    item_id: str
+    title: str
+    status: str
+    schedule_or_meta: str = ""
+    actions: tuple[tuple[str, str], ...] = ()

@@ -63,6 +63,7 @@ class PluginManager:
         self.config = dict(config or {})
         self.plugins = {}
         self.plugin_instances = {}
+        self.load_errors: dict[str, str] = {}
         self.openai = None
         self.bot = None
         self.db = None
@@ -89,7 +90,7 @@ class PluginManager:
         """Устанавливает ссылку на openai и обновляет все существующие инстансы плагинов"""
         self.openai = openai
         self.bot = getattr(openai, "bot", None)
-        for plugin_name, instance in self.plugin_instances.items():
+        for _plugin_name, instance in self.plugin_instances.items():
             if (
                 getattr(instance, "openai", None) is openai
                 and getattr(instance, "db_handle", self.db_handle) is self.db_handle
@@ -319,6 +320,7 @@ class PluginManager:
         # Очищаем существующие плагины и их инстансы перед загрузкой
         self.plugins.clear()
         self.plugin_instances.clear()
+        self.load_errors.clear()
 
         entries = self._discover_plugin_entries()
         self.enabled_plugins = self._resolve_legacy_plugin_names(self.enabled_plugins, entries)
@@ -368,7 +370,13 @@ class PluginManager:
                 prefix = f"{module_name}."
                 for key in [k for k in sys.modules if k == module_name or k.startswith(prefix)]:
                     sys.modules.pop(key, None)
-            logger.info(f"Ошибка при загрузке плагина {plugin_name}: {e}")
+            self.load_errors[plugin_name] = f"{type(e).__name__}: {e}"
+            logger.error(
+                "Ошибка при загрузке плагина %s: %s",
+                plugin_name,
+                e,
+                exc_info=True,
+            )
             return None
 
     def register_plugin(self, plugin_name, plugin_module):
@@ -408,7 +416,13 @@ class PluginManager:
             logger.info(f"Successfully registered plugin: {plugin_name}")
 
         except Exception as e:
-            logger.error(f"Error registering plugin {plugin_name}: {e}")
+            self.load_errors[plugin_name] = f"{type(e).__name__}: {e}"
+            logger.error(
+                "Error registering plugin %s: %s",
+                plugin_name,
+                e,
+                exc_info=True,
+            )
 
     async def execute(self, plugin_name, user_id, *args):
         """Единый интерфейс для вызова плагинов."""
@@ -450,7 +464,7 @@ class PluginManager:
         all_specs = []
 
         # Перебираем все плагины
-        for plugin_name, plugin_class in self.plugins.items():
+        for plugin_name, _plugin_class in self.plugins.items():
             # Пропускаем плагин если он не в списке разрешенных (кроме случая ['All'])
             if allowed_plugins != ['All'] and plugin_name not in allowed_plugins:
                 continue
@@ -1235,7 +1249,7 @@ class PluginManager:
             if not coros:
                 return
             results = await asyncio.gather(*coros, return_exceptions=True)
-            for plugin, result in zip(targets, results):
+            for plugin, result in zip(targets, results, strict=True):
                 if isinstance(result, BaseException):
                     self._log_hook_error(plugin, event_name, "observe", result)
 
@@ -1481,3 +1495,64 @@ class PluginManager:
             instance.function_prefix = instance.plugin_id
         self.plugin_instances[plugin_name] = instance
         return instance
+
+    def get_status_summary(self) -> dict[str, Any]:
+        """Return diagnostic summary of loaded plugins, load errors, and background tasks."""
+        plugins_info: list[dict[str, Any]] = []
+        for plugin_name in sorted(self.plugins.keys()):
+            source_name = plugin_name
+            tools_count = 0
+            commands_count = 0
+            background_tasks_count = 0
+            try:
+                instance = self.get_plugin(plugin_name)
+                if instance is not None:
+                    try:
+                        source_name = str(instance.get_source_name() or plugin_name)
+                    except Exception:  # noqa: BLE001
+                        source_name = plugin_name
+                    try:
+                        specs = instance.get_spec() or []
+                        tools_count = len(specs)
+                    except Exception:  # noqa: BLE001
+                        tools_count = 0
+                    try:
+                        commands = instance.get_commands() or []
+                        commands_count = len(commands)
+                    except Exception:  # noqa: BLE001
+                        commands_count = 0
+                    try:
+                        bg_tasks = instance.get_background_tasks() or []
+                        background_tasks_count = len(bg_tasks)
+                    except Exception:  # noqa: BLE001
+                        background_tasks_count = 0
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Error inspecting plugin %s for status summary: %s",
+                    plugin_name,
+                    exc,
+                )
+            plugins_info.append(
+                {
+                    "name": plugin_name,
+                    "source_name": source_name,
+                    "tools_count": tools_count,
+                    "commands_count": commands_count,
+                    "background_tasks_count": background_tasks_count,
+                }
+            )
+
+        active_task_names = sorted(
+            name
+            for name, task in self._background_tasks.items()
+            if task is not None and not task.done()
+        )
+        return {
+            "loaded_count": len(self.plugins),
+            "plugins": plugins_info,
+            "load_errors": dict(self.load_errors),
+            "active_background_tasks": {
+                "count": len(active_task_names),
+                "names": active_task_names,
+            },
+        }

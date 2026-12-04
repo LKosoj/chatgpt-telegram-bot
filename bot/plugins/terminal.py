@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 from .. import command_policy
+from ..env_utils import build_safe_subprocess_env
 from .plugin import Plugin
 
 logger = logging.getLogger(__name__)
@@ -234,6 +235,7 @@ class TerminalPlugin(Plugin):
                     cwd=str(cwd_path),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=build_safe_subprocess_env(),
                     start_new_session=True,
                 )
             except Exception as exc:
@@ -252,6 +254,7 @@ class TerminalPlugin(Plugin):
                     cwd=str(cwd_path),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
+                    env=build_safe_subprocess_env(),
                     start_new_session=True,
                 )
             except FileNotFoundError as exc:

@@ -12,26 +12,26 @@ from typing import Any
 
 from .ai_provider import ProviderStreamError
 from .tool_loop_policies import (
-    ASK_USER_TOOL_NAME,
-    DANGEROUS_TOOL_NAMES,
+    ASK_USER_TOOL_NAME as ASK_USER_TOOL_NAME,
+    DANGEROUS_TOOL_NAMES as DANGEROUS_TOOL_NAMES,
     DEFAULT_TOOL_LOOP_POLICY,
-    DELIVERY_GRACE_ROUNDS,
-    DELIVERY_PLUGIN_PREFIX,
-    DELIVERY_REPAIR_ESCALATED_FALLBACK_PROMPT,
-    DELIVERY_REPAIR_ESCALATED_PROMPT,
-    DELIVERY_REPAIR_MAX_ATTEMPTS,
-    DELIVERY_REPAIR_PROMPT,
-    DELIVERY_TOOL_NAME,
-    MANAGE_PLAN_TOOL_NAME,
-    REPEATED_FAILURE_SKILLS_AGENT_INSTRUCTION,
+    DELIVERY_GRACE_ROUNDS as DELIVERY_GRACE_ROUNDS,
+    DELIVERY_PLUGIN_PREFIX as DELIVERY_PLUGIN_PREFIX,
+    DELIVERY_REPAIR_ESCALATED_FALLBACK_PROMPT as DELIVERY_REPAIR_ESCALATED_FALLBACK_PROMPT,
+    DELIVERY_REPAIR_ESCALATED_PROMPT as DELIVERY_REPAIR_ESCALATED_PROMPT,
+    DELIVERY_REPAIR_MAX_ATTEMPTS as DELIVERY_REPAIR_MAX_ATTEMPTS,
+    DELIVERY_REPAIR_PROMPT as DELIVERY_REPAIR_PROMPT,
+    DELIVERY_TOOL_NAME as DELIVERY_TOOL_NAME,
+    MANAGE_PLAN_TOOL_NAME as MANAGE_PLAN_TOOL_NAME,
+    REPEATED_FAILURE_SKILLS_AGENT_INSTRUCTION as REPEATED_FAILURE_SKILLS_AGENT_INSTRUCTION,
     ToolLoopPolicy,
-    _filter_tools_by_name,
-    _filter_tools_to_names,
-    _has_tool_specs,
-    _tainted_plugin_ids,
+    _filter_tools_by_name as _filter_tools_by_name,
+    _filter_tools_to_names as _filter_tools_to_names,
+    _has_tool_specs as _has_tool_specs,
+    _tainted_plugin_ids as _tainted_plugin_ids,
     _to_canonical_tool_name,
-    _tool_spec_name,
-    is_dangerous_tool,
+    _tool_spec_name as _tool_spec_name,
+    is_dangerous_tool as is_dangerous_tool,
 )
 from .tool_result import (
     _artifact_path,
@@ -257,7 +257,7 @@ async def _execute_prepared_tool_calls(
             for _idx, (name, model_name, args, _canonical_args, _tool_call_id) in phase
         ]
         phase_results = await asyncio.gather(*tasks, return_exceptions=True)
-        for (idx, _item), result in zip(phase, phase_results):
+        for (idx, _item), result in zip(phase, phase_results, strict=True):
             if isinstance(result, asyncio.CancelledError):
                 raise result
             results[idx] = result
@@ -1490,7 +1490,7 @@ def _process_tool_batch_results(
     prior_failure_fingerprints = set(state.failure_escalation_state.get("seen") or set())
     batch_failure_fingerprints: set[tuple[str, str, str]] = set()
 
-    for (tool_name, _model_tool_name, _, canonical_arguments, tool_call_id), tool_response in zip(prepared, results):
+    for (tool_name, _model_tool_name, _, canonical_arguments, tool_call_id), tool_response in zip(prepared, results, strict=True):
         if isinstance(tool_response, asyncio.CancelledError):
             raise tool_response
         if isinstance(tool_response, Exception):

@@ -120,6 +120,7 @@ class TextDocumentQAPlugin(Plugin):
                 "handler": self.execute,
                 "handler_kwargs": {"function_name": "ask_question"},
                 "plugin_name": "text_document_qa",
+                "add_to_menu": False,
             },
             {
                 "command": "delete_document",
@@ -128,6 +129,7 @@ class TextDocumentQAPlugin(Plugin):
                 "handler": self.execute,
                 "handler_kwargs": {"function_name": "delete_document"},
                 "plugin_name": "text_document_qa",
+                "add_to_menu": False,
             },
         ]
 

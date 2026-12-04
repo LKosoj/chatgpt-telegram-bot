@@ -16,7 +16,16 @@ import uuid
 
 import telegram
 import telegramify_markdown
-from telegram import Message, MessageEntity, Update, User, ChatMember, constants
+from telegram import (
+    ChatMember,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    MessageEntity,
+    Update,
+    User,
+    constants,
+)
 from telegram.ext import CallbackContext, ContextTypes
 from .i18n import localized_text
 
@@ -140,6 +149,9 @@ class BusyStatusMessage:
         config: dict | None = None,
         interval: float = 30.0,
         plan_provider=None,
+        reply_markup: InlineKeyboardMarkup | None = None,
+        stop_callback_data: str | None = None,
+        stop_button_text: str = "⏹️ Стоп",
     ):
         self.update = update
         self.context = context
@@ -147,6 +159,14 @@ class BusyStatusMessage:
         self.config = config
         self.interval = interval
         self.plan_provider = plan_provider
+        if reply_markup is not None:
+            self._reply_markup: InlineKeyboardMarkup | None = reply_markup
+        elif stop_callback_data:
+            self._reply_markup = InlineKeyboardMarkup(
+                [[InlineKeyboardButton(text=stop_button_text, callback_data=stop_callback_data)]]
+            )
+        else:
+            self._reply_markup = None
         self.message: Message | None = None
         self._started_at = time.monotonic()
         self._task = None
@@ -165,7 +185,14 @@ class BusyStatusMessage:
             self._task = asyncio.create_task(self._run())
         return self
 
-    async def stop(self):
+    def detach_message(self) -> None:
+        """Stop managing the Telegram message (e.g. after external edit on user stop)."""
+        self._stopped = True
+        self.message = None
+        if self._task is not None and not self._task.done():
+            self._task.cancel()
+
+    async def stop(self, *, final_text: str | None = None):
         self._stopped = True
         if self._task is not None:
             self._task.cancel()
@@ -176,12 +203,35 @@ class BusyStatusMessage:
             self._task = None
 
         if self.message is not None:
+            message = self.message
+            self.message = None
+            if final_text is not None:
+                try:
+                    await message.edit_text(text=final_text, reply_markup=None)
+                except telegram.error.BadRequest as e:
+                    if not str(e).startswith("Message is not modified"):
+                        logging.warning(
+                            "Failed to edit busy status message on stop error=%s",
+                            log_exception_shape(e),
+                        )
+                except Exception as e:
+                    logging.warning(
+                        "Failed to edit busy status message on stop error=%s",
+                        log_exception_shape(e),
+                    )
+                return
             try:
-                await self.message.delete()
+                await message.delete()
             except Exception as e:
                 logging.warning("Failed to delete busy status message error=%s", log_exception_shape(e))
-            finally:
-                self.message = None
+                if self._reply_markup is not None:
+                    try:
+                        await message.edit_reply_markup(reply_markup=None)
+                    except Exception:
+                        pass
+
+    async def finish(self, *, final_text: str | None = None):
+        await self.stop(final_text=final_text)
 
     async def _run(self):
         try:
@@ -199,25 +249,35 @@ class BusyStatusMessage:
         if not self.update.effective_message:
             return False
         try:
-            self.message = await self.update.effective_message.reply_text(
-                message_thread_id=get_thread_id(self.update),
-                reply_to_message_id=(
+            text = await self._text()
+            kwargs: dict[str, Any] = {
+                "message_thread_id": get_thread_id(self.update),
+                "reply_to_message_id": (
                     get_reply_to_message_id(self.config, self.update)
                     if self.config is not None else None
                 ),
-                text=await self._text(),
-            )
+                "text": text,
+            }
+            if self._reply_markup is not None:
+                kwargs["reply_markup"] = self._reply_markup
+            self.message = await self.update.effective_message.reply_text(**kwargs)
+            self._last_text = text
             return True
         except Exception as e:
             logging.warning("Failed to send busy status message error=%s", log_exception_shape(e))
             return False
 
     async def _edit(self):
+        if self.message is None:
+            return
         text = await self._text()
         if text == self._last_text:
             return
         try:
-            await self.message.edit_text(text=text)
+            kwargs: dict[str, Any] = {"text": text}
+            if self._reply_markup is not None:
+                kwargs["reply_markup"] = self._reply_markup
+            await self.message.edit_text(**kwargs)
             self._last_text = text
         except telegram.error.BadRequest as e:
             if str(e).startswith("Message is not modified"):
@@ -232,34 +292,67 @@ class BusyStatusMessage:
         minutes, seconds = divmod(elapsed_seconds, 60)
         bot_language = (self.config or {}).get("bot_language", "en")
         elapsed_label = localized_text("busy_status_elapsed", bot_language)
-        header = f"{self.description}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
-        plan_lines = await self._plan_lines()
+        tasks = await self._fetch_plan_tasks()
+        compact_step, plan_lines = self._format_plan_progress(tasks)
+        if compact_step:
+            header = f"{compact_step}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
+        else:
+            header = f"{self.description}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
         if not plan_lines:
             return header
         return header + f"\n\n📋 {localized_text('busy_status_plan', bot_language)}:\n" + "\n".join(plan_lines)
 
-    async def _plan_lines(self) -> list[str]:
+    async def _fetch_plan_tasks(self) -> list[dict]:
         provider = self.plan_provider
         if not callable(provider):
             return []
         try:
             # Провайдер плана читает SQLite синхронно — не блокируем event loop
-            tasks = await asyncio.to_thread(provider) or []
+            raw_tasks = await asyncio.to_thread(provider) or []
         except Exception as exc:
             logging.debug("plan_provider raised error=%s", log_exception_shape(exc))
             return []
+        return [
+            task for task in raw_tasks
+            if isinstance(task, dict) and str(task.get("content") or "").strip()
+        ]
+
+    @staticmethod
+    def _format_plan_progress(tasks: list[dict]) -> tuple[str | None, list[str]]:
+        if not tasks:
+            return None, []
         lines: list[str] = []
+        completed_count = 0
+        active_content: str | None = None
+        first_pending_content: str | None = None
         for task in tasks:
-            if not isinstance(task, dict):
-                continue
             status = str(task.get("status") or "pending")
             icon = _PLAN_STATUS_ICONS.get(status, "•")
             content = str(task.get("content") or "").strip()
-            if not content:
-                continue
+            if status == "completed":
+                completed_count += 1
+            elif status == "in_progress" and active_content is None:
+                active_content = content
+            elif status == "pending" and first_pending_content is None:
+                first_pending_content = content
             task_id = str(task.get("id") or "").strip()
             prefix = f"{icon} {task_id}. " if task_id else f"{icon} "
             lines.append(prefix + content)
+
+        total = len(tasks)
+        title = active_content or first_pending_content
+        if title:
+            short_title = title if len(title) <= 80 else title[:79].rstrip()
+            suffix = "" if short_title.endswith(("…", "...")) else "…"
+            step_num = min(completed_count + 1, total)
+            compact_step = f"⏳ Шаг {step_num}/{total}: {short_title}{suffix}"
+        else:
+            compact_step = f"✅ Шаг {completed_count}/{total}"
+        return compact_step, lines
+
+    async def _plan_lines(self) -> list[str]:
+        tasks = await self._fetch_plan_tasks()
+        _, lines = self._format_plan_progress(tasks)
         return lines
 
 def get_stream_cutoff_values(update: Update, content: str) -> int:
@@ -580,9 +673,9 @@ async def wrap_with_indicator(update: Update, context: CallbackContext, coroutin
                     break
             
             return await task
-    except asyncio.TimeoutError:
+    except asyncio.TimeoutError as exc:
         task.cancel()
-        raise telegram.error.TimedOut("Operation timed out")
+        raise telegram.error.TimedOut("Operation timed out") from exc
     except Exception as e:
         task.cancel()
         raise e
@@ -824,20 +917,30 @@ async def get_remaining_budget_async(config, usage, update: Update, is_inline=Fa
     user_id, name = _budget_user_and_name(update, is_inline)
     if user_id is None:
         return 0.0
-    if user_id not in usage:
-        # Создание трекера (DDL + импорт legacy JSON) остаётся синхронным --
-        # см. "Риски", это разовая операция на процесс/пользователя.
-        usage[user_id] = make_usage_tracker(config, user_id, name)
+    user_tracker = usage.get(user_id)
+    if user_tracker is None:
+        created = await asyncio.to_thread(make_usage_tracker, config, user_id, name)
+        user_tracker = usage.get(user_id)
+        if user_tracker is None:
+            usage[user_id] = created
+            user_tracker = created
 
     user_budget = get_user_budget(config, user_id)
     budget_period = config['budget_period']
     if user_budget is not None:
-        current_cost = await usage[user_id].get_current_cost_async()
+        current_cost = await user_tracker.get_current_cost_async()
         return user_budget - current_cost[_BUDGET_COST_MAP.get(budget_period, "cost_month")]
 
-    if 'guests' not in usage:
-        usage['guests'] = make_usage_tracker(config, 'guests', 'all guest users in group chats')
-    current_cost = await usage['guests'].get_current_cost_async()
+    guest_tracker = usage.get('guests')
+    if guest_tracker is None:
+        created_guest = await asyncio.to_thread(
+            make_usage_tracker, config, 'guests', 'all guest users in group chats'
+        )
+        guest_tracker = usage.get('guests')
+        if guest_tracker is None:
+            usage['guests'] = created_guest
+            guest_tracker = created_guest
+    current_cost = await guest_tracker.get_current_cost_async()
     return config['guest_budget'] - current_cost[_BUDGET_COST_MAP.get(budget_period, "cost_month")]
 
 async def is_within_budget_async(config, usage, update: Update, is_inline=False) -> bool:

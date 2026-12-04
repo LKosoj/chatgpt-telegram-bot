@@ -10,6 +10,7 @@ import traceback
 import uuid
 from urllib.parse import urlsplit
 
+from .env_utils import build_safe_subprocess_env
 from .runtime_paths import (
     ensure_runtime_dir,
     runtime_data_dir,
@@ -17,6 +18,9 @@ from .runtime_paths import (
     runtime_path,
     runtime_plots_dir,
 )
+
+logger = logging.getLogger(__name__)
+PLANTUML_TIMEOUT_SECONDS = 60
 
 
 def _escape_html(value) -> str:
@@ -624,7 +628,7 @@ class HTMLVisualizer:
             return '\n'.join(html)
             
         except Exception as e:
-            print(f"Ошибка при создании HTML-контейнера для mermaid диаграммы: {str(e)}")
+            logger.error("Ошибка при создании HTML-контейнера для mermaid диаграммы: %s", e)
             return f'<div class="mermaid">{_escape_html(mermaid_code)}</div>'
     
     def advanced_visualization(self, result, session_id, show=False):
@@ -649,12 +653,12 @@ class HTMLVisualizer:
             md_files = []
             if os.path.exists(plots_dir):
                 md_files = [f for f in os.listdir(plots_dir) if f'{session_id}' in f and f.endswith('.md')]
-                print(f"Найдено {len(md_files)} MD файлов: {md_files}")
+                logger.debug("Найдено %d MD файлов: %s", len(md_files), md_files)
                 # Сортируем файлы по времени создания
                 md_files = self._sort_files_by_creation_time(md_files, plots_dir)
 
             # Обрабатываем каждый MD файл
-            for i, md_file in enumerate(md_files, 1):
+            for _i, md_file in enumerate(md_files, 1):
                 md_path = os.path.join(plots_dir, md_file)
                 try:
                     # Получаем дату создания файла
@@ -672,8 +676,7 @@ class HTMLVisualizer:
                         result.append(md_content)
                         result.append('')
                 except Exception as e:
-                    logging.error(f"Ошибка при обработке MD файла {md_file}: {str(e)}")
-                    print(f"Ошибка при обработке MD файла {md_file}: {str(e)}")
+                    logger.error("Ошибка при обработке MD файла %s: %s", md_file, e)
                     continue
 
             # Сначала обрабатываем встроенные диаграммы (важно сделать это до преобразования в HTML)
@@ -1063,7 +1066,7 @@ class HTMLVisualizer:
                 
                 processed_result = processed_result.replace("\\n", "\n").replace("\\'", "'").replace("\\\\n", "\n")
             except Exception as e:
-                print(f"____Ошибка при обработке результата: {e}", traceback.format_exc())
+                logger.error("Ошибка при обработке результата: %s\n%s", e, traceback.format_exc())
                         
             # Добавляем результаты с поддержкой markdown
             html_content.extend([
@@ -1077,7 +1080,7 @@ class HTMLVisualizer:
             mermaid_files = []
             if os.path.exists(plots_dir):
                 mermaid_files = [f for f in os.listdir(plots_dir) if f'{session_id}' in f and f.endswith('.mermaid')]
-                print(f"Найдено {len(mermaid_files)} mermaid файлов: {mermaid_files}")
+                logger.debug("Найдено %d mermaid файлов: %s", len(mermaid_files), mermaid_files)
                 # Сортируем файлы по времени создания
                 mermaid_files = self._sort_files_by_creation_time(mermaid_files, plots_dir)
             
@@ -1161,8 +1164,7 @@ class HTMLVisualizer:
                         ])
                         logging.warning(f"Использован запасной метод отображения для файла {mermaid_file}")
                 except Exception as e:
-                    logging.error(f"Ошибка при обработке файла mermaid {mermaid_file}: {str(e)}")
-                    print(f"Ошибка при обработке файла mermaid {mermaid_file}: {str(e)}")
+                    logger.error("Ошибка при обработке файла mermaid %s: %s", mermaid_file, e)
                     continue
 
             # Получаем список всех UML файлов
@@ -1670,8 +1672,7 @@ class HTMLVisualizer:
             return str(output_path)
             
         except Exception as e:
-            print(f"Ошибка при создании HTML-страницы: {str(e)}")
-            logging.error(f"Ошибка при создании HTML-страницы: {str(e)}")
+            logger.error("Ошибка при создании HTML-страницы: %s", e)
             return None
         finally:
             self.clean_data(session_id)
@@ -1696,29 +1697,29 @@ class HTMLVisualizer:
                 file_name = os.path.join(plots_dir, file_name)
                 # Запускаем PlantUML для генерации изображения
                 try:
-                    result = subprocess.run(['java', '-jar', self.plantuml_jar, '-tpng', file_name], 
-                                            capture_output=True, text=True, check=False)
-                    
-                    # Пытаемся исправить ошибки до 3 раз
-                    attempts = 0
-                    max_attempts = 3
-                    
-                    while result.returncode != 0 and attempts < max_attempts:
-                        attempts += 1
-                        logging.error(f"Ошибка при генерации PlantUML изображения для {file_name} (попытка {attempts}/{max_attempts}): "
-                                    f"{result.stderr}")
-                        print(f"Ошибка при генерации PlantUML (попытка {attempts}/{max_attempts}): {result.stderr}")
-                        
-                        logging.error("Автоисправление PlantUML отключено для синхронного HTMLVisualizer")
-                        break
-                    
-                    if result.returncode != 0 and attempts >= max_attempts:
-                        logging.error(f"Не удалось исправить ошибки в PlantUML после {max_attempts} попыток для {file_name}")
-                        print(f"Не удалось исправить ошибки в PlantUML после {max_attempts} попыток")
-                            
+                    result = subprocess.run(
+                        ['java', '-jar', self.plantuml_jar, '-tpng', file_name],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                        timeout=PLANTUML_TIMEOUT_SECONDS,
+                        env=build_safe_subprocess_env(),
+                    )
+                    if result.returncode != 0:
+                        logger.error(
+                            "Ошибка при генерации PlantUML изображения для %s (код %s): %s",
+                            file_name,
+                            result.returncode,
+                            result.stderr,
+                        )
+                except subprocess.TimeoutExpired:
+                    logger.error(
+                        "Таймаут генерации PlantUML изображения для %s после %s сек",
+                        file_name,
+                        PLANTUML_TIMEOUT_SECONDS,
+                    )
                 except Exception as e:
-                    logging.error(f"Исключение при вызове PlantUML для {file_name}: {str(e)}")
-                    print(f"Исключение при вызове PlantUML: {str(e)}")
+                    logger.error("Исключение при вызове PlantUML для %s: %s", file_name, e)
                 
                 # Удаляем временный файл с кодом
                 #os.remove(file_name)
@@ -1756,7 +1757,7 @@ class HTMLVisualizer:
             ]
             
             mermaid_count = 0
-            print(f"Анализ текста длиной {len(result_str)} символов на наличие mermaid-диаграмм")
+            logger.debug("Анализ текста длиной %d символов на наличие mermaid-диаграмм", len(result_str))
             
             # Словарь для хранения обнаруженных диаграмм и их плейсхолдеров
             mermaid_blocks = {}
@@ -1767,7 +1768,7 @@ class HTMLVisualizer:
                 try:
                     # Находим все совпадения
                     matches = list(re.finditer(pattern, processed_text, re.DOTALL))
-                    for i, match_obj in enumerate(matches):
+                    for _i, match_obj in enumerate(matches):
                         try:
                             # Получаем оригинальный код диаграммы
                             mermaid_code = match_obj.group(1).strip()
@@ -1775,14 +1776,14 @@ class HTMLVisualizer:
                             
                             if "Here is the final answer" in mermaid_code:
                                 # Удаляем диаграмму, если она содержит "Here is the final answer"
-                                print("Удаляем диаграмму, если она содержит 'Here is the final answer'")
+                                logger.debug("Удаляем диаграмму, если она содержит 'Here is the final answer'")
                                 processed_text = processed_text.replace(full_match, "")
                                 continue
                             
                             # Выводим обнаруженный код для отладки
                             pattern_type = "markdown" if "```mermaid" in pattern or "(?:^|\n)mermaid" in pattern else "HTML"
-                            print(f"Найден блок Mermaid кода ({pattern_type}):")
-                            print(f"---START---\n{mermaid_code[:100]}...\n---END---")
+                            logger.debug("Найден блок Mermaid кода (%s):", pattern_type)
+                            logger.debug("---START---\n%s...\n---END---", mermaid_code[:100])
                             
                             # Создаем уникальный плейсхолдер для этой диаграммы
                             placeholder = f"MERMAID-PLACEHOLDER-{mermaid_count}"
@@ -1841,19 +1842,14 @@ class HTMLVisualizer:
                     )
             
             if mermaid_count > 0:
-                print(f"Обнаружено и обработано {mermaid_count} Mermaid диаграмм")
-                logging.info(f"Обнаружено и обработано {mermaid_count} Mermaid диаграмм")
-                
+                logger.info("Обнаружено и обработано %d Mermaid диаграмм", mermaid_count)
             else:
-                print("Mermaid диаграммы не обнаружены")
-                logging.info("Mermaid диаграммы не обнаружены")
+                logger.info("Mermaid диаграммы не обнаружены")
 
             if isinstance(original_result, list):
                 return [html_result]
             return html_result
 
         except Exception as e:
-            print(f"Ошибка при обработке Mermaid диаграмм: {str(e)}")
-            logging.error(f"Ошибка при обработке Mermaid диаграмм: {str(e)}")
-            traceback.print_exc()  # Добавляем полный стек-трейс для отладки
+            logger.error("Ошибка при обработке Mermaid диаграмм: %s", e, exc_info=True)
             return result

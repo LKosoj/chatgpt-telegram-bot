@@ -381,7 +381,7 @@ def safe_urlopen(
     # instance itself in http_error_302 (self.max_redirections), not from the
     # OpenerDirector, so the limit has to be set on the handler.
     validating_handler = _Validating()
-    setattr(validating_handler, "max_redirections", max_redirects)
+    validating_handler.max_redirections = max_redirects
     opener = urllib.request.build_opener(
         _PinnedHTTPHandler(), _PinnedHTTPSHandler(), validating_handler
     )

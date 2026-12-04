@@ -8,14 +8,12 @@ recorded call names come from the genuine code path.
 """
 import asyncio
 import importlib.util
-import io
 import sys
 import types
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from PIL import Image
 
 _INSERTED_MODULES = []
 

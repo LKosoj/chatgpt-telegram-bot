@@ -423,7 +423,7 @@ async def test_vision_media_group_3_photos_registers_each_with_own_short_id(tmp_
     files = db.list_session_files(session_id)
     assert [f["short_id"] for f in files] == ["F1", "F2", "F3"]
     assert [f["telegram_file_id"] for f in files] == ["album_f1", "album_f2", "album_f3"]
-    for f, fid in zip(files, ["album_f1", "album_f2", "album_f3"]):
+    for f, fid in zip(files, ["album_f1", "album_f2", "album_f3"], strict=True):
         assert f["kind"] == "image"
         assert f["origin"] == "user_upload"
         assert Path(f["local_path"]).read_bytes() == payloads[fid]

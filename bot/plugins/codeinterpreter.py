@@ -23,6 +23,7 @@ import httpx
 from .background import BackgroundTask
 from .plugin import Plugin
 from .. import net_safety
+from ..env_utils import build_safe_subprocess_env
 from ..runtime_paths import (
     ensure_runtime_dir,
     runtime_data_dir,
@@ -849,13 +850,16 @@ class CodeInterpreterPlugin(Plugin):
         tmp_dir = run_dir / "tmp"
         tmp_dir.mkdir(parents=True, exist_ok=True)
         python_alias_dir = self._ensure_python_alias_dir()
-        return {
-            "PATH": f"{python_alias_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
-            "HOME": str(run_dir),
-            "TMPDIR": str(tmp_dir),
-            "MPLBACKEND": "Agg",
-            "PYTHONUNBUFFERED": "1",
-        }
+        return build_safe_subprocess_env(
+            {
+                "PATH": f"{python_alias_dir}{os.pathsep}/usr/local/bin:/usr/bin:/bin",
+                "HOME": str(run_dir),
+                "TMPDIR": str(tmp_dir),
+                "MPLBACKEND": "Agg",
+                "PYTHONUNBUFFERED": "1",
+            },
+            inherit_keys=(),
+        )
 
     @async_handle_exceptions
     async def debug_code(self, code, error_message, add_prompt, session_id):

@@ -1044,6 +1044,8 @@ class MCPServerPlugin(Plugin):
             {
                 "command": "mcp_servers",
                 "description": self.t("mcp_servers_command_description"),
-                "handler": self.handle_mcp_servers_command
+                "handler": self.handle_mcp_servers_command,
+                "handler_kwargs": {},
+                "add_to_menu": True,
             }
         ]

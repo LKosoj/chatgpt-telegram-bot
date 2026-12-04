@@ -25,6 +25,7 @@ import os
 from collections import OrderedDict
 from collections.abc import MutableMapping
 from dataclasses import dataclass, field
+from typing import Any
 
 _UNSET = object()  # sentinel: "this field was never assigned", distinct from a real None
 
@@ -58,6 +59,7 @@ class ConversationState:
     gate_fired: bool = False
     last_summary_at: int | None = None
     message_seq: int = 0
+    tool_routing: Any = None
     evict_pending: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

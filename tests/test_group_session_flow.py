@@ -308,7 +308,7 @@ async def test_group_prompt_selection_uses_group_conversation_key_for_session_db
     bot.db.create_session.assert_called_once_with(
         user_id=-100123,
         max_sessions=5,
-        openai_helper=bot.openai,
+        default_model=None,
         prune_old_sessions=False,
     )
     bot.db.save_conversation_context.assert_called_once()
@@ -340,7 +340,7 @@ async def test_group_session_new_uses_group_key_and_lowercase_max_sessions_confi
     bot.db.create_session.assert_called_once_with(
         user_id=-100123,
         max_sessions=3,
-        openai_helper=bot.openai,
+        default_model=None,
         prune_old_sessions=False,
     )
     bot.openai.reset_chat_history.assert_called_once_with(
@@ -378,13 +378,13 @@ async def test_group_session_delete_uses_group_conversation_key():
     bot.db.delete_session.assert_called_once_with(
         -100123,
         "session-2",
-        openai_helper=bot.openai,
+        default_model=None,
     )
     bot.db.get_active_session_id.assert_called_once_with(-100123)
     bot.db.get_conversation_context.assert_called_once_with(
         -100123,
         "session-active",
-        openai_helper=bot.openai,
+        default_model=None,
     )
 
 
@@ -413,7 +413,7 @@ async def test_group_session_delete_continues_when_hook_dispatch_fails():
     bot.db.delete_session.assert_called_once_with(
         -100123,
         "session-2",
-        openai_helper=bot.openai,
+        default_model=None,
     )
 
 
@@ -517,7 +517,7 @@ async def test_group_session_new_prunes_old_sessions_after_hindsight_enqueue():
     bot.db.create_session.assert_called_once_with(
         user_id=-100123,
         max_sessions=3,
-        openai_helper=bot.openai,
+        default_model=None,
         prune_old_sessions=False,
     )
     bot.openai.reset_chat_history.assert_called_once_with(

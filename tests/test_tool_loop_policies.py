@@ -128,6 +128,7 @@ def test_concrete_plugins_declare_dangerous_tools():
         "run_skill_script",
         "run_skill_agent",
         "deliver_to_user",
+        "run_subagents",
     }.issubset(AgentToolsPlugin.dangerous_tools)
 
 

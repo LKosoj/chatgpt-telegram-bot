@@ -8,8 +8,10 @@ import asyncio
 import uuid
 import time
 import inspect
+from collections import deque
 from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, cast
 from datetime import datetime as dt
 
@@ -18,7 +20,7 @@ if TYPE_CHECKING:
 
 from functools import lru_cache
 import json
-import httpx2
+import httpx
 
 from .tool_result import artifact_entries_from_tool_response, tool_result_content
 from .utils import (
@@ -26,7 +28,6 @@ from .utils import (
     encode_image,
     escape_markdown,
     log_exception_shape,
-    log_json_shape,
     log_value_shape,
 )
 from .plugin_manager import PluginManager
@@ -52,7 +53,6 @@ from .context_compaction import (
 )
 from .media_service import (
     MediaService,
-    TTS_OPTIONS_CACHE_SECONDS,
     cache_is_fresh,
     extract_option_ids,
     is_tts_model_id,
@@ -79,7 +79,7 @@ from .chat_response_utils import (
     response_prompt_completion_tokens as _response_prompt_completion_tokens,
     response_total_tokens as _response_total_tokens,
 )
-from .ai_events import AIRunEnd, AIToolCall, event_to_log_dict
+from .ai_events import AIRunEnd, event_to_log_dict
 from .ai_provider import AIProvider, ProviderBadRequestError, ProviderRateLimitError
 from .ai_providers.openai_compatible import (
     OpenAICompatibleProvider,
@@ -124,6 +124,9 @@ _CHAT_STATE_SCOPE_KEY = ContextVar("openai_helper_chat_state_scope_key", default
 _TURN_STATS: ContextVar[Optional[dict]] = ContextVar("openai_turn_stats", default=None)
 _SUPPRESS_AUTO_USAGE_RECORDING: ContextVar[bool] = ContextVar("openai_helper_suppress_auto_usage", default=False)
 _USAGE_CONTEXT: ContextVar[Optional[tuple[Any, Optional[str]]]] = ContextVar("openai_helper_usage_context", default=None)
+_STREAM_USAGE_ACCUMULATOR: ContextVar[Optional[dict[str, Any]]] = ContextVar(
+    "openai_helper_stream_usage_accumulator", default=None
+)
 USAGE_SOURCES = frozenset({"chat", "vision", "subagent", "cron", "hindsight", "plugin", "utility"})
 
 
@@ -154,57 +157,179 @@ def _extract_usage_counts(usage: Any) -> tuple[int | None, int | None, int | Non
     return prompt_tokens, completion_tokens, total_tokens
 
 
+def _make_stream_chunk(
+    *,
+    content: str | None = None,
+    reasoning_content: str | None = None,
+    tool_calls: list[Any] | None = None,
+    finish_reason: str | None = None,
+    usage: Any = None,
+    has_choice: bool = True,
+) -> Any:
+    if not has_choice:
+        return SimpleNamespace(choices=[], usage=usage)
+    delta = SimpleNamespace(
+        content=content,
+        reasoning_content=reasoning_content,
+        tool_calls=tool_calls,
+    )
+    choice = SimpleNamespace(
+        delta=delta,
+        finish_reason=finish_reason,
+    )
+    return SimpleNamespace(choices=[choice], usage=usage)
+
+
 class _AIProviderStreamProxy:
-    def __init__(self, raw_response: Any, *, kind: str, provider: str, session_logger: Any, offered_tool_names):
-        self._raw_response = raw_response
+    def __init__(
+        self,
+        events: Any,
+        *,
+        kind: str,
+        provider: str,
+        session_logger: Any,
+        offered_tool_names,
+        initial_events: list[Any] | None = None,
+    ):
+        self._events = events
         self._kind = kind
         self._provider = provider
         self._session_logger = session_logger
         self.offered_tool_names = offered_tool_names
         self._iterator = None
+        self._pending_events = deque(initial_events or ())
+        self._pending_chunks: deque[Any] = deque()
         self._completed = False
-        from .ai_providers.openai_compatible import OpenAIStreamEventRecorder
-
-        self._recorder = OpenAIStreamEventRecorder()
+        self._text_chars = 0
+        self._emitted_text = False
+        self._tool_call_count = 0
+        self._error_count = 0
+        self._finish_reason: str | None = None
+        self.usage: Any = None
 
     def __aiter__(self):
         if self._iterator is None:
-            self._iterator = self._raw_response.__aiter__()
+            self._iterator = self._events.__aiter__()
         return self
 
     def _record(self, event: dict[str, Any]) -> None:
         if self._session_logger is not None and get_trace() is not None:
             self._session_logger.record(event)
 
+    def _convert_event(self, event: Any) -> list[Any]:
+        from .ai_events import (
+            AIProviderError,
+            AIResponseEnd,
+            AIResponseStart,
+            AITextDelta,
+            AIThinkingDelta,
+            AIToolCallReceived,
+            event_to_log_dict,
+        )
+        from .ai_provider import ProviderStreamError
+
+        if is_direct_result(event):
+            return [event]
+        if isinstance(event, AIResponseStart):
+            return []
+        if isinstance(event, AITextDelta):
+            if event.delta:
+                self._text_chars += len(event.delta)
+                self._emitted_text = True
+                return [_make_stream_chunk(content=event.delta)]
+            return []
+        if isinstance(event, AIThinkingDelta):
+            if event.delta:
+                return [_make_stream_chunk(reasoning_content=event.delta)]
+            return []
+        if isinstance(event, AIToolCallReceived):
+            tc = event.tool_call
+            idx = self._tool_call_count
+            self._tool_call_count += 1
+            tc_delta = SimpleNamespace(
+                index=idx,
+                id=tc.id,
+                function=SimpleNamespace(
+                    name=tc.model_name or tc.name,
+                    arguments=tc.arguments,
+                ),
+            )
+            return [_make_stream_chunk(tool_calls=[tc_delta])]
+        if isinstance(event, AIProviderError):
+            self._error_count += 1
+            self._record(event_to_log_dict(event))
+            if not event.recoverable:
+                raise ProviderStreamError(event.message)
+            return []
+        if isinstance(event, AIResponseEnd):
+            chunks: list[Any] = []
+            if event.finish_reason is not None:
+                self._finish_reason = event.finish_reason
+            if event.usage is not None:
+                self.usage = event.usage
+            if event.message is not None:
+                if not self._emitted_text and event.message.content:
+                    self._text_chars += len(event.message.content)
+                    self._emitted_text = True
+                    chunks.append(_make_stream_chunk(content=event.message.content))
+                if self._tool_call_count == 0 and event.message.tool_calls:
+                    for tc in event.message.tool_calls:
+                        idx = self._tool_call_count
+                        self._tool_call_count += 1
+                        tc_delta = SimpleNamespace(
+                            index=idx,
+                            id=tc.id,
+                            function=SimpleNamespace(
+                                name=tc.model_name or tc.name,
+                                arguments=tc.arguments,
+                            ),
+                        )
+                        chunks.append(_make_stream_chunk(tool_calls=[tc_delta]))
+            if event.finish_reason is not None:
+                chunks.append(_make_stream_chunk(finish_reason=event.finish_reason))
+            if event.usage is not None:
+                chunks.append(_make_stream_chunk(has_choice=False, usage=event.usage))
+            return chunks
+        return []
+
     async def __anext__(self):
         from .ai_events import AIProviderError, event_to_log_dict
 
         if self._iterator is None:
-            self._iterator = self._raw_response.__aiter__()
-        try:
-            chunk = await self._iterator.__anext__()
-        except StopAsyncIteration:
-            self.record_completed()
-            raise
-        except Exception as exc:
-            self._record(event_to_log_dict(AIProviderError(
-                message=str(exc),
-                recoverable=False,
-                data={
-                    "kind": self._kind,
-                    "provider": self._provider,
-                },
-            )))
-            raise
-        self._recorder.record_chunk(chunk)
-        return chunk
+            self._iterator = self._events.__aiter__()
+        while True:
+            if self._pending_chunks:
+                return self._pending_chunks.popleft()
+            if self._pending_events:
+                event = self._pending_events.popleft()
+            else:
+                try:
+                    event = await self._iterator.__anext__()
+                except StopAsyncIteration:
+                    self.record_completed()
+                    raise
+                except Exception as exc:
+                    self._error_count += 1
+                    self._record(event_to_log_dict(AIProviderError(
+                        message=str(exc),
+                        recoverable=False,
+                        data={
+                            "kind": self._kind,
+                            "provider": self._provider,
+                        },
+                    )))
+                    raise
+            chunks = self._convert_event(event)
+            if chunks:
+                self._pending_chunks.extend(chunks)
+                return self._pending_chunks.popleft()
 
     async def aclose(self) -> None:
         close = None
         if self._iterator is not None:
             close = getattr(self._iterator, "aclose", None)
         if close is None:
-            close = getattr(self._raw_response, "aclose", None)
+            close = getattr(self._events, "aclose", None)
         if callable(close):
             result = close()
             if inspect.isawaitable(result):
@@ -214,15 +339,14 @@ class _AIProviderStreamProxy:
         if self._completed:
             return
         self._completed = True
-        tool_calls = self._recorder.tool_calls()
         self._record({
             "type": "ai_provider_response",
             "kind": self._kind,
             "provider": self._provider,
-            "text_chars": len("".join(self._recorder.content_parts)),
-            "tool_call_count": len(tool_calls),
-            "error_count": 0,
-            "finish_reason": self._recorder.finish_reason,
+            "text_chars": self._text_chars,
+            "tool_call_count": self._tool_call_count,
+            "error_count": self._error_count,
+            "finish_reason": self._finish_reason,
         })
 
 
@@ -303,7 +427,7 @@ class OpenAIHelper:
         :param provider: Optional custom AIProvider instance
         """
         proxy = config.get('proxy') or None
-        self._http_client = httpx2.AsyncClient(proxy=proxy)
+        self._http_client = httpx.AsyncClient(proxy=proxy)
 
         self.api_key = config['api_key']
         self.client = build_openai_client(config, self._http_client)
@@ -332,7 +456,6 @@ class OpenAIHelper:
         # _gate_fired/_last_summary_at.
         self._chat_states = ChatStateRegistry()
         self._steering_queue = SteeringQueue()
-        self._chat_request_tool_routing: dict[Any, Any] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._media_service: MediaService | None = None
         self.bot: Bot | None = None
@@ -531,6 +654,8 @@ class OpenAIHelper:
         kwargs["extra_headers"] = (
             extra_headers if extra_headers is not None else {"X-Title": "tgBot"}
         )
+        if stream and self.config.get("stream_include_usage") and "stream_options" not in extra:
+            kwargs["stream_options"] = {"include_usage": True}
         if extra:
             kwargs.update(extra)
         usage_kwargs: dict[str, Any] = {}
@@ -711,8 +836,79 @@ class OpenAIHelper:
         last_usage = None
         final_tool_calls = None
         received_tool_calls = []
+        recorded_stream_usage = False
+        telemetry_finalized = False
+
+        async def _finalize_telemetry() -> None:
+            nonlocal telemetry_finalized
+            if telemetry_finalized:
+                return
+            telemetry_finalized = True
+            duration_ms = int((time.monotonic() - start) * 1000)
+            if trace is None:
+                bg_user_id, bg_source = self._resolve_usage_attribution(
+                    kind=kind, usage_user_id=usage_user_id, usage_source=usage_source,
+                )
+                p_tok, c_tok, t_tok = _extract_usage_counts(last_usage)
+                logger.info(
+                    "LLM request completed background=True kind=%s model=%s user_id=%s source=%s "
+                    "prompt_tokens=%s completion_tokens=%s total_tokens=%s duration_ms=%d",
+                    kind,
+                    kwargs.get('model'),
+                    bg_user_id,
+                    bg_source,
+                    p_tok,
+                    c_tok,
+                    t_tok,
+                    duration_ms,
+                )
+            else:
+                logger.info(
+                    "LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
+                    trace.turn_id,
+                    kind,
+                    kwargs.get('model'),
+                    duration_ms,
+                )
+            stats = _TURN_STATS.get()
+            if stats is not None:
+                stats['round_trips'] += 1
+                stats['llm_ms'] += duration_ms
+            if slog is not None and get_trace() is not None:
+                tcs = final_tool_calls if final_tool_calls is not None else tuple(received_tool_calls)
+                call_event = {
+                    'type': 'llm_call',
+                    'kind': kind,
+                    'model': kwargs.get('model'),
+                    'duration_ms': duration_ms,
+                    'stream': bool(kwargs.get('stream')),
+                    'prompt_tokens': getattr(last_usage, 'prompt_tokens', None) if last_usage is not None else None,
+                    'completion_tokens': getattr(last_usage, 'completion_tokens', None) if last_usage is not None else None,
+                    'total_tokens': getattr(last_usage, 'total_tokens', None) if last_usage is not None else None,
+                    'finish_reason': first_finish_reason,
+                    'tools_count': len(kwargs.get('tools') or []),
+                    'tool_calls_returned': len(tcs) if tcs else 0,
+                    'response_tool_calls': [
+                        {
+                            'tool_call_id': getattr(tc, 'id', None),
+                            'name': getattr(tc, 'name', None),
+                            'arguments': getattr(tc, 'arguments', None),
+                        }
+                        for tc in tcs
+                    ] if tcs else [],
+                }
+                slog.record(call_event)
+            await self._maybe_record_usage(
+                kind=kind,
+                model=kwargs.get('model'),
+                usage=last_usage,
+                usage_user_id=usage_user_id,
+                usage_source=usage_source,
+            )
+
+        provider_stream = self._provider.stream_response(request)
         try:
-            async for event in self._provider.stream_response(request):
+            async for event in provider_stream:
                 if isinstance(event, AIToolCallReceived):
                     received_tool_calls.append(event.tool_call)
                 elif isinstance(event, AIResponseEnd):
@@ -722,6 +918,29 @@ class OpenAIHelper:
                         last_usage = event.usage
                     if final_tool_calls is None and event.message is not None and event.message.tool_calls:
                         final_tool_calls = event.message.tool_calls
+                    if kwargs.get("stream") and not recorded_stream_usage:
+                        acc = _STREAM_USAGE_ACCUMULATOR.get()
+                        if acc is not None:
+                            recorded_stream_usage = True
+                            acc["rounds"] += 1
+                            usage = event.usage
+                            if usage is not None:
+                                total = usage.total_tokens or 0
+                                if (
+                                    not total
+                                    and usage.prompt_tokens is not None
+                                    and usage.completion_tokens is not None
+                                ):
+                                    total = usage.prompt_tokens + usage.completion_tokens
+                                if total:
+                                    acc["tokens"].append(int(total))
+                                if usage.prompt_tokens is not None and usage.completion_tokens is not None:
+                                    acc["splits"].append({
+                                        "prompt": int(usage.prompt_tokens),
+                                        "completion": int(usage.completion_tokens),
+                                    })
+                    if kwargs.get("stream"):
+                        await _finalize_telemetry()
                 yield event
         except Exception as exc:
             duration_ms = int((time.monotonic() - start) * 1000)
@@ -756,67 +975,13 @@ class OpenAIHelper:
                     'payload': kwargs,
                 })
             raise
-        duration_ms = int((time.monotonic() - start) * 1000)
-        if trace is None:
-            bg_user_id, bg_source = self._resolve_usage_attribution(
-                kind=kind, usage_user_id=usage_user_id, usage_source=usage_source,
-            )
-            p_tok, c_tok, t_tok = _extract_usage_counts(last_usage)
-            logger.info(
-                "LLM request completed background=True kind=%s model=%s user_id=%s source=%s "
-                "prompt_tokens=%s completion_tokens=%s total_tokens=%s duration_ms=%d",
-                kind,
-                kwargs.get('model'),
-                bg_user_id,
-                bg_source,
-                p_tok,
-                c_tok,
-                t_tok,
-                duration_ms,
-            )
-        else:
-            logger.info(
-                "LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
-                trace.turn_id,
-                kind,
-                kwargs.get('model'),
-                duration_ms,
-            )
-        stats = _TURN_STATS.get()
-        if stats is not None:
-            stats['round_trips'] += 1
-            stats['llm_ms'] += duration_ms
-        if slog is not None and get_trace() is not None:
-            tcs = final_tool_calls if final_tool_calls is not None else tuple(received_tool_calls)
-            event = {
-                'type': 'llm_call',
-                'kind': kind,
-                'model': kwargs.get('model'),
-                'duration_ms': duration_ms,
-                'stream': bool(kwargs.get('stream')),
-                'prompt_tokens': getattr(last_usage, 'prompt_tokens', None) if last_usage is not None else None,
-                'completion_tokens': getattr(last_usage, 'completion_tokens', None) if last_usage is not None else None,
-                'total_tokens': getattr(last_usage, 'total_tokens', None) if last_usage is not None else None,
-                'finish_reason': first_finish_reason,
-                'tools_count': len(kwargs.get('tools') or []),
-                'tool_calls_returned': len(tcs) if tcs else 0,
-                'response_tool_calls': [
-                    {
-                        'tool_call_id': getattr(tc, 'id', None),
-                        'name': getattr(tc, 'name', None),
-                        'arguments': getattr(tc, 'arguments', None),
-                    }
-                    for tc in tcs
-                ] if tcs else [],
-            }
-            slog.record(event)
-        await self._maybe_record_usage(
-            kind=kind,
-            model=kwargs.get('model'),
-            usage=last_usage,
-            usage_user_id=usage_user_id,
-            usage_source=usage_source,
-        )
+        finally:
+            aclose = getattr(provider_stream, "aclose", None)
+            if callable(aclose):
+                result = aclose()
+                if inspect.isawaitable(result):
+                    await result
+        await _finalize_telemetry()
 
     async def _timed_create_via_ai_provider(self, *, kind, usage_user_id=None, usage_source=None, **kwargs):
         from dataclasses import replace
@@ -844,12 +1009,50 @@ class OpenAIHelper:
         if usage_source is not None:
             usage_kwargs["usage_source"] = usage_source
         if kwargs.get("stream"):
-            try:
-                raw_response = await self._timed_create(
+            from .ai_events import AIResponseStart
+
+            if "_timed_create" in self.__dict__:
+                # Legacy test compatibility when helper._timed_create is monkeypatched.
+                from .ai_providers.openai_compatible import _streaming_events
+
+                try:
+                    raw_response = await self._timed_create(
+                        kind=kind,
+                        **usage_kwargs,
+                        **kwargs,
+                    )
+                except Exception as exc:
+                    if slog is not None and get_trace() is not None:
+                        slog.record(event_to_log_dict(AIProviderError(
+                            message=str(exc),
+                            recoverable=False,
+                            data={
+                                "kind": kind,
+                                "provider": provider_name,
+                            },
+                        )))
+                    raise
+                return _AIProviderStreamProxy(
+                    _streaming_events(raw_response),
                     kind=kind,
-                    **usage_kwargs,
-                    **kwargs,
+                    provider=provider_name,
+                    session_logger=slog,
+                    offered_tool_names=offered_tool_names,
                 )
+
+            event_stream = self._timed_provider_stream(
+                kind=kind,
+                request=request,
+                kwargs=kwargs,
+                **usage_kwargs,
+            )
+            initial_events: list[Any] = []
+            try:
+                first_event = await event_stream.__anext__()
+                if not isinstance(first_event, AIResponseStart):
+                    initial_events.append(first_event)
+            except StopAsyncIteration:
+                pass
             except Exception as exc:
                 if slog is not None and get_trace() is not None:
                     slog.record(event_to_log_dict(AIProviderError(
@@ -862,11 +1065,12 @@ class OpenAIHelper:
                     )))
                 raise
             return _AIProviderStreamProxy(
-                raw_response,
+                event_stream,
                 kind=kind,
                 provider=provider_name,
                 session_logger=slog,
                 offered_tool_names=offered_tool_names,
+                initial_events=initial_events,
             )
         try:
             provider_response = await collect_ai_response(
@@ -1341,172 +1545,21 @@ class OpenAIHelper:
         mode_prepared=False,
         **kwargs,
     ):
-        state_key = self._chat_state_key(chat_id)
-        # Reset per-request skills_agent gate flag so it doesn't persist
-        # across user-initiated requests.
-        self._gate_fired.pop(state_key, None)
-        plugins_used = ()
-        run_end_recorded = False
+        from .chat_run import ChatRun
 
-        def _record_run_end_once(reason: str) -> None:
-            nonlocal run_end_recorded
-            if not run_end_recorded:
-                run_end_recorded = True
-                self._record_run_end(reason)
-
-        try:
-            logger.info(f'Starting chat response stream for chat_id={chat_id}')
-            logger.info('Getting chat response from model')
-            try:
-                # Вызов с учетом возможного отсутствия session_id
-                response = await self._common_get_chat_response(
-                    chat_id,
-                    query,
-                    stream=True,
-                    session_id=session_id,
-                    user_id=user_id,
-                    mode_prepared=mode_prepared,
-                    **kwargs,
-                )
-            except Exception as e:
-                self._chat_request_extra_tokens.pop(state_key, None)
-                self._tool_routing_store().pop(state_key, None)
-                logger.error("Error getting chat response error=%s", type(e).__name__)
-                _record_run_end_once("error")
-                yield f"Error: {str(e)}", '0'
-                return
-
-            if session_id is None:
-                state = self._get_chat_states().peek(state_key)
-                if state is not None and state.session_id is not _UNSET:
-                    session_id = state.session_id
-
-            model_to_use = self._chat_request_models.get(state_key)
-            extra_tokens = self._chat_request_extra_tokens.pop(state_key, 0)
-            tool_routing = self._tool_routing_store().pop(state_key, None)
-            if self.config['enable_functions']:
-                try:
-                    allowed_plugins = (
-                        list(tool_routing.active_plugins)
-                        if tool_routing is not None
-                        else await self.resolve_allowed_plugins(chat_id, session_id, user_id)
-                    )
-                    response, plugins_used = await self._handle_function_call(
-                        chat_id,
-                        response,
-                        stream=True,
-                        allowed_plugins=allowed_plugins,
-                        user_id=user_id,
-                        request_context=request_context,
-                        model_to_use=model_to_use,
-                        tool_routing=tool_routing,
-                    )
-                    if is_direct_result(response):
-                        await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
-                        tokens_used = extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
-                        _record_run_end_once("direct_result")
-                        yield response, str(tokens_used)
-                        return
-                except Exception as e:
-                    logger.error("Error in function call error=%s", type(e).__name__)
-                    _record_run_end_once("error")
-                    yield f"Error in function call: {str(e)}", '0'
-                    return
-
-            answer = ''
-            stream_usage_split = None
-            think_filter = StreamingThinkTagFilter()
-
-            try:
-                async for chunk in response:
-                    if is_direct_result(chunk):
-                        await self.persist_conversation_for_direct_result(chat_id, session_id=session_id)
-                        direct_tokens = str(
-                            extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use)
-                        )
-                        _record_run_end_once("direct_result")
-                        yield chunk, direct_tokens
-                        return
-                    # With stream_options={'include_usage': True} the API ends
-                    # the stream with a choice-less chunk carrying the real
-                    # token counts. Read it before the has-choice filter drops it.
-                    chunk_split = _response_prompt_completion_tokens(chunk)
-                    if chunk_split is not None:
-                        stream_usage_split = chunk_split
-                    if not stream_chunk_has_choice(chunk):
-                        continue
-                    content_delta = stream_chunk_text_delta(chunk)
-                    if content_delta:
-                        visible_delta = think_filter.feed(content_delta)
-                        if visible_delta:
-                            answer += visible_delta
-                            yield answer, 'not_finished'
-            except Exception as e:
-                logger.error("Error processing response stream error=%s", type(e).__name__)
-                tail = think_filter.flush()
-                if tail:
-                    answer += tail
-                tokens_used = (
-                    extra_tokens + self._estimate_stream_tokens(chat_id, answer, model_to_use)
-                    if answer
-                    else None
-                )
-                _record_run_end_once("error")
-                if answer:
-                    yield answer, str(tokens_used)
-                return
-            finally:
-                close_stream = getattr(response, "aclose", None)
-                if callable(close_stream):
-                    await close_stream()
-
-            tail = think_filter.flush()
-            if tail:
-                answer += tail
-            plugins_used = getattr(response, "tools_used", plugins_used)
-            answer = answer.strip()
-            if not answer:
-                raise ValueError(EMPTY_MODEL_RESPONSE_ERROR)
-            await self._add_to_history(chat_id, role="assistant", content=answer, session_id=session_id)
-            # A real split is only usable when this stream was the whole turn.
-            # Once a tool call ran, `response` is a *re-entry* stream created by
-            # handle_function_call via chat_completion(), which never sets
-            # stream_options -- so its usage, if any, covers that last round trip
-            # alone. Nothing else tracks the earlier rounds here either: the
-            # streaming path has no usage_accumulator, and extra_tokens only ever
-            # holds auto-chat-mode classification tokens (see
-            # _maybe_apply_auto_chat_mode). Recording the last round trip's split
-            # would pass it off as the whole turn, so report unknown instead and
-            # let pricing fall back to price_source='model_blended'.
-            if stream_usage_split is not None and not plugins_used:
-                self._chat_request_usage_split[state_key] = (
-                    stream_usage_split["prompt"], stream_usage_split["completion"],
-                )
-                tokens_used = str(extra_tokens + stream_usage_split["prompt"] + stream_usage_split["completion"])
-            else:
-                tokens_used = str(extra_tokens + self._estimate_stream_tokens(chat_id, model_to_use=model_to_use))
-
-            show_plugins_used = len(plugins_used) > 0 and self.config['show_plugins_used']
-            plugin_names = tuple(self.plugin_manager.get_plugin_source_name(plugin) for plugin in plugins_used)
-            answer += format_usage_and_plugins_footer(
-                show_usage=bool(self.config['show_usage']),
-                show_plugins_used=bool(show_plugins_used),
-                bot_language=self.config['bot_language'],
-                total_tokens=tokens_used,
-                plugin_names=plugin_names,
+        async with aclosing(
+            ChatRun(self).run_stream(
+                chat_id,
+                query,
+                session_id=session_id,
+                user_id=user_id,
+                request_context=request_context,
+                mode_prepared=mode_prepared,
+                **kwargs,
             )
-
-            _record_run_end_once("completed")
-            yield answer, tokens_used
-
-        except Exception as e:
-            self._chat_request_extra_tokens.pop(self._chat_state_key(chat_id), None)
-            logger.error("Error in chat response stream error=%s", type(e).__name__)
-            if run_end_recorded:
-                return
-            _record_run_end_once("error")
-            # Yield an error message or handle it gracefully
-            yield f"Error generating response: {str(e)}", '0'
+        ) as chunks:
+            async for chunk in chunks:
+                yield chunk
 
     def _estimate_stream_tokens(self, chat_id: int, answer: str | None = None, model_to_use: str | None = None) -> int:
         messages = list(self.conversations.get(self._chat_state_key(chat_id), []))
@@ -1605,12 +1658,8 @@ class OpenAIHelper:
         allowed_plugins = self._apply_user_disabled_plugins(allowed_plugins, user_id)
         return self.plugin_manager.filter_allowed_plugins(allowed_plugins)
 
-    def _tool_routing_store(self) -> dict[Any, Any]:
-        store = getattr(self, '_chat_request_tool_routing', None)
-        if store is None:
-            store = {}
-            self._chat_request_tool_routing = store
-        return store
+    def _tool_routing_store(self) -> _FieldView:
+        return self._chat_request_tool_routing
 
     async def _prepare_turn_tools(
         self,
@@ -2430,6 +2479,7 @@ class OpenAIHelper:
             session_id=session_id,
             request_id=None,
             persist=False,
+            allowed_plugins=allowed_plugins,
         )
         messages = list(messages)
         messages.append({
@@ -3270,6 +3320,33 @@ class OpenAIHelper:
             return [messages[0], catalog_message, *messages[1:]]
         return [catalog_message, *messages]
 
+    def _resolve_mode_allowed_plugins_from_messages(
+        self,
+        messages: list[dict[str, Any]],
+        user_id: int | None,
+    ) -> list[str]:
+        allowed_plugins: list[str] = ['All']
+        system_message = next(
+            (msg for msg in messages if msg.get('role') == 'system'),
+            None,
+        )
+        registry = getattr(self, 'chat_modes_registry', None)
+        pm = getattr(self, 'plugin_manager', None)
+        if system_message is not None and registry is not None:
+            current_mode = self._mode_from_system_message(system_message)
+            if current_mode and 'tools' in current_mode:
+                allowed_plugins = list(current_mode['tools'])
+            elif (
+                self._is_unrecognized_mode(system_message, current_mode)
+                and getattr(pm, 'plugins', None)
+            ):
+                allowed_plugins = self._plugins_without_dangerous_tools()
+        if pm is not None and hasattr(pm, 'disabled_plugins_for_user') and hasattr(pm, 'plugins'):
+            allowed_plugins = self._apply_user_disabled_plugins(allowed_plugins, user_id)
+        if pm is not None and hasattr(pm, 'filter_allowed_plugins'):
+            allowed_plugins = pm.filter_allowed_plugins(allowed_plugins)
+        return allowed_plugins
+
     async def _apply_before_chat_request_mutators(
         self,
         chat_id: int,
@@ -3280,6 +3357,7 @@ class OpenAIHelper:
         temperature: float | None = None,
         max_tokens_percent: int | None = None,
         persist: bool = False,
+        allowed_plugins: list[str] | set[str] | frozenset[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Build outbound messages for a chat request.
 
@@ -3334,12 +3412,29 @@ class OpenAIHelper:
             chat_id=chat_id, user_id=user_id, request_id=request_id,
             allow_dynamic_recall=persist, session_id=session_id,
         )
+        resolved_allowed_plugins = (
+            allowed_plugins
+            if allowed_plugins is not None
+            else self._resolve_mode_allowed_plugins_from_messages(
+                self.conversations[state_key], user_id
+            )
+        )
         _mut_start = time.monotonic()
-        mutated = await self.plugin_manager.apply_mutators(
+        apply_fn = self.plugin_manager.apply_mutators
+        apply_kwargs: dict[str, Any] = {'user_id': user_id}
+        try:
+            params = inspect.signature(apply_fn).parameters
+            if 'allowed_plugins' in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                apply_kwargs['allowed_plugins'] = resolved_allowed_plugins
+        except (TypeError, ValueError):
+            apply_kwargs['allowed_plugins'] = resolved_allowed_plugins
+        mutated = await apply_fn(
             'on_before_chat_request',
             payload,
             base,
-            user_id=user_id,
+            **apply_kwargs,
         )
         _mut_ms = int((time.monotonic() - _mut_start) * 1000)
         _stats = _TURN_STATS.get()
@@ -3594,6 +3689,14 @@ class OpenAIHelper:
     @_last_summary_at.setter
     def _last_summary_at(self, value):
         _FieldView(self._get_chat_states(), 'last_summary_at', None).replace(value)
+
+    @property
+    def _chat_request_tool_routing(self):
+        return _FieldView(self._get_chat_states(), 'tool_routing', None)
+
+    @_chat_request_tool_routing.setter
+    def _chat_request_tool_routing(self, value):
+        _FieldView(self._get_chat_states(), 'tool_routing', None).replace(value)
 
     @property
     def _per_chat_locks(self):
@@ -4011,7 +4114,7 @@ class OpenAIHelper:
                         "create_session",
                         chat_id,
                         max_sessions=self.config.get('max_sessions', 5),
-                        openai_helper=self,
+                        default_model=self.config.get('model'),
                         prune_old_sessions=prune_old_sessions,
                     )
                 

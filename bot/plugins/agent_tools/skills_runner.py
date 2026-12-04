@@ -13,6 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List
 
+from ...env_utils import build_safe_subprocess_env
 from ...utils import compute_session_scope_key
 
 
@@ -105,6 +106,7 @@ class _SkillsRunnerMixin:
             helper,
             subagents=[subagent],
             max_rounds=kwargs.get("max_rounds"),
+            background=kwargs.get("background"),
             request_context=request_context,
             chat_id=kwargs.get("chat_id"),
             user_id=kwargs.get("user_id"),
@@ -116,6 +118,15 @@ class _SkillsRunnerMixin:
                 "agent": agent["id"],
                 "error": result.get("error") or "skill agent failed to start",
                 "subagent_result": result,
+            }
+        if result.get("background"):
+            return {
+                "success": True,
+                "skill": skill_id,
+                "agent": agent["id"],
+                "background": True,
+                "scheduled": result.get("scheduled", 1),
+                "subagents": result.get("subagents", []),
             }
         subagents = result.get("subagents") or []
         return {
@@ -201,7 +212,7 @@ class _SkillsRunnerMixin:
             "task": "\n\n".join(task_parts),
             "context": "\n\n".join(context_parts),
         }
-        for optional in ("max_rounds", "model", "temperature"):
+        for optional in ("max_rounds", "model", "temperature", "expected_output"):
             if kwargs.get(optional) is not None:
                 subagent[optional] = kwargs[optional]
         return subagent
@@ -448,15 +459,14 @@ class _SkillsRunnerMixin:
         scope: str | None = None,
         workdir: Path | None = None,
     ) -> Dict[str, str]:
-        env = os.environ.copy()
-        env["PYTHONUNBUFFERED"] = "1"
+        extra: Dict[str, str] = {"PYTHONUNBUFFERED": "1"}
         if workdir is not None:
-            env["SKILL_WORKDIR"] = str(workdir)
+            extra["SKILL_WORKDIR"] = str(workdir)
         if skill_id:
-            env["SKILL_ID"] = skill_id
+            extra["SKILL_ID"] = skill_id
         if scope:
-            env["SKILL_SCOPE"] = scope
-        return env
+            extra["SKILL_SCOPE"] = scope
+        return build_safe_subprocess_env(extra)
 
     def _spawn_interim_notice(
         self,

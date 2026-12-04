@@ -205,7 +205,7 @@ class DbHandle:
         lock = getattr(db, "_db_handle_transaction_lock", None)
         if lock is None:
             lock = asyncio.Lock()
-            setattr(db, "_db_handle_transaction_lock", lock)
+            db._db_handle_transaction_lock = lock
         self._transaction_lock = lock
 
     @property
