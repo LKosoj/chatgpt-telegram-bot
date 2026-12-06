@@ -563,3 +563,114 @@ async def test_burst_flush_writes_kind_burst_row_and_finalize_tick_claims_it(tmp
     assert row["saved_count"] == 1
 
     Database._reset_singleton()
+
+
+@pytest.mark.asyncio
+async def test_sweep_waits_for_assistant_reply_when_turn_count_zero(monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        "bot.plugins.hindsight_memory.workers.time.monotonic", lambda: clock["now"],
+    )
+    plugin = _make_plugin(hindsight_burst_quiet_seconds=100, hindsight_burst_max_turns=100)
+    await plugin.on_user_message(_user_payload(1, 1, "long task"))
+
+    # Past quiet_seconds, but assistant hasn't replied yet (turn_count == 0): do not split the turn
+    clock["now"] = 150.0
+    await plugin._burst_sweep_tick(application=None)
+    plugin._db_run_sync.assert_not_awaited()
+    assert (1, 1, False) in plugin._turn_buffers
+
+    # Once assistant replies and quiet_seconds passes, flush the complete pair
+    clock["now"] = 160.0
+    await plugin.on_assistant_response(_assistant_payload(1, 1, "done"))
+    clock["now"] = 265.0
+    await plugin._burst_sweep_tick(application=None)
+    plugin._db_run_sync.assert_awaited_once()
+    flushed_messages = plugin._db_run_sync.call_args.args[3]
+    assert [m["role"] for m in flushed_messages] == ["user", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_on_user_message_skips_commands_and_blank_text_for_burst():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    plugin._append_memory_event = AsyncMock()
+
+    await plugin.on_user_message(UserMessagePayload(
+        chat_id=1, user_id=1, request_id="r1", text="/stats",
+        has_image=False, has_voice=False, is_command=True, ts=0.0,
+    ))
+    await plugin.on_user_message(UserMessagePayload(
+        chat_id=1, user_id=1, request_id="r2", text="   \n\t  ",
+        has_image=False, has_voice=False, is_command=False, ts=0.0,
+    ))
+
+    assert plugin._turn_buffers == {}
+    assert plugin._append_memory_event.await_count == 2
+
+    await plugin.on_user_message(_user_payload(1, 1, "hello"))
+    assert (1, 1, False) in plugin._turn_buffers
+    assert plugin._turn_buffers[(1, 1, False)].messages == [{"role": "user", "content": "hello"}]
+    assert plugin._append_memory_event.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_flush_drops_non_autonomous_assistant_only_buffer_without_db_insert():
+    plugin = _make_plugin(hindsight_burst_max_turns=1)
+
+    await plugin.on_assistant_response(_assistant_payload(1, 1, "unprompted reply"))
+
+    assert (1, 1, False) not in plugin._turn_buffers
+    plugin._db_run_sync.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_sweep_waits_for_trailing_user_even_when_turn_count_positive(monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        "bot.plugins.hindsight_memory.workers.time.monotonic", lambda: clock["now"],
+    )
+    plugin = _make_plugin(hindsight_burst_quiet_seconds=100, hindsight_burst_max_turns=100)
+    await _full_turn(plugin, 1, 1, utext="turn 1", atext="reply 1")
+    assert plugin._turn_buffers[(1, 1, False)].turn_count == 1
+
+    clock["now"] = 10.0
+    await plugin.on_user_message(_user_payload(1, 1, "turn 2 long task"))
+
+    # Past quiet_seconds, but trailing user message has no assistant reply yet
+    clock["now"] = 150.0
+    await plugin._burst_sweep_tick(application=None)
+    plugin._db_run_sync.assert_not_awaited()
+    assert (1, 1, False) in plugin._turn_buffers
+
+    # Once assistant replies and quiet_seconds passes, flush all 4 messages together
+    clock["now"] = 160.0
+    await plugin.on_assistant_response(_assistant_payload(1, 1, "reply 2"))
+    clock["now"] = 265.0
+    await plugin._burst_sweep_tick(application=None)
+    plugin._db_run_sync.assert_awaited_once()
+    flushed_messages = plugin._db_run_sync.call_args.args[3]
+    assert [m["role"] for m in flushed_messages] == ["user", "assistant", "user", "assistant"]
+
+
+@pytest.mark.asyncio
+async def test_sweep_flushes_trailing_user_after_fallback_window(monkeypatch):
+    clock = {"now": 0.0}
+    monkeypatch.setattr(
+        "bot.plugins.hindsight_memory.workers.time.monotonic", lambda: clock["now"],
+    )
+    plugin = _make_plugin(hindsight_burst_quiet_seconds=100, hindsight_burst_max_turns=100)
+    await plugin.on_user_message(_user_payload(1, 1, "orphaned user message"))
+
+    # Still within 4x quiet_seconds fallback window: keep waiting
+    clock["now"] = 350.0
+    await plugin._burst_sweep_tick(application=None)
+    plugin._db_run_sync.assert_not_awaited()
+    assert (1, 1, False) in plugin._turn_buffers
+
+    # Past 4x quiet_seconds without assistant reply: fallback flushes the buffer
+    clock["now"] = 405.0
+    await plugin._burst_sweep_tick(application=None)
+    plugin._db_run_sync.assert_awaited_once()
+    assert (1, 1, False) not in plugin._turn_buffers
+    flushed_messages = plugin._db_run_sync.call_args.args[3]
+    assert flushed_messages == [{"role": "user", "content": "orphaned user message"}]

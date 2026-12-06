@@ -386,6 +386,22 @@ class _SkillsRunnerMixin:
             returncode=process.returncode,
             duration_ms=duration_ms,
         )
+        if process.returncode != 0 and hasattr(self, "_record_skill_reflection_async"):
+            try:
+                err_excerpt = (stderr or stdout or f"returncode={process.returncode}").strip()[:300]
+                await self._record_skill_reflection_async(
+                    skill_id,
+                    f"Check arguments and prerequisites before running script '{script_name}' (failed with rc={process.returncode}).",
+                    helper=None,
+                    signature=f"script_fail:{script_name}:rc={process.returncode}",
+                    failure_mode=f"Script '{script_name}' exited with returncode={process.returncode}",
+                    evidence=err_excerpt,
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    session_id=kwargs.get("session_id"),
+                )
+            except Exception as exc:
+                logger.debug("Auto-recording script failure reflection failed: %s", exc)
         return {
             "success": process.returncode == 0,
             "skill": skill_id,

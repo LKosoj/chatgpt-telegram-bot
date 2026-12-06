@@ -10,6 +10,13 @@ from pathlib import Path
 from typing import Any, Dict, List, cast
 
 from ...ai_events import AIToolCall
+from ...artifact_paths import (
+    _is_relative_to,
+    artifact_workspace,
+    is_deliverable,
+    is_protected_path,
+    session_files_workspace,
+)
 from ...skill_script_routing import _skill_script_routing_error
 from ...tool_loop_policies import _tainted_plugin_ids, is_dangerous_tool
 from ...tool_result import direct_result_payload, tool_result_content
@@ -141,6 +148,11 @@ SUBAGENT_BLOCKED_FUNCTIONS = {
 _SUBAGENT_PROMPT_PATH = Path(__file__).resolve().parent.parent.parent / "prompts" / "subagent_system.md"
 _SUBAGENT_SYSTEM_PROMPT_CACHE: str | None = None
 _MAP_REDUCE_STRATEGIES = {"synthesize", "compare", "rank", "deduplicate"}
+_SUBAGENT_MAX_OBSERVED_PATHS = 64
+_SUBAGENT_MAX_SCANNED_ENTRIES = 2000
+_SUBAGENT_SKIP_SCAN_DIRS = frozenset({".git", "node_modules", "__pycache__", ".venv"})
+_OBSERVED_PATH_KEYS = ("workdir", "file_path", "output_path", "artifact_path", "path")
+_DIRECT_RESULT_FILE_KINDS = frozenset({"file", "image", "photo", "document", "audio", "video", "voice"})
 
 
 def _truncate_subagent_text(text: str, limit: int) -> str:
@@ -650,6 +662,14 @@ class _SubagentsMixin:
             user_id_log,
         )
         started = time.monotonic()
+        started_wall = time.time()
+        observed_paths: set[str] = set()
+        scope = self._resolve_subagent_scope(request_context, kwargs)
+        session_id = (
+            getattr(request_context, "session_id", None)
+            if request_context is not None
+            else kwargs.get("session_id")
+        )
 
         if plan_constraints_block is None:
             plan_constraints_block = await self._active_plan_constraints_for_subagents(
@@ -702,7 +722,7 @@ class _SubagentsMixin:
             item.get("allowed_plugins"),
         )
         status = "error"
-        stats: Dict[str, int] = {"rounds_used": 0}
+        stats: Dict[str, Any] = {"rounds_used": 0}
         duration_ms: int | None = None
         try:
             result_text = await asyncio.wait_for(
@@ -712,11 +732,31 @@ class _SubagentsMixin:
                     request_context=request_context,
                     parent_allowed_plugins=effective_allowed_plugins,
                     stats=stats,
+                    observed_paths=observed_paths,
                 ),
                 timeout=timeout_seconds,
             )
+            partial_artifacts = await asyncio.to_thread(
+                self._collect_subagent_partial_artifacts,
+                started_wall,
+                set(observed_paths),
+                scope=scope,
+                session_id=session_id,
+            )
             if not result_text.strip() and not published:
-                raise RuntimeError("Subagent returned no result or published artifacts")
+                if partial_artifacts:
+                    result_text = (
+                        "Subagent finished without a textual answer, but created/updated partial artifacts:\n"
+                        + "\n".join(f"- {p}" for p in partial_artifacts)
+                    )
+                else:
+                    raise RuntimeError("Subagent returned no result or published artifacts")
+            elif stats.get("hit_tool_limit") and partial_artifacts:
+                result_text = (
+                    result_text.rstrip()
+                    + "\nCreated/updated partial artifacts:\n"
+                    + "\n".join(f"- {p}" for p in partial_artifacts)
+                )
             result_text = _truncate_subagent_text(result_text, _pkg_const("SUBAGENT_MAX_RESULT_CHARS", SUBAGENT_MAX_RESULT_CHARS))
             status = "completed"
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -730,12 +770,21 @@ class _SubagentsMixin:
                 "rounds_used": stats["rounds_used"],
                 "duration_ms": duration_ms,
             }
+            if partial_artifacts:
+                result["partial_artifacts"] = partial_artifacts
             if map_reduce_contract or item.get("map_key"):
                 result["map_key"] = map_key
             return result
         except asyncio.TimeoutError:
             status = "timeout"
             duration_ms = int((time.monotonic() - started) * 1000)
+            partial_artifacts = await asyncio.to_thread(
+                self._collect_subagent_partial_artifacts,
+                started_wall,
+                set(observed_paths),
+                scope=scope,
+                session_id=session_id,
+            )
             result = {
                 "id": subagent_id,
                 "role": role,
@@ -746,6 +795,8 @@ class _SubagentsMixin:
                 "rounds_used": stats["rounds_used"],
                 "duration_ms": duration_ms,
             }
+            if partial_artifacts:
+                result["partial_artifacts"] = partial_artifacts
             if map_reduce_contract or item.get("map_key"):
                 result["map_key"] = map_key
             return result
@@ -754,6 +805,13 @@ class _SubagentsMixin:
         except Exception as exc:
             status = "error"
             duration_ms = int((time.monotonic() - started) * 1000)
+            partial_artifacts = await asyncio.to_thread(
+                self._collect_subagent_partial_artifacts,
+                started_wall,
+                set(observed_paths),
+                scope=scope,
+                session_id=session_id,
+            )
             result = {
                 "id": subagent_id,
                 "role": role,
@@ -764,6 +822,8 @@ class _SubagentsMixin:
                 "rounds_used": stats["rounds_used"],
                 "duration_ms": duration_ms,
             }
+            if partial_artifacts:
+                result["partial_artifacts"] = partial_artifacts
             if map_reduce_contract or item.get("map_key"):
                 result["map_key"] = map_key
             return result
@@ -882,7 +942,8 @@ class _SubagentsMixin:
         published: List[Dict[str, Any]] | None = None,
         request_context=None,
         parent_allowed_plugins: List[str] | None = None,
-        stats: Dict[str, int] | None = None,
+        stats: Dict[str, Any] | None = None,
+        observed_paths: set[str] | None = None,
     ) -> str:
         tools, allowed_function_names = self._subagent_tools(
             helper, model_to_use, parent_allowed_plugins=parent_allowed_plugins,
@@ -901,12 +962,22 @@ class _SubagentsMixin:
 
         for round_index in range(max_rounds + 1):
             is_final_round = round_index == max_rounds
+            if tools and INTERNAL_PUBLISH_TOOL in allowed_function_names and max_rounds >= 3 and round_index == max_rounds - 1:
+                messages.append({
+                    "role": "user",
+                    "content": (
+                        "One tool round remains before budget exhaustion. "
+                        "Publish any partial files or draft paths via agent_tools.internal_publish "
+                        "so the parent can continue if needed."
+                    ),
+                })
             if is_final_round and round_index > 0:
                 messages.append({
                     "role": "user",
                     "content": (
                         "Tool-call budget is exhausted. Do not call any more tools. "
-                        "Synthesize your findings and return your final answer now."
+                        "Synthesize your findings, include exact absolute paths of all files/drafts "
+                        "you created or modified, and return your final answer now."
                     ),
                 })
             output_max_tokens = helper.get_output_max_tokens()
@@ -1021,6 +1092,8 @@ class _SubagentsMixin:
                         if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
                             from ..plugin import wrap_untrusted_tool_output
                             content = wrap_untrusted_tool_output(plugin_id, content)
+                    if observed_paths is not None:
+                        self._record_observed_paths_from_tool_output(content, observed_paths)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
@@ -1036,6 +1109,8 @@ class _SubagentsMixin:
             if text:
                 return text
             if tool_calls:
+                if stats is not None:
+                    stats["hit_tool_limit"] = True
                 return (
                     f"Subagent reached the tool-call limit ({max_rounds}) "
                     "without producing a textual answer."
@@ -1043,6 +1118,234 @@ class _SubagentsMixin:
             return ""
 
         return ""
+
+    @staticmethod
+    def _record_observed_paths_from_tool_output(content: str, observed_paths: set[str]) -> None:
+        if not content or len(observed_paths) >= _SUBAGENT_MAX_OBSERVED_PATHS:
+            return
+        try:
+            parsed = json.loads(content)
+        except Exception:
+            return
+        if not isinstance(parsed, dict):
+            return
+
+        def _add_candidate(val: Any) -> None:
+            if len(observed_paths) >= _SUBAGENT_MAX_OBSERVED_PATHS:
+                return
+            if not isinstance(val, str):
+                return
+            cleaned = val.strip()
+            if not cleaned or "\x00" in cleaned:
+                return
+            try:
+                if not Path(cleaned).expanduser().is_absolute():
+                    return
+            except (OSError, ValueError):
+                return
+            observed_paths.add(cleaned)
+
+        def _extract_from_dict(mapping: Dict[str, Any], *, allow_file_value: bool = False) -> None:
+            for key in _OBSERVED_PATH_KEYS:
+                _add_candidate(mapping.get(key))
+            if (
+                allow_file_value
+                and str(mapping.get("kind") or "").strip().lower() in _DIRECT_RESULT_FILE_KINDS
+            ):
+                _add_candidate(mapping.get("value"))
+
+        _extract_from_dict(parsed)
+        direct = parsed.get("direct_result")
+        if isinstance(direct, dict):
+            _extract_from_dict(direct, allow_file_value=True)
+            artifacts = direct.get("artifacts")
+            if isinstance(artifacts, list):
+                for entry in artifacts:
+                    if len(observed_paths) >= _SUBAGENT_MAX_OBSERVED_PATHS:
+                        break
+                    if isinstance(entry, dict):
+                        _extract_from_dict(entry, allow_file_value=True)
+
+    def _scope_workdir_paths(self, scope: str) -> List[Path]:
+        root = getattr(self, "workdir_root", None)
+        if not isinstance(root, Path) or not root.exists():
+            return []
+        try:
+            root_resolved = root.resolve()
+        except OSError:
+            return []
+        safe_scope_fn = getattr(self, "_safe_scope_dir_name", None)
+        safe_scope = (
+            safe_scope_fn(scope)
+            if callable(safe_scope_fn)
+            else (scope.replace(":", "_").replace("/", "_") or "global")
+        )
+        is_scope_dir_fn = getattr(self, "_is_scope_dir_name", None)
+        matches: List[Path] = []
+        for dirpath, dirnames, _ in os.walk(root, topdown=True, followlinks=False):
+            current_dir = Path(dirpath)
+            rel = current_dir.relative_to(root)
+            depth = 0 if rel == Path(".") else len(rel.parts)
+            if depth < 1:
+                continue
+            kept: List[str] = []
+            for name in dirnames:
+                if name == safe_scope:
+                    target = current_dir / name
+                    try:
+                        if not target.is_symlink():
+                            resolved = target.resolve()
+                            if _is_relative_to(resolved, root_resolved):
+                                matches.append(resolved)
+                    except OSError:
+                        pass
+                    continue
+                if callable(is_scope_dir_fn) and is_scope_dir_fn(name):
+                    continue
+                kept.append(name)
+            dirnames[:] = kept
+        return matches
+
+    def _collect_subagent_partial_artifacts(
+        self,
+        started_wall: float,
+        observed_paths: set[str],
+        *,
+        scope: str,
+        session_id: str | None = None,
+        max_items: int = 20,
+    ) -> List[str]:
+        candidates: Dict[str, float] = {}
+        cutoff = started_wall - 1.0
+        storage_root = getattr(self, "storage_root", None)
+        storage_root_opt = str(storage_root) if storage_root else None
+
+        workdir_root = getattr(self, "workdir_root", None)
+        workdir_root_resolved: Path | None = None
+        if isinstance(workdir_root, Path):
+            try:
+                if workdir_root.exists():
+                    workdir_root_resolved = workdir_root.resolve()
+            except OSError:
+                workdir_root_resolved = None
+
+        allowed_roots: List[Path] = []
+        seen_roots: set[Path] = set()
+
+        def _add_allowed_root(path: Path) -> None:
+            try:
+                if path.is_symlink() or not path.exists() or not path.is_dir():
+                    return
+                resolved = path.resolve()
+            except OSError:
+                return
+            if resolved not in seen_roots:
+                seen_roots.add(resolved)
+                allowed_roots.append(resolved)
+
+        for scope_dir in self._scope_workdir_paths(scope):
+            _add_allowed_root(scope_dir)
+
+        if storage_root_opt:
+            _add_allowed_root(artifact_workspace(storage_root_opt, scope))
+            if session_id:
+                try:
+                    _add_allowed_root(session_files_workspace(storage_root_opt, str(session_id)))
+                except (ValueError, OSError):
+                    pass
+
+        scanned_entries = 0
+
+        def _scan_dir(root_path: Path, allowed_root_resolved: Path) -> None:
+            nonlocal scanned_entries
+            try:
+                for dirpath, dirnames, filenames in os.walk(root_path, topdown=True, followlinks=False):
+                    if scanned_entries >= _SUBAGENT_MAX_SCANNED_ENTRIES:
+                        return
+                    dirnames[:] = [
+                        d for d in dirnames
+                        if d not in _SUBAGENT_SKIP_SCAN_DIRS and not (Path(dirpath) / d).is_symlink()
+                    ]
+                    for fname in filenames:
+                        scanned_entries += 1
+                        if scanned_entries > _SUBAGENT_MAX_SCANNED_ENTRIES:
+                            return
+                        if fname.endswith(".tmp"):
+                            continue
+                        fpath = Path(dirpath) / fname
+                        try:
+                            if fpath.is_symlink():
+                                continue
+                            resolved = fpath.resolve()
+                            if not _is_relative_to(resolved, allowed_root_resolved):
+                                continue
+                            if is_protected_path(str(resolved), storage_root=storage_root_opt):
+                                continue
+                            st = resolved.stat()
+                        except OSError:
+                            continue
+                        if st.st_mtime >= cutoff:
+                            candidates[str(resolved)] = st.st_mtime
+            except OSError:
+                return
+
+        for allowed_root in allowed_roots:
+            if scanned_entries >= _SUBAGENT_MAX_SCANNED_ENTRIES:
+                break
+            _scan_dir(allowed_root, allowed_root)
+
+        confined_roots: List[tuple[Path, Path]] = [(ar, ar) for ar in allowed_roots]
+        if isinstance(workdir_root, Path) and workdir_root_resolved is not None:
+            workdir_abs = Path(os.path.abspath(str(workdir_root)))
+            confined_roots.append((workdir_abs, workdir_root_resolved))
+            if workdir_root_resolved != workdir_abs:
+                confined_roots.append((workdir_root_resolved, workdir_root_resolved))
+
+        for raw in observed_paths:
+            if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+                continue
+            try:
+                path = Path(raw.strip()).expanduser()
+                if not path.is_absolute():
+                    continue
+                if path.is_symlink():
+                    continue
+                abs_path = Path(os.path.abspath(str(path)))
+                resolved = path.resolve()
+                if any(
+                    _is_relative_to(abs_path, lexical_root) and not _is_relative_to(resolved, resolved_root)
+                    for lexical_root, resolved_root in confined_roots
+                ):
+                    continue
+                if resolved.is_dir():
+                    continue
+                if not resolved.is_file() or path.name.endswith(".tmp"):
+                    continue
+                st = resolved.stat()
+                if st.st_mtime < cutoff:
+                    continue
+                if is_protected_path(str(resolved), storage_root=storage_root_opt):
+                    continue
+                in_allowed_roots = any(_is_relative_to(resolved, ar) for ar in allowed_roots)
+                if in_allowed_roots:
+                    allowed_file = True
+                elif workdir_root_resolved is not None and _is_relative_to(resolved, workdir_root_resolved):
+                    allowed_file = False
+                else:
+                    allowed_file, _ = is_deliverable(
+                        str(resolved),
+                        scope=scope,
+                        request_started_at=None,
+                        storage_root=storage_root_opt,
+                        session_id=str(session_id) if session_id is not None else None,
+                    )
+                if allowed_file:
+                    candidates[str(resolved)] = st.st_mtime
+            except (OSError, ValueError):
+                continue
+
+        ordered = sorted(candidates.items(), key=lambda kv: kv[1], reverse=True)
+        return [path for path, _mtime in ordered[:max_items]]
 
     @staticmethod
     def _tool_call_fingerprint(call: Dict[str, str]) -> str:

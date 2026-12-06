@@ -76,10 +76,98 @@ def test_session_transcript_skips_system_and_empty():
 def test_session_transcript_serializes_list_content():
     plugin = _build_plugin()
     transcript = plugin._session_transcript_for_hindsight([
-        {"role": "user", "content": [{"type": "text", "text": "hi"}]},
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA1234BBBB"}},
+                {"type": "input_audio", "input_audio": {"data": "AUDIOBASE64", "format": "wav"}},
+                {"type": "text", "text": "describe this chart"},
+                "plain string item",
+            ],
+        },
     ])
-    assert "user: " in transcript
-    assert '"type"' in transcript  # json-serialized
+    assert transcript == "user: describe this chart\nplain string item"
+    assert "base64" not in transcript
+    assert "AAAA1234BBBB" not in transcript
+    assert "AUDIOBASE64" not in transcript
+
+    # Image-only list yields empty transcript
+    image_only = plugin._session_transcript_for_hindsight([
+        {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA1234BBBB"}},
+            ],
+        },
+    ])
+    assert image_only == ""
+
+
+def test_session_transcript_skips_tool_messages_and_assistant_only():
+    plugin = _build_plugin()
+    transcript = plugin._session_transcript_for_hindsight([
+        {"role": "user", "content": "check server"},
+        {"role": "tool", "content": "huge raw terminal output " * 500},
+        {"role": "assistant", "content": "done"},
+    ])
+    assert "huge raw terminal output" not in transcript
+    assert "user: check server" in transcript
+    assert "assistant: done" in transcript
+
+    # Assistant-only batch must yield empty transcript for non-autonomous turns
+    assert plugin._session_transcript_for_hindsight([
+        {"role": "assistant", "content": "standalone reply"},
+    ]) == ""
+    # Autonomous turns may still extract operational facts from assistant output
+    assert "assistant: standalone reply" in plugin._session_transcript_for_hindsight(
+        [{"role": "assistant", "content": "standalone reply"}],
+        autonomous=True,
+    )
+
+
+def test_session_transcript_caps_message_and_total_length():
+    plugin = _build_plugin()
+    huge_messages = [
+        {"role": "user", "content": f"msg-{i} " + ("x" * 6000)}
+        for i in range(10)
+    ]
+    transcript = plugin._session_transcript_for_hindsight(huge_messages)
+    assert len(transcript) <= 24000
+    assert "... [truncated]" in transcript
+    assert "msg-9 " in transcript  # newest message is preserved
+
+
+def test_session_transcript_returns_empty_when_budget_drops_all_user_messages():
+    plugin = _build_plugin()
+    messages = [{"role": "user", "content": "early user fact"}] + [
+        {"role": "assistant", "content": f"reply-{i} " + ("a" * 2000)}
+        for i in range(20)
+    ]
+    assert plugin._session_transcript_for_hindsight(messages) == ""
+    autonomous_transcript = plugin._session_transcript_for_hindsight(messages, autonomous=True)
+    assert "reply-19 " in autonomous_transcript
+
+
+def test_session_transcript_caps_assistant_tighter_than_user():
+    plugin = _build_plugin()
+    user_text = "u" * 3000
+    assistant_text = "a" * 3000
+    transcript = plugin._session_transcript_for_hindsight([
+        {"role": "user", "content": user_text},
+        {"role": "assistant", "content": assistant_text},
+    ])
+    user_line, assistant_line = transcript.split("\n\n")
+    assert user_line == f"user: {user_text}"
+    assert assistant_line.startswith("assistant: " + ("a" * 1500))
+    assert assistant_line.endswith(" ... [truncated]")
+    assert len(assistant_line) < len(user_line)
+
+    # Autonomous assistant messages use the full HINDSIGHT_MAX_MESSAGE_CHARS cap
+    auto_transcript = plugin._session_transcript_for_hindsight(
+        [{"role": "assistant", "content": assistant_text}],
+        autonomous=True,
+    )
+    assert auto_transcript == f"assistant: {assistant_text}"
 
 
 def test_parse_memory_items_extracts_json_and_respects_limit():

@@ -891,6 +891,29 @@ class AgentToolsPlugin(
                 CREATE INDEX IF NOT EXISTS idx_agent_pending_questions_chat_status
                 ON agent_pending_questions(chat_id, status, created_at)
             ''',
+            '''
+                CREATE TABLE IF NOT EXISTS agent_skill_reflections (
+                    skill_id TEXT NOT NULL,
+                    proposal_id TEXT NOT NULL,
+                    signature TEXT NOT NULL DEFAULT '',
+                    proposal TEXT NOT NULL,
+                    failure_mode TEXT NOT NULL DEFAULT '',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    count INTEGER NOT NULL DEFAULT 1,
+                    session_ids_json TEXT NOT NULL DEFAULT '[]',
+                    examples_json TEXT NOT NULL DEFAULT '[]',
+                    review_reason TEXT NOT NULL DEFAULT '',
+                    backup_path TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    applied_at INTEGER,
+                    PRIMARY KEY (skill_id, proposal_id)
+                )
+            ''',
+            '''
+                CREATE INDEX IF NOT EXISTS idx_agent_skill_reflections_status
+                ON agent_skill_reflections(status, updated_at)
+            ''',
         ]
 
 

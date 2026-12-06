@@ -81,6 +81,9 @@ class _SkillsMixin:
         self._skills_initialized = False
         self._state_lock = threading.RLock()
         self._reflection_lock = threading.RLock()
+        self._reflections_db_loaded: bool = False
+        self._reflections_load_lock: asyncio.Lock | None = None
+        self._reviewing_reflections: set[tuple[str, str]] = set()
         self._audit_lock = threading.Lock()
         self._scan_cache: tuple[tuple, Dict[str, Dict[str, Any]]] | None = None
 
@@ -713,11 +716,11 @@ class _SkillsMixin:
             {
                 "name": "record_skill_reflection",
                 "description": (
-                    "Log one concise reflection proposal after a skill run failed or produced wrong output, "
-                    "so the proposal can be deduplicated and eventually promoted into SKILL.md. Call only "
-                    "after a real failure where a missing instruction would have prevented the mistake; "
-                    "duplicates accumulate and proposals repeated more than three times are appended to "
-                    "that skill's SKILL.md as a learned clarification."
+                    "Log one concise reflection proposal after a skill run failed or produced wrong output. "
+                    "Proposals are persisted in SQLite, grouped by failure signature, checked by safety "
+                    "filters and an automated reviewer model, and promoted into SKILL.md's Learned "
+                    "Clarifications when approved (with backup). Call only after a real failure where a "
+                    "missing or unclear instruction would have prevented the mistake."
                 ),
                 "parameters": {
                     "type": "object",
@@ -728,7 +731,11 @@ class _SkillsMixin:
                         },
                         "proposal": {
                             "type": "string",
-                            "description": "One concise instruction that should be added to SKILL.md if it repeats.",
+                            "description": "One concise instruction that should be added to SKILL.md.",
+                        },
+                        "signature": {
+                            "type": "string",
+                            "description": "Optional short canonical failure signature for grouping (e.g. 'hardcoded-script-path' or 'subagent-limit-no-handoff').",
                         },
                         "failure_mode": {
                             "type": "string",
@@ -964,14 +971,21 @@ class _SkillsMixin:
         if function_name == "record_skill_reflection":
             call_kwargs = dict(kwargs)
             skill_name = str(call_kwargs.pop("skill_name", "") or "")
+            disabled_error = self._disabled_skill_error(skill_name, disabled_skills)
+            if disabled_error:
+                return disabled_error
             proposal = str(call_kwargs.pop("proposal", "") or "")
+            signature = call_kwargs.pop("signature", None)
             failure_mode = call_kwargs.pop("failure_mode", None)
             evidence = call_kwargs.pop("evidence", None)
-            return self._record_skill_reflection(
+            return await self._record_skill_reflection_async(
                 skill_name,
                 proposal,
+                helper=helper,
+                signature=signature,
                 failure_mode=failure_mode,
                 evidence=evidence,
+                request_context=request_context,
                 **call_kwargs,
             )
         return {"success": False, "error": f"Unknown skills tool: {function_name}"}
@@ -1025,6 +1039,7 @@ class _SkillsMixin:
                 openai=getattr(self, "openai", None),
                 bot=getattr(self, "bot", None),
                 storage_root=getattr(self, "storage_root", None),
+                db=getattr(self, "db_handle", None),
             )
 
     def _ensure_paths(self) -> Path:
@@ -1033,6 +1048,7 @@ class _SkillsMixin:
                 openai=getattr(self, "openai", None),
                 bot=getattr(self, "bot", None),
                 storage_root=getattr(self, "storage_root", None),
+                db=getattr(self, "db_handle", None),
             )
         assert self.skills_dir is not None
         self.skills_dir.mkdir(parents=True, exist_ok=True)

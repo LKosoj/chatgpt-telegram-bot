@@ -35,6 +35,9 @@ logger = logging.getLogger("bot.plugins.hindsight_memory")
 HINDSIGHT_FINALIZE_WORKER_INTERVAL_SECONDS = 30
 HINDSIGHT_DREAM_WORKER_INTERVAL_SECONDS = 600
 HINDSIGHT_BURST_SWEEP_INTERVAL_SECONDS = 20
+HINDSIGHT_MAX_MESSAGE_CHARS = 4000
+HINDSIGHT_MAX_ASSISTANT_MESSAGE_CHARS = 1500
+HINDSIGHT_MAX_TRANSCRIPT_CHARS = 24000
 
 HINDSIGHT_EXTRACTOR_PROMPT = """Extract durable memories from the Telegram conversation.
 Return only JSON in this exact shape:
@@ -318,7 +321,8 @@ class HindsightWorkersMixin:
                 "ts": payload.ts,
             },
         )
-        await self._record_turn_message(payload.user_id, payload.chat_id, "user", payload.text)
+        if not payload.is_command and (payload.text or "").strip():
+            await self._record_turn_message(payload.user_id, payload.chat_id, "user", payload.text)
 
     async def on_assistant_response(self, payload: AssistantResponsePayload) -> None:
         await self._append_memory_event(
@@ -438,6 +442,12 @@ class HindsightWorkersMixin:
         if buf is None or not buf.messages:
             return
         user_id, chat_id, autonomous = key
+        if not autonomous and not any(
+            m.get("role") == "user" and str(m.get("content") or "").strip()
+            for m in buf.messages
+        ):
+            self._turn_buffers.pop(key, None)
+            return
         session_id = await self._active_session_id_for_burst(user_id)
         if not session_id:
             logger.info(
@@ -487,6 +497,16 @@ class HindsightWorkersMixin:
                 if buf is None:
                     continue
                 if (now - buf.last_activity_ts) < quiet_seconds:
+                    continue
+                # Avoid splitting an in-flight user->assistant turn when a long tool run
+                # exceeds quiet_seconds: wait for the assistant reply unless it has been
+                # idle for a much longer fallback window (4x quiet_seconds).
+                if (
+                    not key[2]
+                    and buf.messages
+                    and buf.messages[-1].get("role") == "user"
+                    and (now - buf.last_activity_ts) < (quiet_seconds * 4)
+                ):
                     continue
                 # One failing key must not abort the sweep for other users.
                 try:
@@ -834,8 +854,12 @@ class HindsightWorkersMixin:
         if not session_id or not self.is_active or not self.auto_save_enabled:
             return []
         try:
-            transcript = self._session_transcript_for_hindsight(messages)
+            transcript = self._session_transcript_for_hindsight(messages, autonomous=autonomous)
             if not transcript:
+                logger.info(
+                    "Skipped Hindsight extraction (empty transcript) for user_id=%s session_id=%s",
+                    user_id, session_id,
+                )
                 return []
             return await self._extract_hindsight_memory_items(
                 transcript,
@@ -898,25 +922,64 @@ class HindsightWorkersMixin:
     def _is_duplicate_document_id_error(error: Exception) -> bool:
         return "duplicate document_id" in str(error).lower()
 
-    def _session_transcript_for_hindsight(self, messages: list[dict[str, Any]]) -> str:
-        lines = []
+    def _session_transcript_for_hindsight(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        autonomous: bool = False,
+    ) -> str:
+        lines: list[tuple[str, str]] = []
         for msg in messages:
             role = msg.get("role")
-            content = msg.get("content")
-            if role == "system":
+            if role not in ("user", "assistant"):
                 continue
+            content = msg.get("content")
             if isinstance(content, list):
-                text = json.dumps(content, ensure_ascii=False)
+                parts: list[str] = []
+                for item in content:
+                    if isinstance(item, str):
+                        if item.strip():
+                            parts.append(item.strip())
+                    elif isinstance(item, dict) and isinstance(item.get("text"), str):
+                        if item["text"].strip():
+                            parts.append(item["text"].strip())
+                text = "\n".join(parts)
             else:
                 text = str(content or "")
             text = text.strip()
             if not text:
                 continue
+            max_chars = (
+                HINDSIGHT_MAX_ASSISTANT_MESSAGE_CHARS
+                if role == "assistant" and not autonomous
+                else HINDSIGHT_MAX_MESSAGE_CHARS
+            )
+            if len(text) > max_chars:
+                text = text[:max_chars].rstrip() + " ... [truncated]"
             text, _redactions = self._redact_text(text)
             if not text.strip():
                 continue
-            lines.append(f"{role}: {text}")
-        return "\n\n".join(lines)
+            lines.append((role, f"{role}: {text}"))
+        if not lines:
+            return ""
+        # Keep the newest messages within the character budget so long sessions
+        # never burn tens of thousands of tokens on stale/oversized history.
+        selected: list[str] = []
+        selected_has_user = False
+        total_chars = 0
+        for role, entry in reversed(lines):
+            addition = len(entry) + (2 if selected else 0)
+            if selected and (total_chars + addition) > HINDSIGHT_MAX_TRANSCRIPT_CHARS:
+                break
+            selected.append(entry)
+            if role == "user":
+                selected_has_user = True
+            total_chars += addition
+        # Extractor PROVENANCE forbids deriving user facts from assistant-only text.
+        if not autonomous and not selected_has_user:
+            return ""
+        selected.reverse()
+        return "\n\n".join(selected)
 
     async def _retain_hindsight_items(
         self,
