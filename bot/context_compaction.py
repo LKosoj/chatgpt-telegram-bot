@@ -14,7 +14,7 @@ from typing import Any, Callable
 import tiktoken
 from PIL import Image
 
-from .chat_response_utils import leading_system_count
+from .chat_response_utils import RAW_TOOL_RESULT_RE, leading_system_count
 from .utils import decode_image, log_exception_shape
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,47 @@ SUMMARY_WINDOW_PROMPT = (
 # fallback) so a `[prior_summary]` system message can be told apart from an
 # ordinary system prompt regardless of which path created it.
 PRIOR_SUMMARY_PREFIX = "[prior_summary]: "
+
+
+def _has_meaningful_text(content: Any) -> bool:
+    if content is None:
+        return False
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict) and item.get("type") == "text":
+                text = item.get("text")
+                if isinstance(text, str) and text.strip():
+                    return True
+            elif isinstance(item, str) and item.strip():
+                return True
+        return False
+    if not content:
+        return False
+    return bool(str(content).strip())
+
+
+def is_conversational_message(msg: Any) -> bool:
+    if not isinstance(msg, dict):
+        return False
+    role = msg.get("role")
+    if role == "user":
+        content = msg.get("content")
+        if isinstance(content, str) and RAW_TOOL_RESULT_RE.match(content):
+            return False
+        return True
+    if role == "assistant":
+        if not (msg.get("tool_calls") or msg.get("function_call")):
+            return True
+        return _has_meaningful_text(msg.get("content"))
+    return False
+
+
+def count_conversational_messages(messages: list | None) -> int:
+    if not messages:
+        return 0
+    return sum(1 for msg in messages if is_conversational_message(msg))
 
 
 def safe_cut_index(msgs: list, naive_cut: int) -> int:

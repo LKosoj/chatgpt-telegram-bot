@@ -10,12 +10,15 @@ from PIL import Image
 from bot.context_compaction import (
     PRIOR_SUMMARY_PREFIX,
     SUMMARY_WINDOW_PROMPT,
+    _has_meaningful_text,
     cap_text_with_notice,
     check_request_budget,
+    count_conversational_messages,
     count_messages_tokens,
     count_vision_tokens,
     deterministic_summary_text,
     encoding_for_model_or_default,
+    is_conversational_message,
     safe_cut_index,
     serialize_messages_for_summary,
     trim_conversation_with_deterministic_summary,
@@ -242,3 +245,91 @@ def test_count_messages_tokens_text_tool_calls_and_multimodal():
     total = count_messages_tokens(messages, "gpt-4o", count_vision_fn=fake_vision)
     assert len(called) == 1 and called[0] > 0
     assert total > 123
+
+
+def test_count_conversational_messages_excludes_system_and_tool_steps():
+    messages = [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "user", "content": "Find weather"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "c1", "function": {"name": "weather"}}],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "sunny"},
+        {
+            "role": "assistant",
+            "content": "   ",
+            "tool_calls": [{"id": "c2", "function": {"name": "forecast"}}],
+        },
+        {"role": "tool", "tool_call_id": "c2", "content": "20C"},
+        {
+            "role": "assistant",
+            "content": "Checking details...",
+            "tool_calls": [{"id": "c3", "function": {"name": "details"}}],
+        },
+        {"role": "tool", "tool_call_id": "c3", "content": "clear"},
+        {
+            "role": "assistant",
+            "content": [{"type": "image_url", "image_url": {"url": "x"}}, {"type": "text", "text": "  "}],
+            "tool_calls": [{"id": "c4", "function": {"name": "img"}}],
+        },
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "Looking at chart"}],
+            "tool_calls": [{"id": "c5", "function": {"name": "chart"}}],
+        },
+        {
+            "role": "assistant",
+            "content": None,
+            "function_call": {"name": "legacy_fn", "arguments": "{}"},
+        },
+        {"role": "function", "name": "legacy_fn", "content": "ok"},
+        {
+            "role": "assistant",
+            "content": "Running legacy fn",
+            "function_call": {"name": "legacy_fn", "arguments": "{}"},
+        },
+        {"role": "assistant", "content": "It is sunny and 20C."},
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": [{"type": "text", "text": "Thanks"}]},
+        {"role": "developer", "content": "unknown role"},
+        "not-a-dict",
+        None,
+    ]
+
+    assert is_conversational_message({"role": "system", "content": "sys"}) is False
+    assert is_conversational_message({"role": "tool", "content": "res"}) is False
+    assert is_conversational_message({"role": "function", "content": "res"}) is False
+    assert is_conversational_message({"role": "assistant", "content": ["  ", "note"], "tool_calls": [{"id": "1"}]}) is True
+    assert is_conversational_message({"role": "assistant", "content": 123, "tool_calls": [{"id": "1"}]}) is True
+    assert is_conversational_message("raw") is False
+
+    # Counted:
+    # 1. user "Find weather"
+    # 2. assistant with tool_calls + "Checking details..."
+    # 3. assistant with tool_calls + [{"type": "text", "text": "Looking at chart"}]
+    # 4. assistant with function_call + "Running legacy fn"
+    # 5. assistant "It is sunny and 20C."
+    # 6. assistant "" (no tool_calls / function_call)
+    # 7. user [{"type": "text", "text": "Thanks"}]
+    assert count_conversational_messages(messages) == 7
+
+
+def test_conversational_message_edge_cases():
+    assert count_conversational_messages(None) == 0
+    assert count_conversational_messages([]) == 0
+    assert _has_meaningful_text({}) is False
+    assert _has_meaningful_text(False) is False
+    assert is_conversational_message(
+        {"role": "assistant", "content": {}, "tool_calls": [{"id": "1"}]}
+    ) is False
+    assert is_conversational_message(
+        {"role": "assistant", "content": False, "tool_calls": [{"id": "1"}]}
+    ) is False
+    assert is_conversational_message(
+        {"role": "user", "content": "Function foo.bar returned: {\"ok\": true}"}
+    ) is False
+    assert is_conversational_message(
+        {"role": "user", "content": "Regular user question about Function foo.bar"}
+    ) is True

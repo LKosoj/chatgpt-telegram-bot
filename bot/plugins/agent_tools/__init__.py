@@ -163,6 +163,15 @@ class AgentToolsPlugin(
         "deliver_to_user",
         "run_subagents",
     })
+    output_cap_exempt_functions = frozenset({
+        "get_skill",
+        "get_skill_reference",
+        "get_skill_resource",
+        "activate_skill",
+        "manage_plan_tasks",
+        "update_working_checkpoint",
+        "deliver_to_user",
+    })
 
     DELIVERY_DEDUP_WINDOW_SECONDS = 60
     DELIVERY_MAX_ARTIFACT_BYTES = 49 * 1024 * 1024

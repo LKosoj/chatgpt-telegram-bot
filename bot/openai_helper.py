@@ -4,6 +4,8 @@ import datetime
 import logging
 import math
 import os
+import re
+import tempfile
 import asyncio
 import uuid
 import time
@@ -11,6 +13,7 @@ import inspect
 from collections import deque
 from contextlib import aclosing, asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, cast
 from datetime import datetime as dt
@@ -29,6 +32,7 @@ from .utils import (
     escape_markdown,
     log_exception_shape,
     log_value_shape,
+    prepare_vision_image_bytes,
 )
 from .plugin_manager import PluginManager
 from .database import Database
@@ -44,9 +48,11 @@ from .context_compaction import (
     SUMMARY_WINDOW_PROMPT,
     cap_text_with_notice,
     check_request_budget,
+    count_conversational_messages,
     count_messages_tokens,
     count_vision_tokens,
     deterministic_summary_text,
+    is_conversational_message,
     safe_cut_index,
     serialize_messages_for_summary,
     trim_conversation_with_deterministic_summary,
@@ -68,6 +74,7 @@ from .chat_modes_registry import ChatModesRegistry
 from .conversation_state import ChatStateRegistry, _FieldView, _UNSET
 from .chat_response_utils import (
     EMPTY_MODEL_RESPONSE_ERROR,
+    RAW_TOOL_RESULT_RE,
     StreamingThinkTagFilter,
     aggregate_usage_split,
     choice_message_text as _choice_message_text,
@@ -113,6 +120,10 @@ logger = logging.getLogger(__name__)
 VISION_MAX_ATTEMPTS = 3
 TOOL_RESULTS_KEEP_FULL = 5
 TOOL_RESULT_SUMMARY_CHARS = 240
+TOOL_RESULT_MAX_CHARS = 24000
+TOOL_RESULT_OVERFLOW_MAX_BYTES = 5 * 1024 * 1024
+TOOL_RESULT_OVERFLOW_MAX_FILES = 100
+TOOL_RESULT_OVERFLOW_MAX_AGE_SECONDS = 24 * 3600
 INTERRUPTED_TOOL_RESULT_NOTICE = (
     "Tool result missing: the platform restarted while this tool call was running and its "
     "outcome was never recorded. Do not assume it succeeded or failed — verify what actually "
@@ -128,6 +139,37 @@ _STREAM_USAGE_ACCUMULATOR: ContextVar[Optional[dict[str, Any]]] = ContextVar(
     "openai_helper_stream_usage_accumulator", default=None
 )
 USAGE_SOURCES = frozenset({"chat", "vision", "subagent", "cron", "hindsight", "plugin", "utility"})
+
+
+def _prune_tool_overflow_dir(overflow_dir: Path) -> None:
+    """Opportunistically prune stale or excess tool-output overflow files."""
+    try:
+        now = time.time()
+        entries: list[tuple[float, Path]] = []
+        for entry in overflow_dir.iterdir():
+            try:
+                if not entry.is_file():
+                    continue
+                mtime = entry.stat().st_mtime
+                if now - mtime > TOOL_RESULT_OVERFLOW_MAX_AGE_SECONDS:
+                    entry.unlink(missing_ok=True)
+                else:
+                    entries.append((mtime, entry))
+            except OSError:
+                continue
+        if len(entries) > TOOL_RESULT_OVERFLOW_MAX_FILES:
+            entries.sort(key=lambda item: (item[0], item[1].name))
+            remaining = len(entries)
+            for _mtime, old_entry in entries:
+                if remaining <= TOOL_RESULT_OVERFLOW_MAX_FILES:
+                    break
+                try:
+                    old_entry.unlink(missing_ok=True)
+                    remaining -= 1
+                except OSError:
+                    continue
+    except Exception:
+        pass
 
 
 def _infer_usage_source(kind: str | None) -> str:
@@ -155,6 +197,73 @@ def _extract_usage_counts(usage: Any) -> tuple[int | None, int | None, int | Non
     if (total_tokens is None or total_tokens == 0) and valid_prompt and valid_completion:
         total_tokens = prompt_tokens + completion_tokens
     return prompt_tokens, completion_tokens, total_tokens
+
+
+def _log_summarization_trigger(
+    *,
+    chat_id,
+    session_id,
+    path: str,
+    exceeded_max_tokens: bool,
+    exceeded_max_history_size: bool,
+    token_count: int,
+    context_window: int,
+    messages: list,
+) -> None:
+    reason = (
+        "both"
+        if (exceeded_max_tokens and exceeded_max_history_size)
+        else ("tokens" if exceeded_max_tokens else "history_size")
+    )
+    total_messages = len(messages)
+    conversational_messages = count_conversational_messages(messages)
+    tool_messages = sum(
+        1
+        for m in messages
+        if isinstance(m, dict)
+        and not is_conversational_message(m)
+        and (
+            m.get("role") in ("tool", "function")
+            or (
+                m.get("role") == "assistant"
+                and bool(m.get("tool_calls") or m.get("function_call"))
+            )
+            or (
+                m.get("role") == "user"
+                and isinstance(m.get("content"), str)
+                and bool(RAW_TOOL_RESULT_RE.match(m["content"]))
+            )
+        )
+    )
+    logger.info(
+        "Summarization triggered chat_id=%s session_id=%s path=%s reason=%s "
+        "token_count=%d context_window=%d total_messages=%d conversational_messages=%d tool_messages=%d",
+        chat_id,
+        session_id,
+        path,
+        reason,
+        token_count,
+        context_window,
+        total_messages,
+        conversational_messages,
+        tool_messages,
+    )
+
+
+def _tool_specs_footprint(tools: Any) -> tuple[int, int, int]:
+    if not tools:
+        return (0, 0, 0)
+    try:
+        tools_count = len(tools)
+    except TypeError:
+        return (0, 0, 0)
+    try:
+        serialized = json.dumps(tools, ensure_ascii=False, separators=(",", ":"), default=str)
+    except Exception:
+        return (tools_count, 0, 0)
+    tools_chars = len(serialized)
+    tools_approx_tokens = tools_chars // 4
+    return (tools_count, tools_chars, tools_approx_tokens)
 
 
 def _make_stream_chunk(
@@ -824,14 +933,18 @@ class OpenAIHelper:
                 'payload': kwargs,
             })
         trace = get_trace()
-        logger.info(
-            "LLM request request_id=%s kind=%s model=%s stream=%s tools_count=%d",
-            trace.turn_id if trace else None,
-            kind,
-            kwargs.get('model'),
-            bool(kwargs.get('stream')),
-            len(kwargs.get('tools') or []),
-        )
+        if logger.isEnabledFor(logging.INFO):
+            tools_count, tools_chars, tools_approx_tokens = _tool_specs_footprint(kwargs.get('tools'))
+            logger.info(
+                "LLM request request_id=%s kind=%s model=%s stream=%s tools_count=%d tools_chars=%d tools_approx_tokens=%d",
+                trace.turn_id if trace else None,
+                kind,
+                kwargs.get('model'),
+                bool(kwargs.get('stream')),
+                tools_count,
+                tools_chars,
+                tools_approx_tokens,
+            )
         first_finish_reason = None
         last_usage = None
         final_tool_calls = None
@@ -1905,10 +2018,21 @@ class OpenAIHelper:
 
             # Summarize the chat history if it's too long to avoid excessive token usage
             token_count = self.__count_tokens(self.conversations[state_key], model_to_use)
-            exceeded_max_tokens = token_count + max_tokens > self._context_window(model_to_use) * 0.95
-            exceeded_max_history_size = len(self.conversations[state_key]) > self.config['max_history_size']
+            context_window = self._context_window(model_to_use)
+            exceeded_max_tokens = token_count + max_tokens > context_window * 0.95
+            exceeded_max_history_size = count_conversational_messages(self.conversations[state_key]) > self.config['max_history_size']
 
             if exceeded_max_tokens or exceeded_max_history_size:
+                _log_summarization_trigger(
+                    chat_id=chat_id,
+                    session_id=session_id,
+                    path="chat",
+                    exceeded_max_tokens=exceeded_max_tokens,
+                    exceeded_max_history_size=exceeded_max_history_size,
+                    token_count=token_count,
+                    context_window=context_window,
+                    messages=self.conversations[state_key],
+                )
                 logger.info(f'Chat history for chat ID {chat_id} is too long. Summarising...')
                 # Pre-dispatch: let session-memory subscribers (e.g. Hindsight)
                 # snapshot the outgoing window before _summarize_and_trim
@@ -2106,7 +2230,17 @@ class OpenAIHelper:
             if payload.get("error"):
                 return "error: " + cls._compact_text_preview(payload.get("error"))
             if payload.get("success") is False:
-                detail = payload.get("message") or payload.get("result") or "success=false"
+                detail = (
+                    payload.get("message")
+                    or payload.get("summary")
+                    or payload.get("detail")
+                    or payload.get("result")
+                )
+                if not detail:
+                    preserved = payload.get("preserved")
+                    if isinstance(preserved, dict):
+                        detail = preserved.get("message") or preserved.get("status")
+                detail = detail or "success=false"
                 return "success=false: " + cls._compact_text_preview(detail)
 
             direct_result = payload.get("direct_result")
@@ -2129,6 +2263,13 @@ class OpenAIHelper:
                 value = payload.get(key)
                 if value:
                     return f"{key}: " + cls._compact_text_preview(value)
+
+            if payload.get("truncated"):
+                preserved = payload.get("preserved")
+                if isinstance(preserved, dict) and preserved.get("message"):
+                    return "message: " + cls._compact_text_preview(preserved["message"])
+                if payload.get("note"):
+                    return cls._compact_text_preview(payload["note"])
 
             keys = ", ".join(sorted(str(key) for key in payload.keys())[:8])
             return f"JSON result with keys: {keys}" if keys else "JSON object result"
@@ -2153,16 +2294,365 @@ class OpenAIHelper:
 
         for entry in artifact_entries_from_tool_response(tool_name, content):
             add_path(entry.get("path"))
-        payload = OpenAIHelper._json_payload(content)
-        if isinstance(payload, dict):
-            for key in ("path", "file_path", "value", "output_path", "artifact_path"):
-                add_path(payload.get(key))
+        def scan_dict(mapping: dict[str, Any]) -> None:
+            for key in ("path", "file_path", "value", "output_path", "artifact_path", "overflow_path"):
+                add_path(mapping.get(key))
             for key in ("paths", "artifact_paths"):
-                values = payload.get(key)
+                values = mapping.get(key)
                 if isinstance(values, list):
                     for value in values:
                         add_path(value)
+
+        payload = OpenAIHelper._json_payload(content)
+        if isinstance(payload, dict):
+            scan_dict(payload)
+            preserved = payload.get("preserved")
+            if isinstance(preserved, dict):
+                scan_dict(preserved)
         return paths
+
+    def _resolve_plugin_for_function(self, function_name: str) -> tuple[str, Any | None]:
+        name = str(function_name or "")
+        prefix = name.split(".", 1)[0] if name else ""
+        pm = getattr(self, "plugin_manager", None)
+        if pm is None:
+            return prefix, None
+        get_plugin = getattr(pm, "get_plugin", None)
+        if not callable(get_plugin):
+            return prefix, None
+        plugin = None
+        if prefix:
+            try:
+                plugin = get_plugin(prefix)
+            except Exception:
+                plugin = None
+        if plugin is not None:
+            return prefix, plugin
+        get_name = getattr(pm, "get_plugin_name_by_function_name", None)
+        if callable(get_name):
+            try:
+                resolved_name = get_name(name)
+            except Exception:
+                resolved_name = None
+            if resolved_name:
+                try:
+                    plugin = get_plugin(resolved_name)
+                except Exception:
+                    plugin = None
+                if plugin is not None:
+                    return str(resolved_name), plugin
+        return prefix, None
+
+    @staticmethod
+    def _is_output_cap_exempt(plugin: Any | None, function_name: str) -> bool:
+        if plugin is None:
+            return False
+        checker = getattr(plugin, "is_output_cap_exempt", None)
+        if callable(checker):
+            try:
+                return bool(checker(function_name))
+            except Exception:
+                return False
+        exempt = getattr(plugin, "output_cap_exempt_functions", None)
+        if not exempt:
+            return False
+        name = str(function_name or "")
+        short_name = name.split(".", 1)[1] if "." in name else name
+        try:
+            return short_name in exempt or name in exempt
+        except TypeError:
+            return False
+
+    def _save_tool_output_overflow(
+        self,
+        function_name: str,
+        content: str,
+        *,
+        is_json: bool,
+        chat_id: Any = None,
+    ) -> str | None:
+        config = getattr(self, "config", None)
+        if not isinstance(config, dict):
+            config = {}
+        if not config.get("tool_result_overflow_enabled", True):
+            return None
+
+        pm = getattr(self, "plugin_manager", None)
+        pm_storage_root = getattr(pm, "storage_root", None) if pm is not None else None
+        if config.get("tool_result_overflow_dir"):
+            overflow_dir = Path(str(config["tool_result_overflow_dir"]))
+        elif pm_storage_root:
+            overflow_dir = Path(str(pm_storage_root)) / "tool_overflow"
+        elif config.get("plugin_storage_root"):
+            overflow_dir = Path(str(config["plugin_storage_root"])) / "tool_overflow"
+        else:
+            overflow_dir = Path(tempfile.gettempdir()) / "chatgpt_bot_tool_overflow"
+
+        if chat_id is not None:
+            safe_chat_id = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(chat_id)).strip("._") or "chat"
+            safe_chat_id = safe_chat_id[:64]
+            overflow_dir = overflow_dir / safe_chat_id
+
+        sanitized_fn = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(function_name or "tool")).strip("._") or "tool"
+        sanitized_fn = sanitized_fn[:48]
+        ext = "json" if is_json else "txt"
+        epoch_ms = int(time.time() * 1000)
+        filename = f"{epoch_ms}_{sanitized_fn}_{uuid.uuid4().hex[:8]}.{ext}"
+
+        raw_bytes = content.encode("utf-8", errors="replace")
+        if len(raw_bytes) > TOOL_RESULT_OVERFLOW_MAX_BYTES:
+            raw_bytes = raw_bytes[:TOOL_RESULT_OVERFLOW_MAX_BYTES].decode("utf-8", errors="ignore").encode("utf-8")
+
+        try:
+            overflow_dir = overflow_dir.resolve()
+            overflow_dir.mkdir(parents=True, exist_ok=True)
+            file_path = overflow_dir / filename
+            file_path.write_bytes(raw_bytes)
+        except OSError as exc:
+            logger.warning(
+                "Failed to save tool output overflow function_name=%s error=%s",
+                function_name,
+                type(exc).__name__,
+            )
+            return None
+
+        # Opportunistically prune stale or excess overflow files off the event loop when async.
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            _prune_tool_overflow_dir(overflow_dir)
+        else:
+            loop.run_in_executor(None, _prune_tool_overflow_dir, overflow_dir)
+
+        return str(file_path)
+
+    @staticmethod
+    def _build_head_tail_preview(text: str, budget: int) -> str:
+        if budget <= 0:
+            return ""
+        if len(text) <= budget:
+            return text
+        sep = "\n... [truncated] ...\n"
+        if budget <= len(sep) + 4:
+            return text[:budget]
+        avail = budget - len(sep)
+        tail_len = min(avail // 5, 2000)
+        head_len = avail - tail_len
+        if tail_len > 0:
+            return text[:head_len] + sep + text[-tail_len:]
+        return text[:head_len]
+
+    @classmethod
+    def _fit_json_envelope(
+        cls,
+        envelope: dict[str, Any],
+        preview_source: str,
+        max_chars: int,
+        original_chars: int,
+    ) -> str:
+        def dumps(obj: dict[str, Any]) -> str:
+            return json.dumps(obj, ensure_ascii=False)
+
+        candidate = dict(envelope)
+        candidate.pop("preview", None)
+        base = dumps(candidate)
+
+        if len(base) <= max_chars:
+            room = max_chars - len(base)
+            with_empty = dict(candidate)
+            with_empty["preview"] = ""
+            if len(dumps(with_empty)) <= max_chars and room > 16:
+                lo, hi = 1, min(len(preview_source), room)
+                best = base
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    trial = dict(candidate)
+                    trial["preview"] = cls._build_head_tail_preview(preview_source, mid)
+                    serialized = dumps(trial)
+                    if len(serialized) <= max_chars:
+                        best = serialized
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                return best
+            return base
+
+        for drop_key in ("note", "preserved", "original_keys"):
+            if drop_key in candidate:
+                candidate.pop(drop_key, None)
+                serialized = dumps(candidate)
+                if len(serialized) <= max_chars:
+                    return serialized
+
+        if "error" in candidate and isinstance(candidate["error"], str):
+            err_text = candidate["error"]
+            without_err = dict(candidate)
+            without_err.pop("error", None)
+            if len(dumps(without_err)) <= max_chars:
+                lo, hi = 0, len(err_text)
+                best = dumps(without_err)
+                while lo <= hi:
+                    mid = (lo + hi) // 2
+                    trial = dict(without_err)
+                    if mid > 0:
+                        trial["error"] = err_text[:mid]
+                    serialized = dumps(trial)
+                    if len(serialized) <= max_chars:
+                        best = serialized
+                        lo = mid + 1
+                    else:
+                        hi = mid - 1
+                return best
+            candidate = without_err
+
+        for drop_key in ("overflow_path", "original_type", "original_items", "success", "ok"):
+            if drop_key in candidate:
+                candidate.pop(drop_key, None)
+                serialized = dumps(candidate)
+                if len(serialized) <= max_chars:
+                    return serialized
+
+        minimal = dumps({"truncated": True, "original_chars": original_chars})
+        if len(minimal) <= max_chars:
+            return minimal
+        tiny = dumps({"truncated": True})
+        if len(tiny) <= max_chars:
+            return tiny
+        return "{}" if max_chars >= 2 else ""
+
+    def _cap_tool_result_content(
+        self,
+        function_name: str,
+        content: str,
+        *,
+        plugin: Any | None,
+        chat_id: Any = None,
+    ) -> str:
+        config = getattr(self, "config", None)
+        if not isinstance(config, dict):
+            config = {}
+        raw_max_chars = config.get("tool_result_max_chars", TOOL_RESULT_MAX_CHARS)
+        if isinstance(raw_max_chars, bool):
+            max_chars = TOOL_RESULT_MAX_CHARS
+        else:
+            try:
+                max_chars = int(raw_max_chars)
+            except (TypeError, ValueError):
+                max_chars = TOOL_RESULT_MAX_CHARS
+
+        if max_chars <= 0 or len(content) <= max_chars or self._is_output_cap_exempt(plugin, function_name):
+            return content
+
+        payload = self._json_payload(content)
+        is_json = isinstance(payload, (dict, list))
+        overflow_path = self._save_tool_output_overflow(
+            function_name, content, is_json=is_json, chat_id=chat_id
+        )
+
+        note = (
+            f"Tool output truncated ({len(content)} chars). Full output saved to {overflow_path}."
+            if overflow_path
+            else f"Tool output truncated ({len(content)} chars)."
+        )
+
+        if isinstance(payload, dict):
+            envelope: dict[str, Any] = {
+                "truncated": True,
+                "original_chars": len(content),
+                "original_keys": [str(k) for k in list(payload.keys())[:25]],
+            }
+            if overflow_path:
+                envelope["overflow_path"] = overflow_path
+            err_val = payload.get("error")
+            if err_val:
+                err_str = (
+                    err_val
+                    if isinstance(err_val, str)
+                    else json.dumps(err_val, ensure_ascii=False, default=str)
+                )
+                if len(err_str) > 1000:
+                    err_str = err_str[:1000] + "..."
+                envelope["error"] = err_str
+            if payload.get("success") is False:
+                envelope["success"] = False
+            if payload.get("ok") is False:
+                envelope["ok"] = False
+
+            preserved: dict[str, Any] = {}
+            preserve_keys = (
+                "status",
+                "message",
+                "exit_code",
+                "returncode",
+                "command",
+                "url",
+                "title",
+                "path",
+                "file_path",
+                "output_path",
+                "artifact_path",
+                "paths",
+                "artifact_paths",
+            )
+            for key in preserve_keys:
+                if key not in payload:
+                    continue
+                val = payload[key]
+                if val is None or isinstance(val, (bool, int, float)):
+                    preserved[key] = val
+                elif isinstance(val, str):
+                    preserved[key] = val if len(val) <= 300 else val[:300] + "..."
+                elif key in ("paths", "artifact_paths") and isinstance(val, list):
+                    kept = [
+                        item if len(item) <= 300 else item[:300] + "..."
+                        for item in val[:20]
+                        if isinstance(item, str)
+                    ]
+                    if kept:
+                        preserved[key] = kept
+            if preserved:
+                envelope["preserved"] = preserved
+            envelope["note"] = note
+            capped = self._fit_json_envelope(envelope, content, max_chars, len(content))
+        elif isinstance(payload, list):
+            envelope = {
+                "truncated": True,
+                "original_type": "list",
+                "original_items": len(payload),
+                "original_chars": len(content),
+            }
+            if overflow_path:
+                envelope["overflow_path"] = overflow_path
+            envelope["note"] = note
+            capped = self._fit_json_envelope(envelope, content, max_chars, len(content))
+        else:
+            notice = (
+                f"\n... [tool output truncated: {len(content)} chars total; full output saved to {overflow_path}] ...\n"
+                if overflow_path
+                else f"\n... [tool output truncated: {len(content)} chars total] ...\n"
+            )
+            if len(notice) >= max_chars:
+                notice = "\n...[truncated]...\n"
+            if len(notice) >= max_chars:
+                capped = content[:max_chars]
+            else:
+                avail = max_chars - len(notice)
+                tail_len = min(avail // 5, 2000)
+                head_len = avail - tail_len
+                capped = (
+                    content[:head_len] + notice + content[-tail_len:]
+                    if tail_len > 0
+                    else content[:head_len] + notice
+                )
+
+        logger.info(
+            "Tool output capped function_name=%s original_chars=%d capped_chars=%d overflow_saved=%s",
+            function_name,
+            len(content),
+            len(capped),
+            bool(overflow_path),
+        )
+        return capped
 
     def _compact_tool_message_content(self, message: dict[str, Any]) -> str:
         content = self._tool_result_content(message.get("content", ""))
@@ -2593,8 +3083,10 @@ class OpenAIHelper:
         detail: str | None = None,
     ) -> str:
         """Stateless vision inspection of raw image bytes without mutating history or acquiring chat locks."""
-        b64 = base64.b64encode(image_bytes).decode("ascii")
-        data_url = f"data:{mime_type};base64,{b64}"
+        prepared_bytes, out_mime = await asyncio.to_thread(
+            prepare_vision_image_bytes, image_bytes, mime_type=mime_type
+        )
+        data_url = f"data:{out_mime};base64,{base64.b64encode(prepared_bytes).decode('ascii')}"
         model = self.config.get("vision_model") or self.config.get("model")
         response = await self.chat_completion(
             model=model,
@@ -2787,10 +3279,21 @@ class OpenAIHelper:
             # Summarize the chat history if it's too long to avoid excessive token usage
             vision_model = self.config['vision_model']
             token_count = self.__count_tokens(self.conversations[state_key], vision_model)
-            exceeded_max_tokens = token_count + self.config['vision_max_tokens'] > self._context_window(vision_model)
-            exceeded_max_history_size = len(self.conversations[state_key]) > self.config['max_history_size']
+            context_window = self._context_window(vision_model)
+            exceeded_max_tokens = token_count + self.config['vision_max_tokens'] > context_window
+            exceeded_max_history_size = count_conversational_messages(self.conversations[state_key]) > self.config['max_history_size']
 
             if exceeded_max_tokens or exceeded_max_history_size:
+                _log_summarization_trigger(
+                    chat_id=chat_id,
+                    session_id=session_id,
+                    path="vision",
+                    exceeded_max_tokens=exceeded_max_tokens,
+                    exceeded_max_history_size=exceeded_max_history_size,
+                    token_count=token_count,
+                    context_window=context_window,
+                    messages=self.conversations[state_key],
+                )
                 logger.info(f'Chat history for chat ID {chat_id} is too long. Summarising...')
                 # Pre-dispatch: let session-memory subscribers (e.g. Hindsight)
                 # snapshot the outgoing vision window before _summarize_and_trim
@@ -3008,7 +3511,7 @@ class OpenAIHelper:
 
             content = [{'type': 'text', 'text': prompt}]
             for fileobj in fileobjs:
-                image = encode_image(fileobj)
+                image = await asyncio.to_thread(encode_image, fileobj)
                 content.append({
                     'type': 'image_url',
                     'image_url': {'url': image, 'detail': self.config['vision_detail']},
@@ -3162,7 +3665,7 @@ class OpenAIHelper:
 
         try:
             state_key = self._chat_state_key(chat_id)
-            image = encode_image(fileobj)
+            image = await asyncio.to_thread(encode_image, fileobj)
             prompt = self.config['vision_prompt'] if prompt is None else prompt
 
             content = [{'type':'text', 'text':prompt}, {'type':'image_url', \
@@ -4201,16 +4704,13 @@ class OpenAIHelper:
         if model_to_use is None:
             raise RuntimeError("model_to_use is required when adding tool results to history")
         content = self._tool_result_content(content)
-        get_plugin = getattr(self.plugin_manager, "get_plugin", None)
-        if callable(get_plugin):
-            plugin_id = str(function_name or "").split(".", 1)[0]
-            try:
-                plugin = get_plugin(plugin_id)
-            except Exception:
-                plugin = None
-            if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
-                from .plugins.plugin import wrap_untrusted_tool_output
-                content = wrap_untrusted_tool_output(plugin_id, content)
+        plugin_id, plugin = self._resolve_plugin_for_function(function_name)
+        content = self._cap_tool_result_content(
+            function_name, content, plugin=plugin, chat_id=chat_id
+        )
+        if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
+            from .plugins.plugin import wrap_untrusted_tool_output
+            content = wrap_untrusted_tool_output(plugin_id, content)
         to_model_name = getattr(self.plugin_manager, "to_model_function_name", None)
         model_function_name = (
             to_model_name(function_name) if callable(to_model_name) else function_name
@@ -4428,6 +4928,18 @@ class OpenAIHelper:
             keep_ratio = 0.5
         keep_ratio = min(max(keep_ratio, 0.1), 0.9)
         naive_cut = max(1, int(len(non_system) * (1.0 - keep_ratio)))
+        max_history_size = self.config.get('max_history_size')
+        if (
+            isinstance(max_history_size, int)
+            and not isinstance(max_history_size, bool)
+            and max_history_size > 0
+        ):
+            target_kept_conv = max(1, int(max_history_size * keep_ratio))
+            kept_conv = count_conversational_messages(non_system[naive_cut:])
+            while kept_conv > target_kept_conv and naive_cut < len(non_system) - 1:
+                if is_conversational_message(non_system[naive_cut]):
+                    kept_conv -= 1
+                naive_cut += 1
         cut = self._safe_cut_index(non_system, naive_cut)
         if cut <= 0 or cut >= len(non_system):
             logger.info(

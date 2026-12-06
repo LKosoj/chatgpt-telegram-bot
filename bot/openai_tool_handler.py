@@ -79,6 +79,75 @@ def _strip_framework_tool_args(args: dict) -> None:
         args.pop(key, None)
 
 
+def _resolve_tool_plugin_id(helper, function_name: str) -> str | None:
+    try:
+        pm = getattr(helper, "plugin_manager", None)
+        resolver = getattr(pm, "get_plugin_name_by_function_name", None)
+        if callable(resolver):
+            try:
+                plugin_id = resolver(function_name)
+            except Exception:
+                plugin_id = None
+            if isinstance(plugin_id, str) and plugin_id:
+                return plugin_id
+        if isinstance(function_name, str) and "." in function_name:
+            prefix = function_name.split(".", 1)[0]
+            return prefix or None
+        return None
+    except Exception:
+        return None
+
+
+def _resolve_chat_mode(helper, chat_id) -> str | None:
+    if chat_id is None:
+        return None
+    try:
+        conversations = getattr(helper, "conversations", None)
+        if not isinstance(conversations, dict):
+            return None
+        messages = conversations.get(_chat_state_key(helper, chat_id))
+        if not isinstance(messages, (list, tuple)):
+            return None
+        system_msg = next(
+            (msg for msg in messages if isinstance(msg, dict) and msg.get("role") == "system"),
+            None,
+        )
+        if not system_msg:
+            return None
+        mode_key = system_msg.get("mode_key")
+        if isinstance(mode_key, str) and mode_key:
+            return mode_key
+        registry = getattr(helper, "chat_modes_registry", None)
+        if registry is None:
+            return None
+        get_mode_key = getattr(registry, "get_mode_key_by_system_prompt", None)
+        if not callable(get_mode_key):
+            return None
+        resolved = get_mode_key(system_msg.get("content"))
+        if isinstance(resolved, str) and resolved:
+            return resolved
+        return None
+    except Exception:
+        return None
+
+
+_TRUNCATED_PAYLOAD_KEYS = ("truncated", "output_truncated", "stdout_truncated", "stderr_truncated")
+
+
+def _detect_tool_output_truncated(normalized) -> bool:
+    if normalized is None:
+        return False
+    payload = getattr(normalized, "payload", None)
+    if isinstance(payload, dict):
+        for key in _TRUNCATED_PAYLOAD_KEYS:
+            if payload.get(key):
+                return True
+    content = getattr(normalized, "content", None)
+    if isinstance(content, str) and ("... [truncated]" in content or "...[truncated " in content):
+        return True
+    return False
+
+
 def _positive_int_env(name: str, default: int) -> int:
     try:
         return max(1, int(os.getenv(name, str(default))))
@@ -172,9 +241,10 @@ async def _call_function_bounded(
         )
         slog = getattr(helper, "session_logger", None)
         start = time.monotonic()
-        ok = True
+        ok = False
         error = None
         result_content = ""
+        normalized = None
         tool_call_id_text = str(tool_call_id) if tool_call_id is not None else ""
         arguments = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False, default=str)
         _record_session_event(
@@ -204,13 +274,40 @@ async def _call_function_bounded(
             error = normalized.error
             result_content = _compact_event_content(result)
             return result
+        except asyncio.CancelledError:
+            ok = False
+            error = "cancelled"
+            raise
         except Exception as exc:
             ok = False
             error = str(exc)
             raise
         finally:
+            duration_ms = int((time.monotonic() - start) * 1000)
+            try:
+                norm_content = getattr(normalized, "content", None)
+                output_chars = len(norm_content) if isinstance(norm_content, str) else 0
+                truncated = _detect_tool_output_truncated(normalized)
+                plugin_id = _resolve_tool_plugin_id(helper, name)
+                effective_chat_id = (
+                    tool_chat_id
+                    if tool_chat_id is not None
+                    else getattr(request_context, "chat_id", None)
+                )
+                chat_mode = _resolve_chat_mode(helper, effective_chat_id)
+                logger.info(
+                    "Tool execution function_name=%s plugin_id=%s chat_mode=%s ok=%s output_chars=%d truncated=%s duration_ms=%d",
+                    name,
+                    plugin_id,
+                    chat_mode,
+                    ok,
+                    output_chars,
+                    truncated,
+                    duration_ms,
+                )
+            except Exception:
+                pass
             if slog is not None and get_trace() is not None:
-                duration_ms = int((time.monotonic() - start) * 1000)
                 _record_session_event(
                     helper,
                     event_to_log_dict(AIToolExecutionEnd(

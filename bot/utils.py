@@ -8,9 +8,10 @@ import os
 import io
 import base64
 import re
+import sys
 import time
 from pathlib import Path
-from PIL import Image
+from PIL import Image, ImageOps
 from typing import Any, cast
 import uuid
 
@@ -1655,13 +1656,88 @@ def cleanup_intermediate_files(response: Any, *, storage_root: str | Path | None
         ):
             os.remove(value)
 
+VISION_IMAGE_MAX_SIDE = 2048
+VISION_IMAGE_MAX_BYTES = 1_572_864  # 1.5 MiB
+VISION_IMAGE_JPEG_QUALITY = 90
+
+
+def prepare_vision_image_bytes(
+    image_bytes: bytes,
+    *,
+    mime_type: str = "image/jpeg",
+    max_side: int = VISION_IMAGE_MAX_SIDE,
+    max_bytes: int = VISION_IMAGE_MAX_BYTES,
+    jpeg_quality: int = VISION_IMAGE_JPEG_QUALITY,
+) -> tuple[bytes, str]:
+    """Gently resize oversized images and compress heavy payloads to JPEG for vision requests."""
+    if not image_bytes:
+        return image_bytes, mime_type
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as img:
+            if max(img.size) <= max_side and len(image_bytes) <= max_bytes:
+                return image_bytes, mime_type
+
+            img = ImageOps.exif_transpose(img)
+
+            if img.mode.startswith("I;16"):
+                if img.mode == "I;16N":
+                    endian_mode = "I;16L" if sys.byteorder == "little" else "I;16B"
+                    img = Image.frombytes(endian_mode, img.size, img.tobytes())
+                img = img.convert("I").point(lambda p: p * (1.0 / 256.0)).convert("L").convert("RGB")
+            elif img.mode == "I":
+                lo, hi = img.getextrema()
+                if lo >= 0 and hi <= 255:
+                    img = img.convert("L").convert("RGB")
+                elif lo >= 0 and hi <= 65535:
+                    img = img.point(lambda p: p * (1.0 / 256.0)).convert("L").convert("RGB")
+                elif hi > lo:
+                    scale = 255.0 / (hi - lo)
+                    img = img.point(lambda p: (p - lo) * scale).convert("L").convert("RGB")
+                else:
+                    clamped = max(0, min(255, int(lo)))
+                    img = Image.new("RGB", img.size, (clamped, clamped, clamped))
+            elif img.mode in ("RGBA", "LA", "PA", "RGBa") or "transparency" in img.info:
+                rgba = img.convert("RGBA")
+                background = Image.new("RGB", rgba.size, (255, 255, 255))
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                img = background
+            elif img.mode != "RGB":
+                img = img.convert("RGB")
+
+            resized = False
+            if max(img.size) > max_side:
+                img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                resized = True
+
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=jpeg_quality, optimize=True)
+            out_bytes = out.getvalue()
+
+            if not resized and len(out_bytes) >= len(image_bytes):
+                return image_bytes, mime_type
+            return out_bytes, "image/jpeg"
+    except Exception as exc:
+        logging.debug(
+            "prepare_vision_image_bytes fallback: %s",
+            log_exception_shape(exc),
+        )
+        return image_bytes, mime_type
+
+
 # Function to encode the image
 def encode_image(fileobj):
-    image = base64.b64encode(fileobj.getvalue()).decode('utf-8')
-    return f'data:image/jpeg;base64,{image}'
+    prepared, out_mime = prepare_vision_image_bytes(
+        fileobj.getvalue(), mime_type="image/jpeg"
+    )
+    image = base64.b64encode(prepared).decode("utf-8")
+    return f"data:{out_mime};base64,{image}"
+
 
 def decode_image(imgbase64):
-    image = imgbase64[len('data:image/jpeg;base64,'):]
+    if isinstance(imgbase64, str) and imgbase64.startswith("data:") and ";base64," in imgbase64:
+        image = imgbase64.split(";base64,", 1)[1]
+    else:
+        image = imgbase64[len("data:image/jpeg;base64,"):]
     return base64.b64decode(image)
 
 async def send_long_response_as_file(config, update: Update, response: str, session_name: str = 'response'):

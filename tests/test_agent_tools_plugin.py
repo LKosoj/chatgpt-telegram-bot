@@ -4545,3 +4545,435 @@ async def test_run_subagents_reports_telemetry_on_timeout(tmp_path, monkeypatch,
         and "rounds_used=2" in record.getMessage()
         for record in caplog.records
     )
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_propagates_active_plan_constraints_and_goal(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    helper = FakeLLMHelper()
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    added = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10,
+        user_id=42,
+        action="add",
+        definition_of_done={
+            "goal": "Prepare Q4 board summary\nfor executives",
+            "success_criteria": ["All sections verified"],
+            "verification": ["Run unit tests"],
+            "constraints": [
+                "Use verified figures only",
+                "Keep tables concise\nno raw SQL dumps",
+            ],
+        },
+        tasks=[
+            {"id": "T1", "content": "Gather metrics", "status": "in_progress"},
+        ],
+    )
+    assert added["success"] is True
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[
+            {
+                "id": "w1",
+                "role": "analyst",
+                "task": "Check revenue",
+                "context": "Focus on EMEA",
+                "expected_output": "Short bullet summary",
+            },
+            {
+                "id": "w2",
+                "role": "reviewer",
+                "task": "Check risks",
+            },
+        ],
+    )
+
+    assert result["success"] is True
+    assert len(result["subagents"]) == 2
+    assert all(worker["status"] == "completed" for worker in result["subagents"])
+
+    w1_messages = next(
+        call["messages"]
+        for call in helper.completions.calls
+        if any("Subagent id: w1" in str(m.get("content", "")) for m in call["messages"])
+    )
+    system_prompt = next(m["content"] for m in w1_messages if m.get("role") == "system")
+    user_prompt = next(m["content"] for m in w1_messages if m.get("role") == "user")
+
+    assert "Active plan constraints (must follow):" not in system_prompt
+    expected_block = (
+        "Active plan constraints (must follow):\n"
+        "- Plan goal: Prepare Q4 board summary for executives\n"
+        "- Use verified figures only\n"
+        "- Keep tables concise no raw SQL dumps"
+    )
+    assert expected_block in user_prompt
+    assert user_prompt.index("Subagent-specific context:") < user_prompt.index(expected_block)
+    assert user_prompt.index(expected_block) < user_prompt.index("Expected output:")
+
+    w2_user_prompt = next(
+        m["content"]
+        for call in helper.completions.calls
+        for m in call["messages"]
+        if m.get("role") == "user" and "Subagent id: w2" in str(m.get("content", ""))
+    )
+    assert expected_block in w2_user_prompt
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_propagates_plan_goal_when_constraints_empty(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    helper = FakeLLMHelper()
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    added = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10,
+        user_id=42,
+        action="add",
+        definition_of_done={
+            "goal": "Ship billing patch safely",
+            "success_criteria": ["Billing tests pass"],
+            "verification": ["pytest tests/test_billing.py"],
+            "constraints": [],
+        },
+        tasks=[
+            {"id": "T1", "content": "Inspect billing code", "status": "pending"},
+        ],
+    )
+    assert added["success"] is True
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "w1", "role": "researcher", "task": "Inspect invoices"}],
+    )
+
+    assert result["success"] is True
+    user_prompt = next(
+        m["content"]
+        for m in helper.completions.calls[0]["messages"]
+        if m.get("role") == "user"
+    )
+    assert (
+        "Active plan constraints (must follow):\n- Plan goal: Ship billing patch safely"
+        in user_prompt
+    )
+    assert user_prompt.endswith(
+        "Active plan constraints (must follow):\n- Plan goal: Ship billing patch safely"
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_skips_completed_plan_constraints(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    for closed_status in ("completed", "cancelled"):
+        helper = FakeLLMHelper()
+        plugin = AgentToolsPlugin()
+        plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+        chat_id = 10 if closed_status == "completed" else 11
+        added = await plugin.execute(
+            "manage_plan_tasks",
+            helper,
+            chat_id=chat_id,
+            user_id=42,
+            action="add",
+            definition_of_done={
+                "goal": f"Closed plan ({closed_status})",
+                "success_criteria": ["Done"],
+                "verification": ["Checked"],
+                "constraints": ["Do not leak into later subagents"],
+            },
+            tasks=[{"id": "T1", "content": "Single step", "status": closed_status}],
+        )
+        assert added["success"] is True
+
+        result = await plugin.execute(
+            "run_subagents",
+            helper,
+            chat_id=chat_id,
+            user_id=42,
+            subagents=[{"id": "w1", "role": "worker", "task": "Follow-up check"}],
+        )
+
+        assert result["success"] is True
+        user_prompt = next(
+            m["content"]
+            for m in helper.completions.calls[0]["messages"]
+            if m.get("role") == "user"
+        )
+        assert "Active plan constraints (must follow):" not in user_prompt
+        assert "Do not leak into later subagents" not in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_isolates_plan_constraints_by_session_scope(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    helper = FakeLLMHelper()
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    ctx_session_a = RequestContext(
+        chat_id=10, user_id=42, message_id=1, request_id="10_1", session_id=101
+    )
+    ctx_session_b = RequestContext(
+        chat_id=10, user_id=42, message_id=2, request_id="10_2", session_id=202
+    )
+
+    added = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        request_context=ctx_session_a,
+        action="add",
+        definition_of_done={
+            "goal": "Session A goal",
+            "success_criteria": ["Done"],
+            "verification": ["Checked"],
+            "constraints": ["Session A only constraint"],
+        },
+        tasks=[{"id": "T1", "content": "Active in A", "status": "in_progress"}],
+    )
+    assert added["success"] is True
+
+    res_b = await plugin.execute(
+        "run_subagents",
+        helper,
+        request_context=ctx_session_b,
+        subagents=[{"id": "wb", "role": "worker", "task": "Work in session B"}],
+    )
+    assert res_b["success"] is True
+    prompt_b = next(
+        m["content"]
+        for m in helper.completions.calls[0]["messages"]
+        if m.get("role") == "user"
+    )
+    assert "Active plan constraints (must follow):" not in prompt_b
+    assert "Session A only constraint" not in prompt_b
+
+    res_a = await plugin.execute(
+        "run_subagents",
+        helper,
+        request_context=ctx_session_a,
+        subagents=[{"id": "wa", "role": "worker", "task": "Work in session A"}],
+    )
+    assert res_a["success"] is True
+    prompt_a = next(
+        m["content"]
+        for call in helper.completions.calls
+        for m in call["messages"]
+        if m.get("role") == "user" and "Subagent id: wa" in str(m.get("content", ""))
+    )
+    assert "Active plan constraints (must follow):" in prompt_a
+    assert "- Plan goal: Session A goal" in prompt_a
+    assert "- Session A only constraint" in prompt_a
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_background_snapshots_active_plan_constraints(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    release = asyncio.Event()
+
+    class GatedCompletions:
+        def __init__(self):
+            self.calls = []
+
+        async def create(self, **kwargs):
+            await release.wait()
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content="Background done", tool_calls=[])
+                    )
+                ]
+            )
+
+    helper = FakeLLMHelper(completions=GatedCompletions())
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    added = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10,
+        user_id=42,
+        action="add",
+        definition_of_done={
+            "goal": "Snapshot before clear",
+            "success_criteria": ["Captured"],
+            "verification": ["Assert prompt"],
+            "constraints": ["Preserve snapshot constraint"],
+        },
+        tasks=[{"id": "T1", "content": "Active step", "status": "in_progress"}],
+    )
+    assert added["success"] is True
+
+    scheduled = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        background=True,
+        subagents=[{"id": "bg1", "role": "worker", "task": "Run in background"}],
+    )
+    assert scheduled["success"] is True
+    assert scheduled["background"] is True
+
+    scope = plugin._resolve_subagent_scope(None, {"chat_id": 10, "user_id": 42})
+    plugin._db_clear_plan(scope, clear_contract=True)
+    assert plugin._get_active_plan_contract(scope) is None
+
+    release.set()
+    tasks = list(plugin._background_subagent_tasks)
+    if tasks:
+        await asyncio.gather(*tasks)
+
+    assert len(helper.completions.calls) == 1
+    user_prompt = next(
+        m["content"]
+        for m in helper.completions.calls[0]["messages"]
+        if m.get("role") == "user"
+    )
+    assert "Active plan constraints (must follow):" in user_prompt
+    assert "- Plan goal: Snapshot before clear" in user_prompt
+    assert "- Preserve snapshot constraint" in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_plan_read_error_fails_open(tmp_path, agent_db, monkeypatch):
+    from bot.plugins.db_handle import DbHandle
+
+    helper = FakeLLMHelper()
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    def _boom(_scope):
+        raise RuntimeError("sqlite busy")
+
+    monkeypatch.setattr(plugin, "_get_active_plan_contract", _boom)
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "w1", "role": "worker", "task": "Proceed anyway"}],
+    )
+
+    assert result["success"] is True
+    assert result["subagents"][0]["status"] == "completed"
+    user_prompt = next(
+        m["content"]
+        for m in helper.completions.calls[0]["messages"]
+        if m.get("role") == "user"
+    )
+    assert "Active plan constraints (must follow):" not in user_prompt
+
+
+def test_format_plan_constraints_for_subagent_truncates_at_2000_chars():
+    contract = {
+        "goal": "G" * 500,
+        "constraints": [f"Constraint {idx}: " + ("C" * 300) for idx in range(10)],
+    }
+    formatted = AgentToolsPlugin._format_plan_constraints_for_subagent(contract)
+    assert formatted.startswith("Active plan constraints (must follow):")
+    assert len(formatted) <= 2000
+    assert formatted.endswith("... [truncated]")
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_skips_orphaned_contract_without_tasks(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    helper = FakeLLMHelper()
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    scope = plugin._resolve_subagent_scope(None, {"chat_id": 10, "user_id": 42})
+    plugin._db_save_plan(
+        scope,
+        [],
+        {
+            "goal": "Orphaned goal",
+            "success_criteria": ["Done"],
+            "verification": ["Checked"],
+            "constraints": ["Orphaned constraint"],
+        },
+    )
+    assert plugin._get_active_plan_contract(scope) is None
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "w1", "role": "worker", "task": "Run without tasks"}],
+    )
+    assert result["success"] is True
+    user_prompt = next(
+        m["content"]
+        for m in helper.completions.calls[0]["messages"]
+        if m.get("role") == "user"
+    )
+    assert "Active plan constraints (must follow):" not in user_prompt
+    assert "Orphaned constraint" not in user_prompt
+
+
+@pytest.mark.asyncio
+async def test_run_subagents_propagates_plan_constraints_when_task_is_blocked(tmp_path, agent_db):
+    from bot.plugins.db_handle import DbHandle
+
+    helper = FakeLLMHelper()
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    added = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10,
+        user_id=42,
+        action="add",
+        definition_of_done={
+            "goal": "Unblock deployment",
+            "success_criteria": ["Fix blocker"],
+            "verification": ["Tests pass"],
+            "constraints": ["Keep rollout reversible"],
+        },
+        tasks=[{"id": "T1", "content": "Waiting on upstream fix", "status": "blocked"}],
+    )
+    assert added["success"] is True
+
+    result = await plugin.execute(
+        "run_subagents",
+        helper,
+        chat_id=10,
+        user_id=42,
+        subagents=[{"id": "w1", "role": "worker", "task": "Investigate blocker"}],
+    )
+    assert result["success"] is True
+    user_prompt = next(
+        m["content"]
+        for m in helper.completions.calls[0]["messages"]
+        if m.get("role") == "user"
+    )
+    assert "Active plan constraints (must follow):" in user_prompt
+    assert "- Plan goal: Unblock deployment" in user_prompt
+    assert "- Keep rollout reversible" in user_prompt

@@ -111,6 +111,15 @@ class ChatModesRegistry:
                 return mode_data
         return None
 
+    def get_mode_key_by_system_prompt(self, system_content: str | None) -> Optional[str]:
+        matched = self.get_mode_by_system_prompt(system_content)
+        if matched is None:
+            return None
+        for key, mode_data in self._data.items():
+            if mode_data is matched or mode_data == matched:
+                return str(key)
+        return None
+
     def get_all_modes_list(self) -> List[str]:
         self._load_if_needed()
         modes = []

@@ -729,3 +729,193 @@ async def test_monotonic_summary_counter_triggers_summary_after_fallback_trims()
 
     assert len(helper.conversations[state_key]) <= 6
     assert helper._should_summarize_now(state_key) is True
+
+
+def _make_chat_response_helper(
+    history: list,
+    *,
+    max_history_size: int = 15,
+    context_window: int = 128_000,
+    max_tokens: int = 1000,
+    vision_max_tokens: int = 1000,
+) -> OpenAIHelper:
+    helper = _make_helper()
+    helper.config.update({
+        'bot_language': 'en',
+        'max_history_size': max_history_size,
+        'max_conversation_age_minutes': 180,
+        'big_model_to_use': None,
+        'n_choices': 1,
+        'temperature': 0.5,
+        'presence_penalty': 0.0,
+        'frequency_penalty': 0.0,
+        'enable_functions': False,
+        'vision_model': 'vision-model',
+        'vision_max_tokens': vision_max_tokens,
+    })
+    state_key = 1
+    helper.conversations[state_key] = list(history)
+    helper.loaded_conversation_sessions = {state_key: "sess-1"}
+    helper.last_updated = {}
+    helper._chat_request_models = {}
+    helper._chat_request_usage_split = {}
+
+    async def fake_db_call(method, *args, **kwargs):
+        if method == "get_conversation_context":
+            return ({"messages": list(helper.conversations[state_key])}, None, 0.5, 50, "sess-1")
+        return None
+
+    async def fake_add_to_history(chat_id, role, content, session_id=None, **kwargs):
+        helper.conversations[chat_id].append({"role": role, "content": content})
+
+    helper._db_call = fake_db_call
+    helper._maybe_apply_auto_chat_mode = AsyncMock()
+    helper._add_to_history = fake_add_to_history
+    helper.get_current_model_async = AsyncMock(return_value="main-model")
+    helper.get_max_tokens = lambda _model, _pct, _chat_id: max_tokens
+    helper._context_window = lambda _model: context_window
+    helper._dispatch_before_summarise_reset = AsyncMock()
+    helper._summarize_and_trim = AsyncMock(return_value=True)
+    helper._fallback_trim_with_summary = MagicMock()
+    helper._apply_before_chat_request_mutators = AsyncMock(
+        side_effect=lambda **kwargs: list(helper.conversations[kwargs['chat_id']])
+    )
+    helper._messages_with_language_instruction = lambda msgs: msgs
+    helper._messages_with_session_files_catalog = AsyncMock(side_effect=lambda msgs, _sid: msgs)
+    helper._create_chat_response_completion = AsyncMock(return_value=_summary_response("ok"))
+    return helper
+
+
+def _tool_heavy_history(tool_steps: int = 10) -> list:
+    msgs = [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "user", "content": "Investigate the issue"},
+    ]
+    for i in range(tool_steps):
+        msgs.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": f"tc-{i}", "type": "function", "function": {"name": "search", "arguments": "{}"}}],
+        })
+        msgs.append({
+            "role": "tool",
+            "tool_call_id": f"tc-{i}",
+            "content": f"result {i}",
+        })
+    msgs.append({"role": "assistant", "content": "Done investigating."})
+    return msgs
+
+
+@pytest.mark.asyncio
+async def test_tool_heavy_history_does_not_trigger_premature_summarization():
+    history = _tool_heavy_history(tool_steps=10)
+    # 1 system + 1 user + 20 tool steps + 1 assistant = 23 raw messages (> 15),
+    # but only 2 conversational messages (+1 incoming user = 3 <= 15).
+    assert len(history) == 23
+    helper = _make_chat_response_helper(history, max_history_size=15)
+
+    await helper._common_get_chat_response(chat_id=1, query="next question", session_id="sess-1", user_id=1)
+
+    helper._summarize_and_trim.assert_not_awaited()
+    helper._dispatch_before_summarise_reset.assert_not_awaited()
+    helper._fallback_trim_with_summary.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_conversational_history_above_limit_triggers_summarization():
+    history = [{"role": "system", "content": "You are helpful."}]
+    for i in range(8):
+        history.append({"role": "user", "content": f"u{i}"})
+        history.append({"role": "assistant", "content": f"a{i}"})
+    # 16 conversational messages before incoming user (> 15).
+    helper = _make_chat_response_helper(history, max_history_size=15)
+
+    await helper._common_get_chat_response(chat_id=1, query="one more", session_id="sess-1", user_id=1)
+
+    helper._dispatch_before_summarise_reset.assert_awaited_once()
+    helper._summarize_and_trim.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tool_heavy_history_still_triggers_summarization_on_token_overflow():
+    history = _tool_heavy_history(tool_steps=10)
+    # Conversational count stays well below max_history_size (3 <= 15),
+    # but a tight context window forces token overflow.
+    helper = _make_chat_response_helper(
+        history,
+        max_history_size=15,
+        context_window=500,
+        max_tokens=400,
+    )
+    helper.check_chat_request_budget = lambda _msgs, _tools, _model, max_t: max_t
+
+    await helper._common_get_chat_response(chat_id=1, query="next question", session_id="sess-1", user_id=1)
+
+    helper._dispatch_before_summarise_reset.assert_awaited_once()
+    helper._summarize_and_trim.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_vision_history_ignores_tool_messages_for_max_history_size():
+    history = _tool_heavy_history(tool_steps=10)
+    assert len(history) == 23
+    helper = _make_chat_response_helper(history, max_history_size=15)
+
+    await helper._OpenAIHelper__common_get_chat_response_vision(
+        chat_id=1,
+        content=[{"type": "text", "text": "describe this"}],
+        user_id=1,
+        session_id="sess-1",
+    )
+
+    helper._summarize_and_trim.assert_not_awaited()
+    helper._dispatch_before_summarise_reset.assert_not_awaited()
+    helper._fallback_trim_with_summary.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_summarize_and_trim_advances_cut_when_old_tool_steps_dominate():
+    from bot.context_compaction import count_conversational_messages
+
+    helper = _make_helper()
+    helper.config['max_history_size'] = 4
+    helper.config['summary_target_keep_ratio'] = 0.5
+    helper.config['summary_min_messages_between_runs'] = 0
+    state_key = 99
+
+    msgs = [{"role": "system", "content": "You are helpful."}]
+    # First half dominated by 10 tool call/result pairs (20 non-conversational messages).
+    for i in range(10):
+        msgs.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": f"old-{i}", "type": "function", "function": {"name": "search", "arguments": "{}"}}],
+        })
+        msgs.append({"role": "tool", "tool_call_id": f"old-{i}", "content": f"res-{i}"})
+    # Second half has 8 conversational messages (> max_history_size=4).
+    # Without advancing naive_cut (which starts at 14), non_system[14:] would keep all 8 conversational messages.
+    for i in range(4):
+        msgs.append({"role": "user", "content": f"u{i}"})
+        msgs.append({"role": "assistant", "content": f"a{i}"})
+
+    helper.conversations[state_key] = msgs
+    helper._summarise_window = AsyncMock(return_value="summary of old tool work and early turns")
+
+    ok = await helper._summarize_and_trim(
+        state_key,
+        chat_id=state_key,
+        session_id=None,
+        memory_user_id=state_key,
+    )
+
+    assert ok is True
+    kept = helper.conversations[state_key]
+    target_kept_conv = max(1, int(helper.config['max_history_size'] * helper.config['summary_target_keep_ratio']))
+    assert count_conversational_messages(kept) <= target_kept_conv
+    assert kept[-1] == {"role": "assistant", "content": "a3"}
+
+    # Headroom check: appending the next user + assistant turn must stay within
+    # max_history_size so summarization does NOT immediately re-trigger.
+    kept.append({"role": "user", "content": "next user turn"})
+    kept.append({"role": "assistant", "content": "next assistant turn"})
+    assert count_conversational_messages(kept) <= helper.config['max_history_size']

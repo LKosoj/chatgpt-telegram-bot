@@ -494,6 +494,16 @@ class _PlansMixin:
             }
         return {"tasks": [], "contract": None}
 
+    def _get_active_plan_contract(self, scope: str) -> Dict[str, Any] | None:
+        if self.db is None:
+            return None
+        plan = self._get_scope_plan(scope)
+        tasks = plan.get("tasks") or []
+        if not any(task.get("status") not in CLOSED_STATUSES for task in tasks):
+            return None
+        contract = plan.get("contract")
+        return contract if isinstance(contract, dict) else None
+
     def _save_scope_plan(
         self,
         scope: str,

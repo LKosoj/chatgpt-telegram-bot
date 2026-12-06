@@ -272,6 +272,7 @@ class _SubagentsMixin:
         parent_max_rounds = self._normalize_max_rounds(kwargs.get("max_rounds"))
         parent_timeout_seconds = self._normalize_timeout_seconds(kwargs.get("timeout_seconds"))
         parent_allowed_plugins = await self._resolve_parent_allowed_plugins(helper, request_context, kwargs)
+        plan_constraints_block = await self._active_plan_constraints_for_subagents(request_context, kwargs)
         is_background = self._bool_arg(kwargs.get("background"), default=False)
         loop = None
         if is_background:
@@ -295,6 +296,7 @@ class _SubagentsMixin:
                 request_context=request_context,
                 parent_allowed_plugins=parent_allowed_plugins,
                 map_reduce_contract=map_reduce_contract,
+                plan_constraints_block=plan_constraints_block,
             )
             for item in subagents
         ]
@@ -393,6 +395,72 @@ class _SubagentsMixin:
             "errored": errored,
             "timed_out": timed_out,
         }
+
+    @staticmethod
+    def _resolve_subagent_scope(request_context, kwargs: Dict[str, Any]) -> str:
+        chat_id = (
+            getattr(request_context, "plugin_chat_id", None)
+            if request_context is not None
+            else None
+        )
+        if chat_id is None and request_context is not None:
+            chat_id = getattr(request_context, "chat_id", None)
+        if chat_id is None:
+            chat_id = kwargs.get("chat_id")
+
+        user_id = (
+            getattr(request_context, "user_id", None)
+            if request_context is not None
+            else None
+        )
+        if user_id is None:
+            user_id = kwargs.get("user_id")
+
+        if request_context is not None:
+            session_id = getattr(request_context, "session_id", None)
+        else:
+            session_id = kwargs.get("session_id")
+
+        return compute_session_scope_key(chat_id, user_id, session_id)
+
+    @staticmethod
+    def _format_plan_constraints_for_subagent(contract: Dict[str, Any] | None) -> str:
+        if not isinstance(contract, dict):
+            return ""
+        goal = " ".join(
+            line.strip()
+            for line in str(contract.get("goal") or "").splitlines()
+            if line.strip()
+        )
+        raw_constraints = _PlansMixin._normalize_string_list(contract.get("constraints"))
+        constraints = [
+            " ".join(line.strip() for line in item.splitlines() if line.strip())
+            for item in raw_constraints
+        ]
+        constraints = [item for item in constraints if item]
+        if not goal and not constraints:
+            return ""
+        lines = ["Active plan constraints (must follow):"]
+        if goal:
+            lines.append(f"- Plan goal: {goal}")
+        for constraint in constraints:
+            lines.append(f"- {constraint}")
+        return _truncate_subagent_text("\n".join(lines), 2000)
+
+    async def _active_plan_constraints_for_subagents(
+        self,
+        request_context,
+        kwargs: Dict[str, Any],
+    ) -> str:
+        if getattr(self, "db", None) is None:
+            return ""
+        scope = self._resolve_subagent_scope(request_context, kwargs)
+        try:
+            contract = await asyncio.to_thread(self._get_active_plan_contract, scope)
+        except Exception:
+            logging.debug("Failed to load active plan constraints for subagents", exc_info=True)
+            return ""
+        return self._format_plan_constraints_for_subagent(contract)
 
     def _active_skill_context_for_subagents(self, helper, kwargs: Dict[str, Any]) -> str:
         scope = compute_session_scope_key(kwargs.get("chat_id"), kwargs.get("user_id"), kwargs.get("session_id"))
@@ -528,6 +596,7 @@ class _SubagentsMixin:
         request_context=None,
         parent_allowed_plugins: List[str] | None = None,
         map_reduce_contract: Dict[str, Any] | None = None,
+        plan_constraints_block: str | None = None,
     ) -> Dict:
         subagent_id = str(item.get("id") or "").strip()
         role = str(item.get("role") or "").strip()
@@ -582,6 +651,11 @@ class _SubagentsMixin:
         )
         started = time.monotonic()
 
+        if plan_constraints_block is None:
+            plan_constraints_block = await self._active_plan_constraints_for_subagents(
+                request_context, kwargs
+            )
+
         task_prompt = (
             f"Subagent id: {subagent_id}\n"
             f"Role: {role}\n"
@@ -589,6 +663,8 @@ class _SubagentsMixin:
             f"Shared context:\n{shared_context or '(none)'}\n\n"
             f"Subagent-specific context:\n{context or '(none)'}"
         )
+        if plan_constraints_block:
+            task_prompt += f"\n\n{plan_constraints_block}"
         if map_reduce_contract:
             worker_contract = map_reduce_contract.get("worker_output_contract") or {}
             contract_lines = [

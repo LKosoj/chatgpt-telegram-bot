@@ -13,8 +13,20 @@ class Plugin(ABC):
     function_prefix: str | None = None
     returns_untrusted_content: bool = False
     dangerous_tools: frozenset[str] = frozenset()
+    output_cap_exempt_functions: frozenset[str] = frozenset()
     has_dynamic_specs: bool = False
     mode_scoped_hooks: bool = False
+
+    def is_output_cap_exempt(self, function_name: str) -> bool:
+        """Return True if tool output from *function_name* should not be capped."""
+        if not self.output_cap_exempt_functions:
+            return False
+        name = str(function_name or "")
+        short_name = name.split(".", 1)[1] if "." in name else name
+        return (
+            short_name in self.output_cap_exempt_functions
+            or name in self.output_cap_exempt_functions
+        )
 
     def get_plugin_id(self) -> str:
         """Return stable plugin id (defaults to class name if not set)."""
