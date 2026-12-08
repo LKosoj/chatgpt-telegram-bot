@@ -148,6 +148,8 @@ class TestLoadRuntimeConfig:
         assert openai_cfg['temperature'] == 1.0
         assert openai_cfg['enable_functions'] is True
         assert openai_cfg['functions_max_consecutive_calls'] == 10
+        assert openai_cfg['tool_loop_compact_threshold_tokens'] == 28000
+        assert openai_cfg['tool_loop_compact_keep_recent_rounds'] == 2
         assert openai_cfg['summary_enabled'] is True
         assert openai_cfg['tool_router_enabled'] is True
         assert openai_cfg['tool_router_threshold'] == 0.35
@@ -184,6 +186,8 @@ class TestLoadRuntimeConfig:
             PLUGINS='agent_tools, hindsight_memory',
             PROXY='http://proxy.local:8080',
             VOICE_REPLY_PROMPTS='a; b',
+            TOOL_LOOP_COMPACT_THRESHOLD_TOKENS='0',
+            TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS='4',
         )
         runtime = load_runtime_config(
             env=env,
@@ -194,6 +198,8 @@ class TestLoadRuntimeConfig:
         openai_cfg, telegram_cfg = runtime.to_dicts()
         assert openai_cfg['max_tokens'] == 32000
         assert openai_cfg['proxy'] == 'http://proxy.local:8080'
+        assert openai_cfg['tool_loop_compact_threshold_tokens'] == 0
+        assert openai_cfg['tool_loop_compact_keep_recent_rounds'] == 4
         assert telegram_cfg['proxy'] == 'http://proxy.local:8080'
         assert telegram_cfg['telegram_local_mode'] is False
         assert telegram_cfg['telegram_base_url'] == ''

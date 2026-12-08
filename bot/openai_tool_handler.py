@@ -54,6 +54,12 @@ from .ai_providers.openai_compatible import (
 from .chat_response_utils import (
     response_prompt_completion_tokens as _response_prompt_completion_tokens,
 )
+from .context_compaction import (
+    DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS,
+    DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS,
+    compact_old_tool_outputs,
+    count_messages_tokens,
+)
 from .session_logger import get_trace
 from .utils import is_direct_result
 
@@ -65,6 +71,7 @@ STEERING_REENTRY_PROMPT = (
     "(included above as the latest user message(s)). Factor this clarification into your "
     "next step or final answer."
 )
+TOOL_LOOP_METER_PREFIX = "[meter]"
 
 
 def _compact_event_content(value, limit: int = 1000) -> str:
@@ -953,6 +960,7 @@ class ToolLoopState:
     usage_accumulator: list[Any] | None = None
     tool_routing: Any = None
     policy: ToolLoopPolicy = field(default_factory=lambda: DEFAULT_TOOL_LOOP_POLICY)
+    started_at: float = field(default_factory=time.monotonic)
 
     def __post_init__(self) -> None:
         self.tools_used = tuple(self.tools_used or ())
@@ -1063,6 +1071,178 @@ def _plan_plain_text_repair(state: ToolLoopState, plain_text=None) -> _Extractio
     )
 
 
+def _is_tool_loop_meter_enabled(helper) -> bool:
+    config = getattr(helper, "config", None)
+    if isinstance(config, dict):
+        return bool(config.get("tool_loop_meter_enabled", True))
+    return True
+
+
+def _live_conversation_history(helper, chat_id) -> list | None:
+    mutable_history = getattr(helper, "_mutable_history", None)
+    if callable(mutable_history):
+        try:
+            history = mutable_history(chat_id)
+            if isinstance(history, list):
+                return history
+        except Exception:
+            return None
+    conversations = getattr(helper, "conversations", None)
+    if isinstance(conversations, dict):
+        history = conversations.get(_chat_state_key(helper, chat_id))
+        if isinstance(history, list):
+            return history
+    return None
+
+
+def _maybe_compact_tool_loop_history(helper, chat_id, model: str) -> None:
+    config = getattr(helper, "config", None)
+    if isinstance(config, dict):
+        raw_threshold = config.get(
+            "tool_loop_compact_threshold_tokens",
+            DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS,
+        )
+        raw_keep = config.get(
+            "tool_loop_compact_keep_recent_rounds",
+            DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS,
+        )
+    else:
+        raw_threshold = DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS
+        raw_keep = DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS
+
+    if isinstance(raw_threshold, bool) or not isinstance(raw_threshold, int):
+        threshold_tokens = DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS
+    else:
+        threshold_tokens = raw_threshold
+
+    if threshold_tokens <= 0:
+        return
+
+    if isinstance(raw_keep, bool) or not isinstance(raw_keep, int) or raw_keep < 0:
+        keep_recent_rounds = DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS
+    else:
+        keep_recent_rounds = raw_keep
+
+    history = _live_conversation_history(helper, chat_id)
+    if not history:
+        return
+
+    try:
+        compacted_count, saved_chars = compact_old_tool_outputs(
+            history,
+            model=model or "gpt-4o",
+            threshold_tokens=threshold_tokens,
+            keep_recent_rounds=keep_recent_rounds,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Failed to compact old tool outputs in tool loop chat_id=%s error=%s",
+            chat_id,
+            type(exc).__name__,
+        )
+        return
+
+    if compacted_count > 0:
+        logger.info(
+            "Compacted old tool outputs in tool loop chat_id=%s compacted=%d saved_chars=%d",
+            chat_id,
+            compacted_count,
+            saved_chars,
+        )
+
+
+def _estimate_meter_context_tokens(helper, messages, model_to_use) -> int | None:
+    try:
+        count_fn = getattr(helper, "count_tokens", None)
+        if callable(count_fn):
+            try:
+                tokens = count_fn(messages, model_to_use)
+            except TypeError:
+                tokens = count_fn(messages)
+        else:
+            tokens = count_messages_tokens(messages, model_to_use or "")
+        if isinstance(tokens, bool) or not isinstance(tokens, (int, float)):
+            return None
+        value = int(tokens)
+        return value if value >= 0 else None
+    except Exception:
+        return None
+
+
+def _resolve_meter_context_window(helper, model_to_use) -> int | None:
+    resolver = getattr(helper, "_context_window", None)
+    if not callable(resolver):
+        return None
+    try:
+        window = resolver(model_to_use)
+        if isinstance(window, bool) or not isinstance(window, (int, float)):
+            return None
+        window_int = int(window)
+        return window_int if window_int > 0 else None
+    except Exception:
+        return None
+
+
+def _format_elapsed_seconds(elapsed: float) -> str:
+    seconds = max(0.0, float(elapsed))
+    if round(seconds, 1) < 60.0:
+        return f"{seconds:.1f}s"
+    total_seconds = max(60, int(seconds))
+    minutes = total_seconds // 60
+    rem_seconds = total_seconds % 60
+    return f"{minutes}m{rem_seconds:02d}s"
+
+
+def _format_tool_loop_meter(
+    *,
+    step: int,
+    max_steps: int,
+    elapsed_seconds: float,
+    context_tokens: int | None = None,
+    context_window: int | None = None,
+    usage_accumulator: list[Any] | None = None,
+    token_accumulator: list[Any] | None = None,
+) -> str:
+    parts = [f"{TOOL_LOOP_METER_PREFIX} step {step}/{max_steps}"]
+    if context_tokens is not None:
+        if context_window is not None:
+            parts.append(f"context ~{context_tokens}/{context_window} tokens")
+        else:
+            parts.append(f"context ~{context_tokens} tokens")
+    parts.append(f"elapsed {_format_elapsed_seconds(elapsed_seconds)}")
+
+    spent_added = False
+    if usage_accumulator:
+        prompt_sum = 0
+        completion_sum = 0
+        has_usage = False
+        for entry in usage_accumulator:
+            if not isinstance(entry, dict):
+                continue
+            prompt_val = entry.get("prompt")
+            completion_val = entry.get("completion")
+            if isinstance(prompt_val, int) and not isinstance(prompt_val, bool) and prompt_val >= 0:
+                prompt_sum += prompt_val
+                has_usage = True
+            if isinstance(completion_val, int) and not isinstance(completion_val, bool) and completion_val >= 0:
+                completion_sum += completion_val
+                has_usage = True
+        if has_usage and (prompt_sum > 0 or completion_sum > 0):
+            parts.append(f"spent {prompt_sum}+{completion_sum} tok")
+            spent_added = True
+
+    if not spent_added and token_accumulator:
+        total_sum = sum(
+            item
+            for item in token_accumulator
+            if isinstance(item, int) and not isinstance(item, bool) and item > 0
+        )
+        if total_sum > 0:
+            parts.append(f"spent {total_sum} tok")
+
+    return " | ".join(parts)
+
+
 async def _request_reentry_completion(
     helper,
     state: ToolLoopState,
@@ -1074,6 +1254,7 @@ async def _request_reentry_completion(
     session_id, max_tokens_percent = await _reentry_session(
         helper, state.chat_id, state.user_id, state.request_context
     )
+    steering_injected = False
     drain_steering = getattr(helper, "drain_steering_messages", None)
     if callable(drain_steering) and not getattr(state.request_context, "background", False):
         steering_items = drain_steering(state.chat_id, session_id=session_id)
@@ -1084,6 +1265,7 @@ async def _request_reentry_completion(
                 if isinstance(getattr(item, "text", None), str) and item.text.strip()
             ]
             if steering_texts:
+                steering_injected = True
                 append_steering = getattr(helper, "append_steering_to_history", None)
                 if callable(append_steering):
                     append_steering(state.chat_id, steering_texts)
@@ -1131,6 +1313,7 @@ async def _request_reentry_completion(
         force_planner_tool=force_planner_tool,
     )
 
+    _maybe_compact_tool_loop_history(helper, state.chat_id, model_to_use)
     messages = await helper._apply_before_chat_request_mutators(
         chat_id=state.chat_id,
         user_id=state.user_id,
@@ -1140,6 +1323,28 @@ async def _request_reentry_completion(
     )
     if ephemeral_messages:
         messages = [*messages, *ephemeral_messages]
+    if (
+        state.times >= 1
+        and completed_tool_calls_count is not None
+        and not steering_injected
+        and tool_choice != "none"
+        and _is_tool_loop_meter_enabled(helper)
+    ):
+        max_steps = state.policy.max_reentry_rounds(
+            max_consecutive_calls,
+            final_delivery_required=state.final_delivery_required,
+        )
+        if max_steps > 0 and state.times < max_steps:
+            meter_line = _format_tool_loop_meter(
+                step=state.times + 1,
+                max_steps=max_steps,
+                elapsed_seconds=time.monotonic() - state.started_at,
+                context_tokens=_estimate_meter_context_tokens(helper, messages, model_to_use),
+                context_window=_resolve_meter_context_window(helper, model_to_use),
+                usage_accumulator=state.usage_accumulator,
+                token_accumulator=state.token_accumulator,
+            )
+            messages = [*messages, {"role": "user", "content": meter_line}]
 
     return await helper.chat_completion(
         model=model_to_use,

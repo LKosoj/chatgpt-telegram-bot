@@ -349,6 +349,9 @@ class OpenAIConfig:
     model_choices: list[str] = field(default_factory=list)
     enable_functions: bool = True
     functions_max_consecutive_calls: int = 10
+    tool_loop_meter_enabled: bool = True
+    tool_loop_compact_threshold_tokens: int = 28000
+    tool_loop_compact_keep_recent_rounds: int = 2
     presence_penalty: float = 0.0
     frequency_penalty: float = 0.0
     show_plugins_used: bool = False
@@ -521,6 +524,9 @@ def load_runtime_config(
         model_choices=model_choices,
         enable_functions=_env_bool_soft('ENABLE_FUNCTIONS', functions_available, env=source),
         functions_max_consecutive_calls=env_int('FUNCTIONS_MAX_CONSECUTIVE_CALLS', 10, env=source),
+        tool_loop_meter_enabled=parse_bool_env('TOOL_LOOP_METER_ENABLED', True, env=source),
+        tool_loop_compact_threshold_tokens=env_int('TOOL_LOOP_COMPACT_THRESHOLD_TOKENS', 28000, minimum=0, env=source),
+        tool_loop_compact_keep_recent_rounds=env_int('TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS', 2, minimum=0, env=source),
         presence_penalty=env_float('PRESENCE_PENALTY', 0.0, env=source),
         frequency_penalty=env_float('FREQUENCY_PENALTY', 0.0, env=source),
         show_plugins_used=_env_bool_soft('SHOW_PLUGINS_USED', False, env=source),

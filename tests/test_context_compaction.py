@@ -8,11 +8,17 @@ import pytest
 from PIL import Image
 
 from bot.context_compaction import (
+    COMPACTED_TOOL_OUTPUT_PREFIX,
+    DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS,
+    DEFAULT_TOOL_LOOP_COMPACT_MIN_CHARS,
+    DEFAULT_TOOL_LOOP_COMPACT_PREVIEW_CHARS,
+    DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS,
     PRIOR_SUMMARY_PREFIX,
     SUMMARY_WINDOW_PROMPT,
     _has_meaningful_text,
     cap_text_with_notice,
     check_request_budget,
+    compact_old_tool_outputs,
     count_conversational_messages,
     count_messages_tokens,
     count_vision_tokens,
@@ -333,3 +339,262 @@ def test_conversational_message_edge_cases():
     assert is_conversational_message(
         {"role": "user", "content": "Regular user question about Function foo.bar"}
     ) is True
+
+
+def test_compact_old_tool_outputs_noop_under_threshold():
+    large = "A" * 2000
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "start"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "name": "t1", "content": large},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c2"}]},
+        {"role": "tool", "tool_call_id": "c2", "name": "t2", "content": large},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c3"}]},
+        {"role": "tool", "tool_call_id": "c3", "name": "t3", "content": large},
+    ]
+    before = [dict(m) for m in messages]
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=500,
+        keep_recent_rounds=2,
+        count_tokens_fn=lambda msgs, model: 499,
+    )
+
+    assert (compacted, saved) == (0, 0)
+    assert messages == before
+
+
+def test_compact_old_tool_outputs_noop_within_keep_recent_rounds_without_counting():
+    large = "B" * 3000
+    messages = [
+        {"role": "user", "content": "start"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": large},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c2"}]},
+        {"role": "tool", "tool_call_id": "c2", "content": large},
+    ]
+    called = False
+
+    def _boom(msgs, model):
+        nonlocal called
+        called = True
+        return 999_999
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=1,
+        keep_recent_rounds=2,
+        count_tokens_fn=_boom,
+    )
+
+    assert (compacted, saved) == (0, 0)
+    assert called is False
+
+
+def test_compact_old_tool_outputs_compacts_old_batch_preserves_recent_and_metadata():
+    payload_1a = "FIRST_BATCH_A " + ("x" * 2000)
+    payload_1b = "FIRST_BATCH_B " + ("y" * 2500)
+    payload_2 = "RECENT_ROUND_2 " + ("z" * 2000)
+    payload_3 = "RECENT_ROUND_3 " + ("w" * 2000)
+    messages = [
+        {"role": "system", "content": "sys prompt"},
+        {"role": "user", "content": "do task"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c1a"}, {"id": "c1b"}]},
+        {"role": "tool", "tool_call_id": "c1a", "name": "search", "content": payload_1a},
+        {"role": "tool", "tool_call_id": "c1b", "name": "fetch", "content": payload_1b},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c2"}]},
+        {"role": "tool", "tool_call_id": "c2", "name": "read", "content": payload_2},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "c3"}]},
+        {"role": "tool", "tool_call_id": "c3", "name": "check", "content": payload_3},
+    ]
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=100,
+        keep_recent_rounds=2,
+        min_chars=DEFAULT_TOOL_LOOP_COMPACT_MIN_CHARS,
+        preview_chars=DEFAULT_TOOL_LOOP_COMPACT_PREVIEW_CHARS,
+        count_tokens_fn=lambda msgs, model: 500,
+    )
+
+    assert compacted == 2
+    assert saved > 3000
+    # System, user, assistant messages untouched
+    assert messages[0] == {"role": "system", "content": "sys prompt"}
+    assert messages[1] == {"role": "user", "content": "do task"}
+    assert messages[2]["role"] == "assistant"
+    # Parallel batch in round 1 both compacted, metadata preserved
+    assert messages[3]["role"] == "tool"
+    assert messages[3]["tool_call_id"] == "c1a"
+    assert messages[3]["name"] == "search"
+    assert messages[3]["content"].startswith(
+        f"{COMPACTED_TOOL_OUTPUT_PREFIX} original ~{len(payload_1a)} chars]\nFIRST_BATCH_A "
+    )
+    assert messages[4]["role"] == "tool"
+    assert messages[4]["tool_call_id"] == "c1b"
+    assert messages[4]["name"] == "fetch"
+    assert messages[4]["content"].startswith(
+        f"{COMPACTED_TOOL_OUTPUT_PREFIX} original ~{len(payload_1b)} chars]\nFIRST_BATCH_B "
+    )
+    # Recent 2 rounds untouched
+    assert messages[6]["content"] == payload_2
+    assert messages[8]["content"] == payload_3
+
+
+def test_compact_old_tool_outputs_handles_legacy_function_skips_small_and_already_compacted_and_is_idempotent():
+    legacy_large = "LEGACY_FN " + ("a" * 2000)
+    small_old = "small result"
+    already_prefix = f"{COMPACTED_TOOL_OUTPUT_PREFIX} original ~5000 chars]\n" + ("p" * 1600)
+    already_json = '{"result": "compacted_tool_result", "summary": "' + ("s" * 1600) + '"}'
+    recent_large = "RECENT " + ("r" * 2000)
+
+    messages = [
+        {"role": "assistant", "content": "", "function_call": {"name": "legacy"}},
+        {"role": "function", "name": "legacy", "content": legacy_large},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "small"}, {"id": "p"}, {"id": "j"}]},
+        {"role": "tool", "tool_call_id": "small", "content": small_old},
+        {"role": "tool", "tool_call_id": "p", "content": already_prefix},
+        {"role": "tool", "tool_call_id": "j", "content": already_json},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "recent"}]},
+        {"role": "tool", "tool_call_id": "recent", "content": recent_large},
+    ]
+
+    compacted_1, saved_1 = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=50,
+        keep_recent_rounds=1,
+        count_tokens_fn=lambda msgs, model: 500,
+    )
+
+    assert compacted_1 == 1
+    assert saved_1 > 1000
+    assert messages[1]["role"] == "function"
+    assert messages[1]["name"] == "legacy"
+    assert messages[1]["content"].startswith(COMPACTED_TOOL_OUTPUT_PREFIX)
+    # Small and already-compacted outputs skipped
+    assert messages[3]["content"] == small_old
+    assert messages[4]["content"] == already_prefix
+    assert messages[5]["content"] == already_json
+    # Recent round preserved
+    assert messages[7]["content"] == recent_large
+
+    # Second call is idempotent (no remaining candidates)
+    snapshot = [dict(m) for m in messages]
+    compacted_2, saved_2 = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=50,
+        keep_recent_rounds=1,
+        count_tokens_fn=lambda msgs, model: 500,
+    )
+    assert (compacted_2, saved_2) == (0, 0)
+    assert messages == snapshot
+
+
+def test_compact_old_tool_outputs_disabled_when_threshold_non_positive():
+    large = "Z" * 2500
+    messages = [
+        {"role": "tool", "tool_call_id": "c1", "content": large},
+        {"role": "assistant", "content": "mid"},
+        {"role": "tool", "tool_call_id": "c2", "content": large},
+        {"role": "assistant", "content": "mid2"},
+        {"role": "tool", "tool_call_id": "c3", "content": large},
+    ]
+    before = [dict(m) for m in messages]
+
+    assert compact_old_tool_outputs(messages, threshold_tokens=0, keep_recent_rounds=1) == (0, 0)
+    assert compact_old_tool_outputs(messages, threshold_tokens=-10, keep_recent_rounds=1) == (0, 0)
+    assert messages == before
+    assert DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS == 28_000
+    assert DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS == 2
+
+
+def test_compact_old_tool_outputs_counts_only_uncompacted_candidates_not_already_compacted():
+    # Already-compacted old outputs total far more than threshold_tokens, while
+    # the single new candidate is below threshold_tokens. Compaction must NOT fire
+    # (otherwise every subsequent round would thrash the prompt cache).
+    already_compacted_1 = f"{COMPACTED_TOOL_OUTPUT_PREFIX} original ~5000 chars]\n" + ("p" * 400)
+    already_compacted_2 = f"{COMPACTED_TOOL_OUTPUT_PREFIX} original ~6000 chars]\n" + ("q" * 400)
+    new_candidate = "NEW_CANDIDATE " + ("n" * 1600)
+    recent = "RECENT " + ("r" * 1600)
+
+    messages = [
+        {"role": "tool", "tool_call_id": "old1", "content": already_compacted_1},
+        {"role": "assistant", "content": "step1"},
+        {"role": "tool", "tool_call_id": "old2", "content": already_compacted_2},
+        {"role": "assistant", "content": "step2"},
+        {"role": "tool", "tool_call_id": "cand", "content": new_candidate},
+        {"role": "assistant", "content": "step3"},
+        {"role": "tool", "tool_call_id": "rec", "content": recent},
+    ]
+    counted_ids: list[str] = []
+
+    def _count(msgs, model):
+        counted_ids.extend(m.get("tool_call_id") for m in msgs)
+        # Return 100 per message: 1 candidate -> 100 < 250, whereas all 3 old
+        # messages would have been 300 >= 250.
+        return 100 * len(msgs)
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=250,
+        keep_recent_rounds=1,
+        count_tokens_fn=_count,
+    )
+
+    assert (compacted, saved) == (0, 0)
+    assert counted_ids == ["cand"]
+    assert messages[4]["content"] == new_candidate
+
+
+def test_compact_old_tool_outputs_keep_recent_rounds_zero_compacts_all_rounds():
+    large_1 = "ROUND1 " + ("a" * 2000)
+    large_2 = "ROUND2 " + ("b" * 2000)
+    messages = [
+        {"role": "tool", "tool_call_id": "c1", "content": large_1},
+        {"role": "assistant", "content": "mid"},
+        {"role": "tool", "tool_call_id": "c2", "content": large_2},
+    ]
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=10,
+        keep_recent_rounds=0,
+        count_tokens_fn=lambda msgs, model: 500,
+    )
+
+    assert compacted == 2
+    assert saved > 2000
+    assert messages[0]["content"].startswith(COMPACTED_TOOL_OUTPUT_PREFIX)
+    assert messages[2]["content"].startswith(COMPACTED_TOOL_OUTPUT_PREFIX)
+
+
+def test_compact_old_tool_outputs_handles_non_dict_non_string_and_malformed_json():
+    malformed_json = '{"result": "compacted_tool_result", ' + ("x" * 2000)
+    recent = "RECENT " + ("r" * 2000)
+    messages = [
+        "non-dict-entry",
+        None,
+        {"role": "tool", "tool_call_id": "none_c", "content": None},
+        {"role": "tool", "tool_call_id": "list_c", "content": [{"type": "text", "text": "a" * 2000}]},
+        {"role": "tool", "tool_call_id": "bad_json", "content": malformed_json},
+        {"role": "assistant", "content": "next"},
+        {"role": "tool", "tool_call_id": "rec", "content": recent},
+    ]
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=10,
+        keep_recent_rounds=1,
+        count_tokens_fn=lambda msgs, model: 500,
+    )
+
+    assert compacted == 1
+    assert saved > 1000
+    assert messages[0] == "non-dict-entry"
+    assert messages[1] is None
+    assert messages[2]["content"] is None
+    assert isinstance(messages[3]["content"], list)
+    assert messages[4]["content"].startswith(COMPACTED_TOOL_OUTPUT_PREFIX)
+    assert messages[6]["content"] == recent

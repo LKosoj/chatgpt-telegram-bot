@@ -44,6 +44,7 @@ from .model_constants import (
 )
 from .llm_gateway_client import LLMGatewayClient
 from .context_compaction import (
+    COMPACTED_TOOL_OUTPUT_PREFIX,
     PRIOR_SUMMARY_PREFIX,
     SUMMARY_WINDOW_PROMPT,
     cap_text_with_notice,
@@ -585,6 +586,9 @@ class OpenAIHelper:
         self.config.setdefault('summary_timeout_seconds', 20.0)
         self.config.setdefault('summary_min_messages_between_runs', 6)
         self.config.setdefault('tool_router_enabled', True)
+        self.config.setdefault('tool_loop_meter_enabled', True)
+        self.config.setdefault('tool_loop_compact_threshold_tokens', 28000)
+        self.config.setdefault('tool_loop_compact_keep_recent_rounds', 2)
         self.config.setdefault('tool_router_model', '')
         self.config.setdefault('tool_router_threshold', DEFAULT_TOOL_ROUTER_THRESHOLD)
         self.config.setdefault('tool_router_min_plugins', DEFAULT_TOOL_ROUTER_MIN_PLUGINS)
@@ -2656,6 +2660,8 @@ class OpenAIHelper:
 
     def _compact_tool_message_content(self, message: dict[str, Any]) -> str:
         content = self._tool_result_content(message.get("content", ""))
+        if isinstance(content, str) and content.startswith(COMPACTED_TOOL_OUTPUT_PREFIX):
+            return content
         payload = self._json_payload(content)
         if isinstance(payload, dict) and payload.get("result") == "compacted_tool_result":
             return content

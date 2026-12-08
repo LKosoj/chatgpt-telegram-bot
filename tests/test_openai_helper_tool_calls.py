@@ -5324,3 +5324,181 @@ async def test_get_chat_response_stream_forwards_kwargs_and_avoids_redundant_db_
     # 1 call in _common_get_chat_response + 1 call in _add_to_history(user) + 1 in _add_to_history(assistant)
     # (previously 4 because _get_chat_response_stream_locked had a redundant pre-fetch)
     assert db.get_context_calls == 3
+
+
+@pytest.mark.asyncio
+async def test_reentry_completion_compacts_old_tool_outputs_above_threshold_without_db_writes():
+    db = DummyDB(context={"messages": []})
+    pm = DummyPluginManager({}, specs=[])
+    client = DummyClient([
+        FakeResponse(content="after round 3"),
+        FakeResponse(content="after round 4"),
+    ])
+    helper = _make_helper(pm, db=db, client=client)
+    helper.config["tool_loop_compact_threshold_tokens"] = 100
+    helper.config["tool_loop_compact_keep_recent_rounds"] = 2
+
+    r1_a = "ROUND1_ALPHA " + ("alpha " * 400)
+    r1_b = "ROUND1_BETA " + ("beta " * 400)
+    r2 = "ROUND2_GAMMA " + ("gamma " * 400)
+    r3 = "ROUND3_DELTA " + ("delta " * 400)
+
+    history = helper._mutable_history(1)
+    history.extend([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "solve"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1a"}, {"id": "call_1b"}]},
+        {"role": "tool", "tool_call_id": "call_1a", "name": "tool_a", "content": r1_a},
+        {"role": "tool", "tool_call_id": "call_1b", "name": "tool_b", "content": r1_b},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_2"}]},
+        {"role": "tool", "tool_call_id": "call_2", "name": "tool_c", "content": r2},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_3"}]},
+        {"role": "tool", "tool_call_id": "call_3", "name": "tool_d", "content": r3},
+    ])
+
+    state = openai_tool_handler_module.ToolLoopState(
+        chat_id=1,
+        user_id=1,
+        times=2,
+        model_to_use="gpt-4o",
+    )
+
+    await openai_tool_handler_module._request_reentry_completion(
+        helper,
+        state,
+        completed_tool_calls_count=1,
+    )
+
+    # No DB writes happened during tool-loop compaction
+    assert db.saved_contexts == []
+
+    sent_1 = client.create_kwargs[0]["messages"]
+    tool_msgs_1 = [m for m in sent_1 if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs_1] == ["call_1a", "call_1b", "call_2", "call_3"]
+    assert tool_msgs_1[0]["name"] == "tool_a"
+    assert tool_msgs_1[0]["content"].startswith("[compacted tool output;")
+    assert tool_msgs_1[1]["name"] == "tool_b"
+    assert tool_msgs_1[1]["content"].startswith("[compacted tool output;")
+    # Last 2 rounds preserved verbatim
+    assert tool_msgs_1[2]["content"] == r2
+    assert tool_msgs_1[3]["content"] == r3
+
+    compacted_r1a_content = tool_msgs_1[0]["content"]
+    compacted_r1b_content = tool_msgs_1[1]["content"]
+
+    # Append a 4th round and re-enter: round 1 stays byte-identical (prefix stability),
+    # round 2 compacts, rounds 3 & 4 stay intact.
+    r4 = "ROUND4_EPSILON " + ("epsilon " * 400)
+    history.extend([
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_4"}]},
+        {"role": "tool", "tool_call_id": "call_4", "name": "tool_e", "content": r4},
+    ])
+    state.times = 3
+
+    await openai_tool_handler_module._request_reentry_completion(
+        helper,
+        state,
+        completed_tool_calls_count=1,
+    )
+
+    assert db.saved_contexts == []
+    sent_2 = client.create_kwargs[1]["messages"]
+    tool_msgs_2 = [m for m in sent_2 if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs_2] == ["call_1a", "call_1b", "call_2", "call_3", "call_4"]
+    assert tool_msgs_2[0]["content"] == compacted_r1a_content
+    assert tool_msgs_2[1]["content"] == compacted_r1b_content
+    assert tool_msgs_2[2]["content"].startswith("[compacted tool output;")
+    assert tool_msgs_2[3]["content"] == r3
+    assert tool_msgs_2[4]["content"] == r4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("threshold_tokens", [0, 500_000])
+async def test_reentry_completion_skips_compaction_when_disabled_or_under_threshold(threshold_tokens):
+    db = DummyDB(context={"messages": []})
+    pm = DummyPluginManager({}, specs=[])
+    client = DummyClient([FakeResponse(content="done")])
+    helper = _make_helper(pm, db=db, client=client)
+    helper.config["tool_loop_compact_threshold_tokens"] = threshold_tokens
+    helper.config["tool_loop_compact_keep_recent_rounds"] = 2
+
+    r1 = "ROUND1 " + ("alpha " * 400)
+    r2 = "ROUND2 " + ("beta " * 400)
+    r3 = "ROUND3 " + ("gamma " * 400)
+    history = helper._mutable_history(1)
+    history.extend([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "solve"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1"}]},
+        {"role": "tool", "tool_call_id": "call_1", "name": "t1", "content": r1},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_2"}]},
+        {"role": "tool", "tool_call_id": "call_2", "name": "t2", "content": r2},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_3"}]},
+        {"role": "tool", "tool_call_id": "call_3", "name": "t3", "content": r3},
+    ])
+
+    state = openai_tool_handler_module.ToolLoopState(
+        chat_id=1,
+        user_id=1,
+        times=2,
+        model_to_use="gpt-4o",
+    )
+
+    await openai_tool_handler_module._request_reentry_completion(
+        helper,
+        state,
+        completed_tool_calls_count=1,
+    )
+
+    sent = client.create_kwargs[0]["messages"]
+    tool_msgs = [m for m in sent if m.get("role") == "tool"]
+    assert [m["content"] for m in tool_msgs] == [r1, r2, r3]
+
+
+def test_compact_tool_message_content_preserves_in_loop_compacted_output():
+    pm = DummyPluginManager({}, specs=[])
+    helper = _make_helper(pm)
+    in_loop_compacted = "[compacted tool output; original ~4200 chars]\npreview snippet"
+
+    result = helper._compact_tool_message_content(
+        {"role": "tool", "tool_call_id": "c1", "name": "search", "content": in_loop_compacted}
+    )
+
+    assert result == in_loop_compacted
+
+
+def test_maybe_compact_tool_loop_history_stub_fallback_and_bool_config_guards():
+    # Stub without _mutable_history: falls back to helper.conversations[chat_id].
+    large = "STUB_PAYLOAD " + ("word " * 8000)
+    recent = "RECENT " + ("z" * 2000)
+
+    stub = types.SimpleNamespace(
+        config={
+            "tool_loop_compact_threshold_tokens": True,  # bool must fall back to default (28000), not 1
+            "tool_loop_compact_keep_recent_rounds": False,  # bool must fall back to default (2), not 0
+        },
+        conversations={
+            42: [
+                {"role": "tool", "tool_call_id": "c1", "content": large},
+                {"role": "assistant", "content": "m1"},
+                {"role": "tool", "tool_call_id": "c2", "content": recent},
+                {"role": "assistant", "content": "m2"},
+                {"role": "tool", "tool_call_id": "c3", "content": recent},
+            ]
+        },
+    )
+
+    assert openai_tool_handler_module._live_conversation_history(stub, 42) is stub.conversations[42]
+
+    # With bools falling back to default (threshold=28000, keep=2), large (~40k chars, ~8k tokens)
+    # is below 28000 tokens so nothing compacts; if True had been treated as 1, c1 would compact.
+    openai_tool_handler_module._maybe_compact_tool_loop_history(stub, 42, "gpt-4o")
+    assert stub.conversations[42][0]["content"] == large
+
+    # Now set an integer threshold low enough to trigger compaction via conversations fallback,
+    # keeping bool keep_recent_rounds=False (which falls back to 2, preserving c2 and c3).
+    stub.config["tool_loop_compact_threshold_tokens"] = 100
+    openai_tool_handler_module._maybe_compact_tool_loop_history(stub, 42, "gpt-4o")
+    assert stub.conversations[42][0]["content"].startswith("[compacted tool output;")
+    assert stub.conversations[42][2]["content"] == recent
+    assert stub.conversations[42][4]["content"] == recent

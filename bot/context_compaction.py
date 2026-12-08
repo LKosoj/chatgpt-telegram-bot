@@ -47,6 +47,100 @@ SUMMARY_WINDOW_PROMPT = (
 # ordinary system prompt regardless of which path created it.
 PRIOR_SUMMARY_PREFIX = "[prior_summary]: "
 
+COMPACTED_TOOL_OUTPUT_PREFIX = "[compacted tool output;"
+DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS = 28_000
+DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS = 2
+DEFAULT_TOOL_LOOP_COMPACT_MIN_CHARS = 1_500
+DEFAULT_TOOL_LOOP_COMPACT_PREVIEW_CHARS = 320
+
+
+def _is_already_compacted_tool_output(content: str) -> bool:
+    if content.startswith(COMPACTED_TOOL_OUTPUT_PREFIX):
+        return True
+    if content.lstrip().startswith("{") and '"compacted_tool_result"' in content:
+        try:
+            parsed = json.loads(content)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(parsed, dict) and parsed.get("result") == "compacted_tool_result"
+    return False
+
+
+def _format_compacted_tool_output(content: str, *, preview_chars: int) -> str:
+    header = f"[compacted tool output; original ~{len(content)} chars]"
+    if preview_chars <= 0:
+        return header
+    preview = content[:preview_chars].strip()
+    return f"{header}\n{preview}" if preview else header
+
+
+def compact_old_tool_outputs(
+    messages: list,
+    *,
+    model: str = "gpt-4o",
+    threshold_tokens: int = DEFAULT_TOOL_LOOP_COMPACT_THRESHOLD_TOKENS,
+    keep_recent_rounds: int = DEFAULT_TOOL_LOOP_COMPACT_KEEP_RECENT_ROUNDS,
+    min_chars: int = DEFAULT_TOOL_LOOP_COMPACT_MIN_CHARS,
+    preview_chars: int = DEFAULT_TOOL_LOOP_COMPACT_PREVIEW_CHARS,
+    count_tokens_fn: Callable[[list, str], int] | None = None,
+) -> tuple[int, int]:
+    """Compact old large tool outputs in place when their combined token count
+    reaches ``threshold_tokens``, keeping the most recent ``keep_recent_rounds``
+    contiguous tool-output rounds untouched.
+
+    Returns ``(compacted_count, saved_chars)``.
+    """
+    if not messages or threshold_tokens <= 0:
+        return (0, 0)
+
+    rounds: list[list[int]] = []
+    current_round: list[int] = []
+    for idx, msg in enumerate(messages):
+        if isinstance(msg, dict) and msg.get("role") in ("tool", "function"):
+            current_round.append(idx)
+        else:
+            if current_round:
+                rounds.append(current_round)
+                current_round = []
+    if current_round:
+        rounds.append(current_round)
+
+    keep = max(0, keep_recent_rounds)
+    if len(rounds) <= keep:
+        return (0, 0)
+
+    old_rounds = rounds[:-keep] if keep > 0 else rounds
+    old_indices = [idx for grp in old_rounds for idx in grp]
+    candidate_indices = [
+        idx
+        for idx in old_indices
+        if isinstance(messages[idx].get("content"), str)
+        and len(messages[idx]["content"]) >= min_chars
+        and not _is_already_compacted_tool_output(messages[idx]["content"])
+    ]
+    if not candidate_indices:
+        return (0, 0)
+
+    candidate_messages = [messages[idx] for idx in candidate_indices]
+    token_counter = count_tokens_fn or count_messages_tokens
+    candidate_tokens = token_counter(candidate_messages, model)
+    if candidate_tokens < threshold_tokens:
+        return (0, 0)
+
+    compacted_count = 0
+    saved_chars = 0
+    for idx in candidate_indices:
+        original = messages[idx]
+        old_content = original["content"]
+        new_content = _format_compacted_tool_output(old_content, preview_chars=preview_chars)
+        if len(new_content) >= len(old_content):
+            continue
+        messages[idx] = {**original, "content": new_content}
+        compacted_count += 1
+        saved_chars += len(old_content) - len(new_content)
+
+    return (compacted_count, saved_chars)
+
 
 def _has_meaningful_text(content: Any) -> bool:
     if content is None:

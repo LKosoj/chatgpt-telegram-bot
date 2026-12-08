@@ -4,7 +4,14 @@ import time
 import pytest
 
 from bot.plugins import terminal as terminal_module
-from bot.plugins.terminal import BOUNDED_OUTPUT_HINT, MAX_TIMEOUT_SECONDS, TerminalPlugin
+from bot.plugins.terminal import (
+    BACKGROUND_MAX_TIMEOUT_SECONDS,
+    BOUNDED_OUTPUT_HINT,
+    DEFAULT_TIMEOUT_SECONDS,
+    MAX_TIMEOUT_SECONDS,
+    TerminalPlugin,
+)
+from bot.request_context import RequestContext
 
 
 @pytest.mark.asyncio
@@ -326,3 +333,147 @@ async def test_terminal_timeout_when_process_closes_pipes_and_keeps_sleeping():
 
     assert result["success"] is False
     assert "timed out" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_max_timeout_env_override_boundary(monkeypatch):
+    monkeypatch.setenv("TERMINAL_MAX_TIMEOUT_SECONDS", "900")
+    monkeypatch.delenv("TERMINAL_BACKGROUND_MAX_TIMEOUT_SECONDS", raising=False)
+    plugin = TerminalPlugin()
+
+    allowed = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=900,
+    )
+    assert allowed["success"] is True
+    assert allowed["stdout"] == "ok"
+
+    rejected = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=901,
+    )
+    assert "error" in rejected
+    assert "must not exceed 900 seconds" in rejected["error"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_background_context_uses_higher_default_ceiling(monkeypatch):
+    monkeypatch.delenv("TERMINAL_MAX_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("TERMINAL_BACKGROUND_MAX_TIMEOUT_SECONDS", raising=False)
+    plugin = TerminalPlugin()
+
+    interactive_ctx = RequestContext(chat_id=1, user_id=2, background=False)
+    background_ctx = RequestContext(chat_id=1, user_id=2, background=True)
+
+    interactive_rejected = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=MAX_TIMEOUT_SECONDS + 1,
+        request_context=interactive_ctx,
+    )
+    assert "error" in interactive_rejected
+    assert f"must not exceed {MAX_TIMEOUT_SECONDS} seconds" in interactive_rejected["error"]
+
+    background_allowed = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=BACKGROUND_MAX_TIMEOUT_SECONDS,
+        request_context=background_ctx,
+    )
+    assert background_allowed["success"] is True
+    assert background_allowed["stdout"] == "ok"
+
+    background_rejected = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=BACKGROUND_MAX_TIMEOUT_SECONDS + 1,
+        request_context=background_ctx,
+    )
+    assert "error" in background_rejected
+    assert f"must not exceed {BACKGROUND_MAX_TIMEOUT_SECONDS} seconds" in background_rejected["error"]
+
+
+@pytest.mark.asyncio
+async def test_terminal_background_max_timeout_env_override(monkeypatch):
+    monkeypatch.setenv("TERMINAL_BACKGROUND_MAX_TIMEOUT_SECONDS", "1800")
+    plugin = TerminalPlugin()
+    background_ctx = RequestContext(chat_id=1, user_id=2, background=True)
+
+    allowed = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=1800,
+        request_context=background_ctx,
+    )
+    assert allowed["success"] is True
+    assert allowed["stdout"] == "ok"
+
+    rejected = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="printf ok",
+        shell=True,
+        timeout=1800.5,
+        request_context=background_ctx,
+    )
+    assert "error" in rejected
+    assert "must not exceed 1800 seconds" in rejected["error"]
+
+
+@pytest.mark.parametrize("raw_value", ["", "abc", "0", "-5", "nan", "inf", "-inf"])
+def test_terminal_invalid_timeout_env_vars_fall_back_to_defaults(monkeypatch, raw_value):
+    monkeypatch.setenv("TERMINAL_DEFAULT_TIMEOUT_SECONDS", raw_value)
+    monkeypatch.setenv("TERMINAL_MAX_TIMEOUT_SECONDS", raw_value)
+    monkeypatch.setenv("TERMINAL_BACKGROUND_MAX_TIMEOUT_SECONDS", raw_value)
+
+    assert terminal_module._default_timeout_seconds() == float(DEFAULT_TIMEOUT_SECONDS)
+    assert terminal_module._max_timeout_seconds() == float(MAX_TIMEOUT_SECONDS)
+    assert terminal_module._background_max_timeout_seconds() == float(
+        BACKGROUND_MAX_TIMEOUT_SECONDS
+    )
+
+
+@pytest.mark.asyncio
+async def test_terminal_default_timeout_clamped_to_effective_max(monkeypatch):
+    monkeypatch.setenv("TERMINAL_DEFAULT_TIMEOUT_SECONDS", "10")
+    monkeypatch.setenv("TERMINAL_MAX_TIMEOUT_SECONDS", "0.2")
+    plugin = TerminalPlugin()
+
+    result = await plugin.execute(
+        "terminal",
+        helper=None,
+        command="sleep 5",
+        shell=True,
+    )
+
+    assert result["success"] is False
+    assert "Command timed out after 0.2s" in result["error"]
+
+
+def test_terminal_spec_timeout_description_reflects_configured_limits_and_guidance(monkeypatch):
+    monkeypatch.setenv("TERMINAL_DEFAULT_TIMEOUT_SECONDS", "300")
+    monkeypatch.setenv("TERMINAL_MAX_TIMEOUT_SECONDS", "120")
+    monkeypatch.setenv("TERMINAL_BACKGROUND_MAX_TIMEOUT_SECONDS", "2400")
+
+    spec = TerminalPlugin().get_spec()[0]
+    timeout_desc = spec["parameters"]["properties"]["timeout"]["description"]
+
+    assert "default: 120s" in timeout_desc
+    assert "120s interactive" in timeout_desc
+    assert "2400s background" in timeout_desc
+    assert "15-30s" in timeout_desc
+    assert "polling" in timeout_desc
