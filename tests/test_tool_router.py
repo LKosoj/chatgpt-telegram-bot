@@ -377,6 +377,43 @@ async def test_route_chat_mode_via_decisions_returns_choice_and_falls_back_on_er
     ) is None
 
 
+@pytest.mark.asyncio
+async def test_route_chat_mode_via_decisions_truncates_only_above_4000_chars():
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(
+            return_value={
+                "answers": {"chat_mode": {"type": "choice", "choice": "assistant"}},
+            }
+        ),
+    )
+    criteria = {"assistant": "General helper"}
+
+    exact_query = "a" * 4000
+    picked = await route_chat_mode_via_decisions(
+        gateway_client=gateway,
+        query=exact_query,
+        modes_criteria=criteria,
+        instructions="Pick mode",
+    )
+    assert picked == "assistant"
+    sent_exact, _ = gateway.decisions.call_args.args
+    assert sent_exact == exact_query
+
+    long_query = "b" * 4001
+    picked_long = await route_chat_mode_via_decisions(
+        gateway_client=gateway,
+        query=long_query,
+        modes_criteria=criteria,
+        instructions="Pick mode",
+    )
+    assert picked_long == "assistant"
+    sent_long, _ = gateway.decisions.call_args.args
+    assert sent_long.startswith("b" * 4000)
+    assert sent_long.endswith("...[обрезано]")
+    assert "b" * 4001 not in sent_long
+
+
 def _make_fake_tool_handler_helper(responses, *, delivery_mode=False):
     seen_reentry_tools = []
     responses_iter = iter(responses)

@@ -1574,6 +1574,90 @@ async def test_auto_chat_mode_prompt_routes_by_complexity_not_keywords():
 
 
 @pytest.mark.asyncio
+async def test_auto_chat_mode_prompt_formats_cleanly_and_truncates_only_above_4000():
+    helper = _make_helper(DummyPluginManager({}))
+    helper.chat_modes_registry = types.SimpleNamespace(
+        get_all_modes_list=lambda: [
+            "assistant: General assistant",
+            "english_tutor: English practice",
+        ],
+    )
+
+    exact_query = "x" * 4000
+    prompt_exact = await helper._build_auto_chat_mode_prompt(
+        exact_query,
+        chat_id=1,
+        user_id=None,
+    )
+    assert "- assistant: General assistant" in prompt_exact
+    assert "- english_tutor: English practice" in prompt_exact
+    assert "['assistant:" not in prompt_exact
+    assert f"<user_message>\n{exact_query}\n</user_message>" in prompt_exact
+    assert "...[обрезано]" not in prompt_exact
+
+    long_query = "y" * 4050
+    prompt_long = await helper._build_auto_chat_mode_prompt(
+        long_query,
+        chat_id=1,
+        user_id=None,
+    )
+    assert ("y" * 4000) in prompt_long
+    assert ("y" * 4001) not in prompt_long
+    assert "...[обрезано]" in prompt_long
+
+    instructions_only = await helper._build_auto_chat_mode_prompt(
+        "hello",
+        chat_id=1,
+        user_id=None,
+        include_modes_and_query=False,
+    )
+    assert "Доступные режимы" not in instructions_only
+    assert "<user_message>" not in instructions_only
+
+
+@pytest.mark.asyncio
+async def test_maybe_apply_auto_chat_mode_calls_decisions_using_all_modes():
+    from bot.chat_modes_registry import ChatModesRegistry
+    from pathlib import Path
+    from unittest.mock import AsyncMock
+
+    helper = _make_helper(DummyPluginManager({}))
+    helper.config["auto_chat_modes"] = True
+    helper.config["tool_router_enabled"] = True
+    yaml_path = Path(__file__).resolve().parents[1] / "bot" / "chat_modes.yml"
+    helper.chat_modes_registry = ChatModesRegistry(str(yaml_path))
+    helper.conversations[1] = [{"role": "system", "content": ""}]
+    helper.gateway_client = types.SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(
+            return_value={
+                "answers": {
+                    "chat_mode": {"type": "choice", "choice": "english_tutor", "confidence": 0.95}
+                }
+            }
+        ),
+    )
+
+    await helper._maybe_apply_auto_chat_mode(
+        chat_id=1,
+        query="Объясни разницу между Past Simple и Present Perfect",
+        session_id="sess-1",
+        parse_mode="HTML",
+        temperature=0.5,
+        max_tokens_percent=80,
+        user_id=1,
+    )
+
+    assert helper.gateway_client.decisions.await_count == 1
+    sent_query, questions = helper.gateway_client.decisions.call_args.args
+    assert sent_query == "Объясни разницу между Past Simple и Present Perfect"
+    assert "english_tutor" in questions["chat_mode"]["criteria"]
+    assert "<b>" not in questions["chat_mode"]["criteria"]["english_tutor"]
+    assert "Доступные режимы" not in questions["chat_mode"]["instructions"]
+    assert helper.conversations[1][0]["mode_key"] == "english_tutor"
+
+
+@pytest.mark.asyncio
 async def test_before_chat_request_prefix_stable_across_requests_with_dynamic_change():
     """The stable prefix (mode prompt, language instruction) must be byte-identical
     across two consecutive requests even when only a dynamic part (a pending

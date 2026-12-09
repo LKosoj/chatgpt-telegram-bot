@@ -257,3 +257,37 @@ def test_chat_modes_yml_has_no_duplicate_tools():
             duplicates[mode_key] = dups
 
     assert duplicates == {}
+
+
+def test_get_all_modes_list_prefers_routing_hint_and_strips_html(tmp_path):
+    yaml_path = tmp_path / "chat_modes.yml"
+    yaml_path.write_text(
+        """
+assistant:
+  welcome_message: "Привет, я <b>Ассистент</b>."
+  routing_hint: "Универсальный помощник по умолчанию."
+tutor:
+  welcome_message: "Привет, я <b>Репетитор</b>.   Помогу с уроками."
+""",
+        encoding="utf-8",
+    )
+    registry = ChatModesRegistry(str(yaml_path))
+
+    entries = registry.get_all_modes_list()
+    assert entries == [
+        "assistant: Универсальный помощник по умолчанию.",
+        "tutor: Привет, я Репетитор. Помогу с уроками.",
+    ]
+
+
+def test_real_chat_modes_yaml_defines_routing_hint_for_all_modes():
+    yaml_path = Path(__file__).resolve().parents[1] / "bot" / "chat_modes.yml"
+    registry = ChatModesRegistry(str(yaml_path))
+
+    modes = registry.all_modes()
+    assert modes
+    for mode_key, mode_data in modes.items():
+        assert isinstance(mode_data, dict)
+        hint = mode_data.get("routing_hint")
+        assert isinstance(hint, str) and hint.strip(), f"Mode {mode_key} is missing routing_hint"
+        assert "<b>" not in hint

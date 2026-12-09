@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import copy
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -120,12 +121,29 @@ class ChatModesRegistry:
                 return str(key)
         return None
 
+    @staticmethod
+    def _clean_mode_description(text: str) -> str:
+        cleaned = re.sub(r"<[^>]+>", "", str(text or ""))
+        return " ".join(cleaned.split()).strip()
+
+    def get_mode_routing_description(self, mode_key: str, mode_data: Dict) -> str:
+        raw = (
+            mode_data.get("routing_hint")
+            or mode_data.get("welcome_message")
+            or mode_data.get("name")
+            or mode_key
+        )
+        return self._clean_mode_description(raw)
+
     def get_all_modes_list(self) -> List[str]:
         self._load_if_needed()
         modes = []
         for mode_key, mode_data in self._data.items():
-            if isinstance(mode_data, dict) and "welcome_message" in mode_data:
-                modes.append(f"name: {mode_key}, welcome_message: {mode_data['welcome_message']}")
+            if isinstance(mode_data, dict) and (
+                "routing_hint" in mode_data or "welcome_message" in mode_data
+            ):
+                desc = self.get_mode_routing_description(mode_key, mode_data)
+                modes.append(f"{mode_key}: {desc}")
         return modes
 
     def validate_tools(self, plugin_manager) -> None:

@@ -12,6 +12,17 @@ logger = logging.getLogger(__name__)
 ENABLE_DOMAIN_TOOL_NAME = "enable_tool_domain"
 DEFAULT_TOOL_ROUTER_THRESHOLD = 0.35
 DEFAULT_TOOL_ROUTER_MIN_PLUGINS = 15
+AUTO_CHAT_MODE_MAX_QUERY_CHARS = 4000
+
+
+def truncate_auto_chat_mode_query(
+    query: str,
+    max_chars: int = AUTO_CHAT_MODE_MAX_QUERY_CHARS,
+) -> str:
+    text = str(query or "")
+    if len(text) <= max_chars:
+        return text
+    return text[:max_chars] + "\n...[обрезано]"
 
 
 @dataclass(frozen=True)
@@ -453,7 +464,7 @@ async def route_chat_mode_via_decisions(
     }
     try:
         response = await gateway_client.decisions(
-            query.strip()[:1500],
+            truncate_auto_chat_mode_query(query.strip()),
             questions,
             model=(model or "").strip() or LLMGATEWAY_DECISIONS_MODEL,
         )
