@@ -122,6 +122,46 @@ async def test_completed_status_transition_schedules_verify(tmp_path, agent_db):
 
 
 @pytest.mark.asyncio
+async def test_intermediate_completed_task_does_not_schedule_verify_until_plan_finished(tmp_path, agent_db):
+    plugin, helper = _make_plugin(tmp_path, agent_db)
+    seeded = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10, user_id=42,
+        action="add",
+        definition_of_done=PLAN_CONTRACT,
+        tasks=[
+            {"id": "T1", "content": "Step 1", "status": "in_progress"},
+            {"id": "T2", "content": "Step 2", "status": "pending"},
+        ],
+    )
+    assert seeded["success"] is True
+    scope = compute_scope_key(10, 42)
+
+    # Completing T1 while T2 is still open should NOT fire intermediate verify ritual.
+    mid = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10, user_id=42,
+        action="update",
+        tasks=[{"id": "T1", "status": "completed"}],
+    )
+    assert mid["success"] is True
+    assert scope not in plugin._pending_verify
+
+    # Completing the final task T2 schedules the single end-of-plan verify trigger.
+    final = await plugin.execute(
+        "manage_plan_tasks",
+        helper,
+        chat_id=10, user_id=42,
+        action="update",
+        tasks=[{"id": "T2", "status": "completed"}],
+    )
+    assert final["success"] is True
+    assert plugin._pending_verify[scope] == {"task_id": "T2"}
+
+
+@pytest.mark.asyncio
 async def test_completed_no_op_no_verify_when_already_completed(tmp_path, agent_db):
     plugin, helper = _make_plugin(tmp_path, agent_db)
     seeded = await plugin.execute(

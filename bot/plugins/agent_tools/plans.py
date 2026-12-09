@@ -48,9 +48,10 @@ _WORKING_CHECKPOINT_MARKER = "[working-checkpoint-v1] "
 _PLAN_RULE_TEXT = (
     "Если для выполнения запроса понадобится больше двух шагов или последовательная "
     "координация (несколько разных тулов, проверка промежуточных результатов, "
-    "исправление ошибок) — ПЕРВЫМ ходом вызови agent_tools.manage_plan_tasks с "
-    "goal/success_criteria/verification и зафиксируй план. Для тривиальных запросов "
-    "(быстрый ответ из знаний, один очевидный тул, перевод/время/факт) план НЕ создавай."
+    "исправление ошибок) — первым шагом вызови agent_tools.manage_plan_tasks с "
+    "goal/success_criteria/verification, чтобы зафиксировать план и критерии готовности. "
+    "Для простых запросов (быстрый ответ из знаний, один очевидный тул, перевод/время/факт) "
+    "план не создавай."
 )
 _CHECKPOINT_MAX_TEXT_CHARS = 1600
 _CHECKPOINT_MAX_LIST_ITEMS = 8
@@ -85,8 +86,8 @@ def describe_plan_lifecycle() -> Dict[str, Any]:
                 "message on the next on_before_chat_request"
             ),
             "completed": (
-                "schedules a one-shot verify trigger, delivered as a system "
-                "message on the next on_before_chat_request"
+                "when all tasks in the plan are closed, schedules a one-shot final "
+                "verify trigger delivered as a system message on the next on_before_chat_request"
             ),
         },
     }
@@ -708,10 +709,10 @@ class _PlansMixin:
     @staticmethod
     def _verify_message_body(task_id: str) -> str:
         return (
-            f"{_VERIFY_TRIGGER_MARKER}task {task_id} помечена completed. "
-            "Перед следующим действием проверь через manage_plan_tasks, что результат "
-            "закрыл success_criteria/verification из контракта плана. Если нет — верни "
-            "задачу в работу через manage_plan_tasks(action=update)."
+            f"{_VERIFY_TRIGGER_MARKER}все задачи плана закрыты (последняя: task {task_id}, completed). "
+            "Перед финальным ответом сверь итоговый результат с success_criteria/verification "
+            "из контракта плана; если что-то не закрыто — верни задачу в работу через "
+            "manage_plan_tasks(action=update)."
         )
 
     @staticmethod
@@ -1104,10 +1105,14 @@ class _PlansMixin:
                     {"reason": "blocked", "task_id": task_id}
                     for task_id in blocked_transitions
                 ]
-                runtime_effects["verify"] = [
-                    {"task_id": task_id}
-                    for task_id in completed_transitions
-                ]
+                all_closed = bool(candidate_tasks) and all(
+                    t.get("status") in CLOSED_STATUSES for t in candidate_tasks
+                )
+                runtime_effects["verify"] = (
+                    [{"task_id": completed_transitions[-1]}]
+                    if completed_transitions and all_closed
+                    else []
+                )
             response = self._tasks_response(
                 action,
                 candidate_tasks,
@@ -1165,10 +1170,14 @@ class _PlansMixin:
                     {"reason": "blocked", "task_id": task_id}
                     for task_id in blocked_transitions
                 ]
-                runtime_effects["verify"] = [
-                    {"task_id": task_id}
-                    for task_id in completed_transitions
-                ]
+                all_closed = bool(candidate_tasks) and all(
+                    t.get("status") in CLOSED_STATUSES for t in candidate_tasks
+                )
+                runtime_effects["verify"] = (
+                    [{"task_id": completed_transitions[-1]}]
+                    if completed_transitions and all_closed
+                    else []
+                )
             response = self._tasks_response(
                 action,
                 candidate_tasks,

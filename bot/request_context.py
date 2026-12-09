@@ -17,6 +17,8 @@ class RequestContext:
     # True для фоновых запусков (agent_cron, фоновые задачи agent_tools): они идут в чате пользователя
     # параллельно с живым диалогом и не должны забирать его steering-сообщения.
     background: bool = False
+    # Опциональный лимит времени выполнения (секунды), чтобы [meter] мог показывать модели остаток до таймаута.
+    runtime_limit_seconds: float | None = None
 
     @property
     def plugin_chat_id(self) -> int:

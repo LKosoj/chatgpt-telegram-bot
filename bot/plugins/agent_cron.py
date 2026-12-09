@@ -724,9 +724,15 @@ class AgentCronPlugin(Plugin):
                 background=True,
                 session_id=session_id,
             )
+            cron_query = (
+                f"{str(job['prompt'])}\n\n"
+                "[autonomous run note] If an environment, credential, missing-file, or silent tool "
+                "failure blocks or degrades this job, record it via agent_tools.report_environment_issue "
+                "if that tool is available."
+            )
             response, total_tokens = await helper.get_chat_response(
                 chat_id=int(job["chat_id"]),
-                query=str(job["prompt"]),
+                query=cron_query,
                 request_id=f"agent_cron_{job_id}",
                 user_id=int(job["user_id"]),
                 request_context=request_context,

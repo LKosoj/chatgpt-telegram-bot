@@ -5376,9 +5376,9 @@ async def test_reentry_completion_compacts_old_tool_outputs_above_threshold_with
     tool_msgs_1 = [m for m in sent_1 if m.get("role") == "tool"]
     assert [m["tool_call_id"] for m in tool_msgs_1] == ["call_1a", "call_1b", "call_2", "call_3"]
     assert tool_msgs_1[0]["name"] == "tool_a"
-    assert tool_msgs_1[0]["content"].startswith("[compacted tool output;")
+    assert json.loads(tool_msgs_1[0]["content"])["result"] == "compacted_tool_result"
     assert tool_msgs_1[1]["name"] == "tool_b"
-    assert tool_msgs_1[1]["content"].startswith("[compacted tool output;")
+    assert json.loads(tool_msgs_1[1]["content"])["result"] == "compacted_tool_result"
     # Last 2 rounds preserved verbatim
     assert tool_msgs_1[2]["content"] == r2
     assert tool_msgs_1[3]["content"] == r3
@@ -5407,7 +5407,7 @@ async def test_reentry_completion_compacts_old_tool_outputs_above_threshold_with
     assert [m["tool_call_id"] for m in tool_msgs_2] == ["call_1a", "call_1b", "call_2", "call_3", "call_4"]
     assert tool_msgs_2[0]["content"] == compacted_r1a_content
     assert tool_msgs_2[1]["content"] == compacted_r1b_content
-    assert tool_msgs_2[2]["content"].startswith("[compacted tool output;")
+    assert json.loads(tool_msgs_2[2]["content"])["result"] == "compacted_tool_result"
     assert tool_msgs_2[3]["content"] == r3
     assert tool_msgs_2[4]["content"] == r4
 

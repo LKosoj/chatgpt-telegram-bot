@@ -122,37 +122,24 @@ def test_skills_agent_mode_is_registered():
     assert "agent_tools.find_installable_skills" in mode["prompt_start"]
     assert "agent_tools.install_skill" in mode["prompt_start"]
     assert "terminal.terminal" in mode["prompt_start"]
-    assert "Сервер требует план независимо от числа шагов" in mode["prompt_start"]
+    assert "Сервер требует план независимо от числа шагов" not in mode["prompt_start"]
     assert "agent_tools.manage_plan_tasks" in mode["prompt_start"]
     assert "agent_tools.deliver_to_user" in mode["prompt_start"]
     assert "skills.publish_result" not in mode["prompt_start"]
     assert "skills.publish_artifact" not in mode["prompt_start"]
     assert "agent_tools.run_subagents" in mode["prompt_start"]
-    assert "можно активировать несколько подходящих skills" in mode["prompt_start"]
+    assert "agent_tools.run_skill_agent" in mode["prompt_start"]
+    assert "можно активировать несколько подходящих skills" in mode["prompt_start"].lower()
     assert "status=completed" in mode["prompt_start"]
     assert "verification_summary" in mode["prompt_start"]
-    assert "выберите ровно одно действие" in mode["prompt_start"]
-    assert "Если tool нужен, вызовите его сразу" in mode["prompt_start"]
-    assert "Никогда не выводите сырые результаты tools" in mode["prompt_start"]
-    assert "Не выдумывайте абсолютные пути" in mode["prompt_start"]
     assert "не повторяйте тот же вызов" in mode["prompt_start"]
     assert "include_instructions=false" in mode["prompt_start"]
-    assert "Затем активируйте skill" in mode["prompt_start"]
-    assert "финальная доставка доступны без плана" in mode["prompt_start"]
-    assert "Если просили только найти, покажите результаты" in mode["prompt_start"]
-    assert "каждого элемента installed[]" in mode["prompt_start"]
-    assert "подтверждение конкретного набора" in mode["prompt_start"]
-    assert "Независимые чтения отправляйте отдельными вызовами в одном ответе модели" in mode["prompt_start"]
-    assert "два agent_tools.get_skill_reference и один agent_tools.get_skill_resource" in mode["prompt_start"]
-    assert "дождитесь этого результата и вызовите следующий инструмент отдельно" in mode["prompt_start"]
-    assert "отдельное подтверждение до вызова не нужно" in mode["prompt_start"]
+    assert "installed[]" in mode["prompt_start"]
     assert "Правило для презентаций" not in mode["prompt_start"]
     assert "PPTX" not in mode["prompt_start"]
     assert "слайды" not in mode["prompt_start"]
-    assert "Правило для локальных skills" in mode["prompt_start"]
-    assert "прочитайте SKILL.md и его references до вызова" in mode["prompt_start"]
-    assert "Если skill требует сабагента, сначала вызовите agent_tools.run_skill_agent" in mode["prompt_start"]
-    assert "не делайте черновую работу в parent-контексте" in mode["prompt_start"]
+    assert "не делайте черновую работу в parent-контексте" not in mode["prompt_start"]
+    assert "ТОЛЬКО" not in mode["prompt_start"]
 
 
 def test_chat_modes_contains_expected_five_modes_and_clean_assistant_prompt():
@@ -179,7 +166,7 @@ def test_skills_agent_has_force_non_stream_first_turn_flag():
     mode = registry.get_mode_by_key("skills_agent")
 
     assert mode is not None
-    assert mode.get("force_non_stream_first_turn") is True
+    assert mode.get("force_non_stream_first_turn") is False
 
 
 def test_skills_agent_mode_is_detected_by_prompt_markers():
@@ -226,7 +213,7 @@ def test_web_search_rules_shared_block_appears_once_in_real_yaml():
 
     modes = registry.all_modes()
     occurrences = sum(
-        mode_data.get("prompt_start", "").count("Для точных фактов (курс валют на дату")
+        mode_data.get("prompt_start", "").count("для точных фактов и проверки первоисточников")
         for mode_data in modes.values()
         if isinstance(mode_data, dict)
     )

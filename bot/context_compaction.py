@@ -83,6 +83,7 @@ def compact_old_tool_outputs(
     min_chars: int = DEFAULT_TOOL_LOOP_COMPACT_MIN_CHARS,
     preview_chars: int = DEFAULT_TOOL_LOOP_COMPACT_PREVIEW_CHARS,
     count_tokens_fn: Callable[[list, str], int] | None = None,
+    compact_content_fn: Callable[[dict], str] | None = None,
 ) -> tuple[int, int]:
     """Compact old large tool outputs in place when their combined token count
     reaches ``threshold_tokens``, keeping the most recent ``keep_recent_rounds``
@@ -132,8 +133,11 @@ def compact_old_tool_outputs(
     for idx in candidate_indices:
         original = messages[idx]
         old_content = original["content"]
-        new_content = _format_compacted_tool_output(old_content, preview_chars=preview_chars)
-        if len(new_content) >= len(old_content):
+        if compact_content_fn is not None:
+            new_content = compact_content_fn(original)
+        else:
+            new_content = _format_compacted_tool_output(old_content, preview_chars=preview_chars)
+        if not isinstance(new_content, str) or len(new_content) >= len(old_content):
             continue
         messages[idx] = {**original, "content": new_content}
         compacted_count += 1

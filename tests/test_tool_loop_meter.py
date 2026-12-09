@@ -347,6 +347,102 @@ class TestRequestReentryMeterGating:
         assert step2_messages[-1]["content"].startswith(f"{TOOL_LOOP_METER_PREFIX} step 2/10 | ")
         assert helper.conversations[1] == initial_history
 
+    @pytest.mark.asyncio
+    async def test_meter_merges_into_trailing_user_ephemeral_message(self):
+        helper = _make_fake_helper()
+        initial_history = [dict(m) for m in helper.conversations[1]]
+        state = ToolLoopState(chat_id=1, times=1, model_to_use="gpt-test")
+
+        await _request_reentry_completion(
+            helper,
+            state,
+            ephemeral_messages=[{"role": "user", "content": "Tool error(s) in last batch: demo.run"}],
+            completed_tool_calls_count=1,
+        )
+
+        sent = helper.captured_calls[0]["messages"]
+        assert sent[-1]["role"] == "user"
+        assert sent[-2]["role"] == "assistant"
+        assert sent[-1]["content"].startswith("Tool error(s) in last batch: demo.run\n\n")
+        assert f"\n\n{TOOL_LOOP_METER_PREFIX} step 2/10 | " in sent[-1]["content"]
+        assert helper.conversations[1] == initial_history
+
+    @pytest.mark.asyncio
+    async def test_meter_reuses_precomputed_token_count_for_budget_check(self):
+        helper = _make_fake_helper()
+        budget_calls: list[dict] = []
+
+        def _fake_count(messages, model=None):
+            return 1000 if len(messages) > 1 else 25
+
+        def _fake_budget(messages, tools, model, max_tokens, *, token_count=None):
+            budget_calls.append({"token_count": token_count, "max_tokens": max_tokens})
+            return max_tokens
+
+        helper.count_tokens = _fake_count
+        helper.check_chat_request_budget = _fake_budget
+        state = ToolLoopState(chat_id=1, times=1, model_to_use="gpt-test")
+
+        await _request_reentry_completion(
+            helper,
+            state,
+            completed_tool_calls_count=1,
+        )
+
+        assert len(budget_calls) == 1
+        assert budget_calls[0]["token_count"] == 1025
+
+    @pytest.mark.asyncio
+    async def test_meter_includes_runtime_limit_from_request_context(self):
+        from bot.request_context import RequestContext
+
+        helper = _make_fake_helper(tool_loop_meter_enabled=True)
+        state = ToolLoopState(
+            chat_id=1,
+            times=1,
+            model_to_use="gpt-test",
+            request_context=RequestContext(
+                chat_id=1,
+                user_id=7,
+                background=True,
+                runtime_limit_seconds=300,
+            ),
+        )
+
+        await _request_reentry_completion(
+            helper,
+            state,
+            completed_tool_calls_count=1,
+        )
+
+        sent_messages = helper.captured_calls[0]["messages"]
+        meter_msg = sent_messages[-1]["content"]
+        assert meter_msg.startswith(TOOL_LOOP_METER_PREFIX)
+        assert "/ limit 5m00s (remaining " in meter_msg
+
+
+class TestToolLoopMeterRuntimeLimit:
+    def test_format_with_runtime_limit_shows_limit_and_remaining(self):
+        line = _format_tool_loop_meter(
+            step=2,
+            max_steps=10,
+            elapsed_seconds=90.0,
+            runtime_limit_seconds=300.0,
+        )
+        assert line == (
+            f"{TOOL_LOOP_METER_PREFIX} step 2/10 | "
+            "elapsed 1m30s / limit 5m00s (remaining 3m30s)"
+        )
+
+    def test_format_clamps_remaining_at_zero(self):
+        line = _format_tool_loop_meter(
+            step=5,
+            max_steps=10,
+            elapsed_seconds=350.0,
+            runtime_limit_seconds=300.0,
+        )
+        assert "elapsed 5m50s / limit 5m00s (remaining 0.0s)" in line
+
 
 class TestToolLoopMeterConfig:
     def test_default_enabled_and_false_override(self):

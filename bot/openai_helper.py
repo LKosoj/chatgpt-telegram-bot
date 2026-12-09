@@ -5037,7 +5037,7 @@ class OpenAIHelper:
         self.conversations[state_key] = new_conv
         self._repair_tool_call_history(state_key)
 
-    def check_chat_request_budget(self, messages, tools, model, max_tokens):
+    def check_chat_request_budget(self, messages, tools, model, max_tokens, *, token_count: int | None = None):
         """Check the actual request after prompt additions and tool selection."""
         return check_request_budget(
             messages,
@@ -5045,8 +5045,12 @@ class OpenAIHelper:
             model,
             max_tokens,
             context_window=self._context_window(model),
-            token_count=self.__count_tokens(messages, model),
+            token_count=self.__count_tokens(messages, model) if token_count is None else token_count,
         )
+
+    def count_tokens(self, messages, model_to_use=None) -> int:
+        """Public wrapper for counting tokens in a list of chat messages."""
+        return self.__count_tokens(messages, model_to_use)
 
     def __count_tokens(self, messages, model_to_use=None) -> int:
         """Counts the number of tokens required to send the given messages."""

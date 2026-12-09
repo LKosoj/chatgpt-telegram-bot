@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 import shutil  # noqa: F401 - re-exported for tests monkeypatching agent_tools.shutil
 import subprocess  # noqa: F401 - re-exported for tests monkeypatching agent_tools.subprocess
 from collections import OrderedDict
@@ -697,6 +698,51 @@ class AgentToolsPlugin(
                     "required": ["action"],
                 },
             },
+            {
+                "name": "report_environment_issue",
+                "description": (
+                    "Record or list task/environment problems encountered during execution "
+                    "(especially in unattended cron or background goal runs): missing files, "
+                    "broken credentials, silent tool failures, or harness/limit issues."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["report", "list"],
+                            "description": "Default 'report' saves a new issue; 'list' returns recent issues.",
+                        },
+                        "category": {
+                            "type": "string",
+                            "enum": [
+                                "missing_file",
+                                "auth_or_credential",
+                                "silent_tool_failure",
+                                "timeout_or_limit",
+                                "environment_error",
+                                "other",
+                            ],
+                        },
+                        "summary": {
+                            "type": "string",
+                            "description": "Short, concrete summary of what failed or was missing.",
+                        },
+                        "tool_name": {
+                            "type": "string",
+                            "description": "Optional tool or command name involved.",
+                        },
+                        "details": {
+                            "type": "string",
+                            "description": "Optional context, error snippet, or path (never include secrets).",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Max issues to return for action=list (default 20, max 100).",
+                        },
+                    },
+                },
+            },
         ]
 
     def get_commands(self) -> List[Dict]:
@@ -767,7 +813,97 @@ class AgentToolsPlugin(
             return await self._deliver_to_user(helper, request_context=request_context, **kwargs)
         if function_name == "manage_goal_runs":
             return await self._manage_goal_runs(helper, request_context=request_context, **kwargs)
+        if function_name == "report_environment_issue":
+            kwargs["request_id"] = getattr(request_context, "request_id", None) or kwargs.get("request_id")
+            return await asyncio.to_thread(self._report_environment_issue, helper, **kwargs)
         return {"success": False, "error": f"Unknown agent tool: {function_name}"}
+
+    _ENV_ISSUE_CATEGORIES = frozenset({
+        "missing_file",
+        "auth_or_credential",
+        "silent_tool_failure",
+        "timeout_or_limit",
+        "environment_error",
+        "other",
+    })
+
+    def _report_environment_issue(self, helper, **kwargs) -> Dict[str, Any]:
+        if self.db is None:
+            return {"success": False, "error": "agent_tools environment issue reporting requires database"}
+        action = str(kwargs.get("action") or "report").strip().lower()
+        chat_id = kwargs.get("chat_id")
+        user_id = kwargs.get("user_id")
+        session_id = kwargs.get("session_id")
+        scope = compute_session_scope_key(chat_id, user_id, session_id)
+
+        if action == "list":
+            raw_limit = kwargs.get("limit")
+            try:
+                limit = max(1, min(int(raw_limit) if raw_limit is not None else 20, 100))
+            except (TypeError, ValueError):
+                limit = 20
+            with self.db.get_connection() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT id, scope, chat_id, user_id, request_id, category, tool_name, summary, details, created_at
+                    FROM agent_environment_issues
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (limit,),
+                ).fetchall()
+            issues = [dict(row) for row in rows]
+            return {"success": True, "action": "list", "count": len(issues), "issues": issues}
+
+        if action != "report":
+            return {"success": False, "error": f"Unsupported action: {action}"}
+
+        category = str(kwargs.get("category") or "other").strip().lower()
+        if category not in self._ENV_ISSUE_CATEGORIES:
+            category = "other"
+        summary = str(kwargs.get("summary") or "").strip()[:500]
+        if not summary:
+            return {"success": False, "error": "report_environment_issue requires a non-empty summary"}
+        tool_name = str(kwargs.get("tool_name") or "").strip()[:120]
+        details = str(kwargs.get("details") or "").strip()[:2000]
+        request_id = str(kwargs.get("request_id") or "").strip()[:120]
+        now = int(time.time())
+        with self.db.get_connection() as conn:
+            cursor = conn.execute(
+                """
+                INSERT INTO agent_environment_issues
+                (scope, chat_id, user_id, request_id, category, tool_name, summary, details, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    scope,
+                    int(chat_id) if chat_id is not None else None,
+                    int(user_id) if user_id is not None else None,
+                    request_id,
+                    category,
+                    tool_name,
+                    summary,
+                    details,
+                    now,
+                ),
+            )
+            issue_id = cursor.lastrowid
+            conn.commit()
+        logging.warning(
+            "Agent environment issue recorded id=%s category=%s tool=%s request_id=%s summary=%s",
+            issue_id,
+            category,
+            tool_name or "-",
+            request_id or "-",
+            summary[:160],
+        )
+        return {
+            "success": True,
+            "action": "report",
+            "issue_id": issue_id,
+            "category": category,
+            "summary": summary,
+        }
 
     @staticmethod
     def _trust_request_context_args(kwargs: Dict[str, Any], request_context) -> None:
@@ -913,6 +1049,24 @@ class AgentToolsPlugin(
             '''
                 CREATE INDEX IF NOT EXISTS idx_agent_skill_reflections_status
                 ON agent_skill_reflections(status, updated_at)
+            ''',
+            '''
+                CREATE TABLE IF NOT EXISTS agent_environment_issues (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope TEXT NOT NULL,
+                    chat_id INTEGER,
+                    user_id INTEGER,
+                    request_id TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL,
+                    tool_name TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL,
+                    details TEXT NOT NULL DEFAULT '',
+                    created_at INTEGER NOT NULL
+                )
+            ''',
+            '''
+                CREATE INDEX IF NOT EXISTS idx_agent_environment_issues_created
+                ON agent_environment_issues(created_at DESC)
             ''',
         ]
 

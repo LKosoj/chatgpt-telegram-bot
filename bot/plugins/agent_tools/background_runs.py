@@ -695,7 +695,9 @@ class _BackgroundRunsMixin:
             "Limits to respect:\n"
             f"- max_runtime_seconds: {limits.get('max_runtime_seconds')}\n"
             f"- token_budget: {limits.get('token_budget', 'not set')}\n\n"
-            "Use tools only when needed. Finish through agent_tools.deliver_to_user with "
+            "Use tools only when needed. If you hit an environment or harness problem "
+            "(missing file, broken credential, silent tool failure), log it via "
+            "agent_tools.report_environment_issue. Finish through agent_tools.deliver_to_user with "
             "status=completed or status=blocked and include verification_summary or blocked_reason."
         )
 
@@ -980,6 +982,9 @@ class _BackgroundRunsMixin:
             prompt = self._goal_run_prompt(str(row.get("prompt") or ""), definition, limits)
             bot = getattr(application, "bot", None) if application is not None else None
             session_id = await resolve_delivery_session_id(helper, int(row["chat_id"]))
+            max_runtime_seconds = int(
+                limits.get("max_runtime_seconds") or GOAL_RUN_DEFAULT_LIMITS["max_runtime_seconds"]
+            )
             request_context = RequestContext(
                 chat_id=int(row["chat_id"]),
                 user_id=int(row["user_id"]),
@@ -987,6 +992,7 @@ class _BackgroundRunsMixin:
                 request_id=f"goal_{run_id}",
                 background=True,
                 session_id=session_id,
+                runtime_limit_seconds=max_runtime_seconds,
             )
             response, total_tokens = await asyncio.wait_for(
                 helper.get_chat_response(
@@ -996,7 +1002,7 @@ class _BackgroundRunsMixin:
                     user_id=int(row["user_id"]),
                     request_context=request_context,
                 ),
-                timeout=int(limits.get("max_runtime_seconds") or GOAL_RUN_DEFAULT_LIMITS["max_runtime_seconds"]),
+                timeout=max_runtime_seconds,
             )
             current = await self.db_handle.fetch_one("SELECT cancel_requested FROM agent_goal_runs WHERE run_id = ?", (run_id,))
             if current and int(current.get("cancel_requested") or 0):

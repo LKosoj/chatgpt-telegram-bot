@@ -431,10 +431,26 @@ async def _reentry_session(helper, chat_id, user_id, request_context):
     )
 
 
-def _reentry_max_tokens(helper, chat_id, model, max_tokens_percent, messages, tools):
+def _reentry_max_tokens(
+    helper,
+    chat_id,
+    model,
+    max_tokens_percent,
+    messages,
+    tools,
+    *,
+    token_count: int | None = None,
+):
     max_tokens = helper.get_max_tokens(model, max_tokens_percent, chat_id)
     check_budget = getattr(helper, "check_chat_request_budget", None)
-    return check_budget(messages, tools, model, max_tokens) if callable(check_budget) else max_tokens
+    if not callable(check_budget):
+        return max_tokens
+    if token_count is not None:
+        try:
+            return check_budget(messages, tools, model, max_tokens, token_count=token_count)
+        except TypeError:
+            return check_budget(messages, tools, model, max_tokens)
+    return check_budget(messages, tools, model, max_tokens)
 
 
 SUPPRESS_REENTRY_TOOLS_KEY = "suppress_reentry_tools"
@@ -1127,12 +1143,14 @@ def _maybe_compact_tool_loop_history(helper, chat_id, model: str) -> None:
     if not history:
         return
 
+    compact_content_fn = getattr(helper, "_compact_tool_message_content", None)
     try:
         compacted_count, saved_chars = compact_old_tool_outputs(
             history,
             model=model or "gpt-4o",
             threshold_tokens=threshold_tokens,
             keep_recent_rounds=keep_recent_rounds,
+            compact_content_fn=compact_content_fn if callable(compact_content_fn) else None,
         )
     except Exception as exc:
         logger.warning(
@@ -1198,6 +1216,7 @@ def _format_tool_loop_meter(
     step: int,
     max_steps: int,
     elapsed_seconds: float,
+    runtime_limit_seconds: float | None = None,
     context_tokens: int | None = None,
     context_window: int | None = None,
     usage_accumulator: list[Any] | None = None,
@@ -1209,7 +1228,19 @@ def _format_tool_loop_meter(
             parts.append(f"context ~{context_tokens}/{context_window} tokens")
         else:
             parts.append(f"context ~{context_tokens} tokens")
-    parts.append(f"elapsed {_format_elapsed_seconds(elapsed_seconds)}")
+    if (
+        isinstance(runtime_limit_seconds, (int, float))
+        and not isinstance(runtime_limit_seconds, bool)
+        and runtime_limit_seconds > 0
+    ):
+        remaining_seconds = max(0.0, float(runtime_limit_seconds) - max(0.0, float(elapsed_seconds)))
+        parts.append(
+            f"elapsed {_format_elapsed_seconds(elapsed_seconds)} / "
+            f"limit {_format_elapsed_seconds(runtime_limit_seconds)} "
+            f"(remaining {_format_elapsed_seconds(remaining_seconds)})"
+        )
+    else:
+        parts.append(f"elapsed {_format_elapsed_seconds(elapsed_seconds)}")
 
     spent_added = False
     if usage_accumulator:
@@ -1241,6 +1272,19 @@ def _format_tool_loop_meter(
             parts.append(f"spent {total_sum} tok")
 
     return " | ".join(parts)
+
+
+def _append_meter_message(messages: list, meter_line: str) -> list:
+    if (
+        messages
+        and isinstance(messages[-1], dict)
+        and messages[-1].get("role") == "user"
+        and isinstance(messages[-1].get("content"), str)
+    ):
+        trailing = messages[-1]
+        merged_content = f"{trailing['content']}\n\n{meter_line}" if trailing["content"] else meter_line
+        return [*messages[:-1], {**trailing, "content": merged_content}]
+    return [*messages, {"role": "user", "content": meter_line}]
 
 
 async def _request_reentry_completion(
@@ -1323,6 +1367,7 @@ async def _request_reentry_completion(
     )
     if ephemeral_messages:
         messages = [*messages, *ephemeral_messages]
+    reentry_token_count: int | None = None
     if (
         state.times >= 1
         and completed_tool_calls_count is not None
@@ -1335,23 +1380,41 @@ async def _request_reentry_completion(
             final_delivery_required=state.final_delivery_required,
         )
         if max_steps > 0 and state.times < max_steps:
+            context_tokens = _estimate_meter_context_tokens(helper, messages, model_to_use)
             meter_line = _format_tool_loop_meter(
                 step=state.times + 1,
                 max_steps=max_steps,
                 elapsed_seconds=time.monotonic() - state.started_at,
-                context_tokens=_estimate_meter_context_tokens(helper, messages, model_to_use),
+                runtime_limit_seconds=getattr(state.request_context, "runtime_limit_seconds", None),
+                context_tokens=context_tokens,
                 context_window=_resolve_meter_context_window(helper, model_to_use),
                 usage_accumulator=state.usage_accumulator,
                 token_accumulator=state.token_accumulator,
             )
-            messages = [*messages, {"role": "user", "content": meter_line}]
+            if context_tokens is not None:
+                meter_tokens = _estimate_meter_context_tokens(
+                    helper,
+                    [{"role": "user", "content": meter_line}],
+                    model_to_use,
+                )
+                if meter_tokens is not None:
+                    reentry_token_count = context_tokens + meter_tokens
+            messages = _append_meter_message(messages, meter_line)
 
     return await helper.chat_completion(
         model=model_to_use,
         messages=messages,
         tools=tools,
         tool_choice=tool_choice,
-        max_tokens=_reentry_max_tokens(helper, state.chat_id, model_to_use, max_tokens_percent, messages, tools),
+        max_tokens=_reentry_max_tokens(
+            helper,
+            state.chat_id,
+            model_to_use,
+            max_tokens_percent,
+            messages,
+            tools,
+            token_count=reentry_token_count,
+        ),
         stream=state.stream,
     )
 

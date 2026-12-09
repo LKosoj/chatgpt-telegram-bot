@@ -441,6 +441,10 @@ class TerminalPlugin(Plugin):
                 self._active_processes.discard(process)
             except TypeError:
                 pass
+            if getattr(process, "returncode", None) is not None:
+                transport = getattr(process, "_transport", None)
+                if transport is not None and hasattr(transport, "close"):
+                    transport.close()
 
         stdout_truncated = stdout_over
         stderr_truncated = stderr_over

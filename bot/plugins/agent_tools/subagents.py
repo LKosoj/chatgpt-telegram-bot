@@ -733,6 +733,7 @@ class _SubagentsMixin:
                     parent_allowed_plugins=effective_allowed_plugins,
                     stats=stats,
                     observed_paths=observed_paths,
+                    timeout_seconds=timeout_seconds,
                 ),
                 timeout=timeout_seconds,
             )
@@ -930,6 +931,14 @@ class _SubagentsMixin:
             return value.strip().lower() in {"1", "true", "yes", "on"}
         return bool(value)
 
+    @staticmethod
+    def _format_subagent_seconds(seconds: float) -> str:
+        secs = max(0.0, float(seconds))
+        if round(secs, 1) < 60.0:
+            return f"{secs:.1f}s"
+        total = max(60, int(secs))
+        return f"{total // 60}m{total % 60:02d}s"
+
     async def _run_subagent_completion_loop(
         self,
         helper,
@@ -944,6 +953,7 @@ class _SubagentsMixin:
         parent_allowed_plugins: List[str] | None = None,
         stats: Dict[str, Any] | None = None,
         observed_paths: set[str] | None = None,
+        timeout_seconds: float | int | None = None,
     ) -> str:
         tools, allowed_function_names = self._subagent_tools(
             helper, model_to_use, parent_allowed_plugins=parent_allowed_plugins,
@@ -959,6 +969,7 @@ class _SubagentsMixin:
         run_tools_used: tuple[str, ...] = ()
 
         subagent_user_id = getattr(request_context, "user_id", None) or kwargs.get("user_id")
+        loop_started_at = time.monotonic()
 
         for round_index in range(max_rounds + 1):
             is_final_round = round_index == max_rounds
@@ -988,9 +999,33 @@ class _SubagentsMixin:
             )
             self._trim_subagent_messages_to_context_budget(messages, input_budget)
 
+            request_messages = messages
+            if round_index >= 1 and not is_final_round:
+                elapsed = time.monotonic() - loop_started_at
+                if (
+                    isinstance(timeout_seconds, (int, float))
+                    and not isinstance(timeout_seconds, bool)
+                    and timeout_seconds > 0
+                ):
+                    remaining = max(0.0, float(timeout_seconds) - elapsed)
+                    time_part = (
+                        f"elapsed {self._format_subagent_seconds(elapsed)} / "
+                        f"limit {self._format_subagent_seconds(timeout_seconds)} "
+                        f"(remaining {self._format_subagent_seconds(remaining)})"
+                    )
+                else:
+                    time_part = f"elapsed {self._format_subagent_seconds(elapsed)}"
+                request_messages = [
+                    *messages,
+                    {
+                        "role": "user",
+                        "content": f"[meter] step {round_index + 1}/{max_rounds} | {time_part}",
+                    },
+                ]
+
             request_kwargs = {
                 "model": model_to_use,
-                "messages": messages,
+                "messages": request_messages,
                 "temperature": temperature,
                 "max_tokens": output_max_tokens,
                 "stream": False,

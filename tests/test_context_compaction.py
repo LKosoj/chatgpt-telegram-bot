@@ -598,3 +598,26 @@ def test_compact_old_tool_outputs_handles_non_dict_non_string_and_malformed_json
     assert isinstance(messages[3]["content"], list)
     assert messages[4]["content"].startswith(COMPACTED_TOOL_OUTPUT_PREFIX)
     assert messages[6]["content"] == recent
+
+
+def test_compact_old_tool_outputs_accepts_custom_compact_content_fn():
+    large = '{"ok": true, "path": "/tmp/a.txt", "blob": "' + ("x" * 2000) + '"}'
+    recent = "RECENT " + ("r" * 2000)
+    messages = [
+        {"role": "tool", "tool_call_id": "c1", "name": "fs", "content": large},
+        {"role": "assistant", "content": "next"},
+        {"role": "tool", "tool_call_id": "c2", "name": "fs", "content": recent},
+    ]
+
+    compacted, saved = compact_old_tool_outputs(
+        messages,
+        threshold_tokens=10,
+        keep_recent_rounds=1,
+        count_tokens_fn=lambda msgs, model: 500,
+        compact_content_fn=lambda msg: '{"result": "compacted_tool_result", "paths": ["/tmp/a.txt"]}',
+    )
+
+    assert compacted == 1
+    assert saved > 1900
+    assert messages[0]["content"] == '{"result": "compacted_tool_result", "paths": ["/tmp/a.txt"]}'
+    assert messages[2]["content"] == recent
