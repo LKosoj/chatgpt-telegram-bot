@@ -206,7 +206,9 @@ class SqliteConnectionManager:
     # Миграция 3 — чисто дата-миграция (без изменения колонок): backfill
     # mode_key внутрь messages[0] системного сообщения в JSON `context` для
     # сессий, сохранённых до появления mode_key. См. LEGACY_PROMPT_FINGERPRINTS.
-    TARGET_SCHEMA_VERSION = 3
+    # Миграция 4 — чисто дата-миграция: перевод сессий с удалёнными legacy-режимами
+    # (например, artist, code_assistant и т.п.) на режим `assistant`.
+    TARGET_SCHEMA_VERSION = 4
 
     # Миграции 1 и 2 меняют колонки conversation_context — их можно проверить по форме
     # таблицы. Миграция 3+ — чисто дата-миграции (mode_key живёт в JSON, не в колонке),
@@ -707,6 +709,7 @@ class SqliteConnectionManager:
             (1, self._migrate_conversation_context_to_sessions),
             (2, self._migrate_conversation_context_version_column),
             (3, self._migrate_conversation_context_backfill_mode_key),
+            (4, self._migrate_conversation_context_retired_modes),
         )
 
     def _apply_schema_migrations(self, cursor: sqlite3.Cursor) -> None:
@@ -854,6 +857,56 @@ class SqliteConnectionManager:
             )
             updated += 1
         logger.info("Migration 3: backfilled mode_key for %d session(s)", updated)
+
+    def _migrate_conversation_context_retired_modes(self, cursor: sqlite3.Cursor) -> None:
+        """Миграция 4: чисто данные, без изменения колонок. Переводит сессии,
+        у которых в system-сообщении остался один из удалённых legacy-режимов
+        (есть в LEGACY_PROMPT_FINGERPRINTS, но отсутствует в текущем chat_modes.yml),
+        на режим `assistant` с актуальным системным промптом. Идемпотентна."""
+        from ..chat_modes_registry import ChatModesRegistry
+
+        modes_path = os.path.join(os.path.dirname(_DB_PACKAGE_DIR), "chat_modes.yml")
+        registry = ChatModesRegistry(modes_path)
+        all_modes = registry.all_modes()
+        valid_modes = set(all_modes.keys())
+        if not valid_modes or "assistant" not in valid_modes:
+            logger.warning("Migration 4: skipped (chat_modes.yml unavailable at %s)", modes_path)
+            return
+
+        retired_modes = set(LEGACY_PROMPT_FINGERPRINTS.values()) - valid_modes
+        if not retired_modes:
+            return
+
+        assistant_cfg = all_modes.get("assistant") or {}
+        assistant_prompt = assistant_cfg.get("prompt_start")
+
+        cursor.execute("SELECT user_id, session_id, context FROM conversation_context")
+        rows = cursor.fetchall()
+        updated = 0
+        for user_id, session_id, context_json in rows:
+            try:
+                context = json.loads(context_json)
+            except (TypeError, ValueError):
+                continue
+            messages = context.get("messages") if isinstance(context, dict) else None
+            if not isinstance(messages, list) or not messages:
+                continue
+            first = messages[0]
+            if not isinstance(first, dict) or first.get("role") != "system":
+                continue
+            mode_key = first.get("mode_key")
+            if mode_key not in retired_modes:
+                continue
+            first["mode_key"] = "assistant"
+            if isinstance(assistant_prompt, str) and assistant_prompt.strip():
+                first["content"] = assistant_prompt
+            cursor.execute(
+                "UPDATE conversation_context SET context = ?, version = version + 1 "
+                "WHERE user_id = ? AND session_id = ?",
+                (json.dumps(context, ensure_ascii=False), user_id, session_id),
+            )
+            updated += 1
+        logger.info("Migration 4: migrated %d session(s) from retired modes to assistant", updated)
 
     def _recover_from_failed_migration(self, cursor: sqlite3.Cursor) -> None:
         """Восстанавливает БД, если предыдущая миграция упала между RENAME и DROP."""

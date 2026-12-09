@@ -392,7 +392,7 @@ def test_fresh_database_records_ordered_schema_versions(db):
             row[0]
             for row in conn.execute("SELECT version FROM schema_version ORDER BY version").fetchall()
         ]
-    assert versions == [1, 2, 3]
+    assert versions == list(range(1, Database.TARGET_SCHEMA_VERSION + 1))
 
 
 def test_schema_migration_registry_matches_target_version(db):
@@ -467,7 +467,7 @@ def test_failed_migration_old_table_with_more_rows_is_recovered(tmp_path, monkey
             for row in conn.execute("SELECT version FROM schema_version ORDER BY version").fetchall()
         ]
     assert old_table is None
-    assert versions == [1, 2, 3]
+    assert versions == list(range(1, Database.TARGET_SCHEMA_VERSION + 1))
 
 
 def test_failed_migration_without_new_table_resets_schema_version(tmp_path, monkeypatch):
@@ -513,7 +513,7 @@ def test_failed_migration_without_new_table_resets_schema_version(tmp_path, monk
         ]
     assert "session_id" in cols
     assert "version" in cols
-    assert versions == [1, 2, 3]
+    assert versions == list(range(1, Database.TARGET_SCHEMA_VERSION + 1))
 
 
 def test_recovery_reconciles_stale_schema_version_when_new_table_kept(tmp_path, monkeypatch):
@@ -583,7 +583,7 @@ def test_recovery_reconciles_stale_schema_version_when_new_table_kept(tmp_path, 
         ]
     assert old_table is None
     assert "version" in cols
-    assert versions == [1, 2, 3]
+    assert versions == list(range(1, Database.TARGET_SCHEMA_VERSION + 1))
 
     migrated.save_conversation_context(
         1,
@@ -1026,10 +1026,10 @@ def test_migration_adds_version_column_to_legacy_db(tmp_path, monkeypatch):
     assert len(sessions) == 1
     assert sessions[0]["session_id"] == "ses1"
 
-    # schema_version должна содержать запись 3 (текущий TARGET_SCHEMA_VERSION).
+    # schema_version должна содержать текущий TARGET_SCHEMA_VERSION.
     with migrated.get_connection() as conn:
         ver = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-    assert ver == 3
+    assert ver == Database.TARGET_SCHEMA_VERSION
 
 
 def test_legacy_no_session_id_migration_creates_version_column(tmp_path, monkeypatch):
@@ -1076,7 +1076,7 @@ def test_legacy_no_session_id_migration_creates_version_column(tmp_path, monkeyp
     assert session_id
     with migrated.get_connection() as conn:
         ver = conn.execute("SELECT MAX(version) FROM schema_version").fetchone()[0]
-    assert ver == 3
+    assert ver == Database.TARGET_SCHEMA_VERSION
 
 
 # Жёстко закодированный текст prompt_start режима assistant ИЗ bot/chat_modes.yml ДО правок
@@ -1233,7 +1233,7 @@ def test_reconcile_does_not_roll_back_schema_version_after_migration_3(db):
             row[0]
             for row in conn.execute("SELECT version FROM schema_version ORDER BY version").fetchall()
         ]
-    assert versions == [1, 2, 3]
+    assert versions == list(range(1, Database.TARGET_SCHEMA_VERSION + 1))
 
 
 def test_migration_backfill_mode_key_is_noop_for_non_system_or_already_tagged(tmp_path, monkeypatch):
@@ -1286,6 +1286,62 @@ def test_migration_backfill_mode_key_is_noop_for_non_system_or_already_tagged(tm
     assert row1[1] == 0
     assert row2[0] == already_tagged_context
     assert row2[1] == 0
+
+
+def test_migration_4_resets_retired_modes_to_assistant(tmp_path, monkeypatch):
+    """Миграция 4 переводит сессии с удалёнными legacy-режимами (artist и др.)
+    на assistant с актуальным системным промптом, не трогая активные и кастомные."""
+    db_path = tmp_path / "retired-modes.db"
+    monkeypatch.setenv("DB_PATH", str(db_path))
+    Database._reset_singleton()
+
+    artist_ctx = json.dumps(
+        {"messages": [{"role": "system", "content": "Old artist prompt", "mode_key": "artist"}]},
+        ensure_ascii=False,
+    )
+    active_ctx = json.dumps(
+        {"messages": [{"role": "system", "content": "Psych prompt", "mode_key": "psychologist"}]},
+        ensure_ascii=False,
+    )
+    custom_ctx = json.dumps(
+        {"messages": [{"role": "system", "content": "Custom prompt", "mode_key": "custom_mode"}]},
+        ensure_ascii=False,
+    )
+
+    _create_v2_conversation_context_db(db_path)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("INSERT INTO schema_version (version) VALUES (3)")
+        for uid, sid, ctx in [(1, "s1", artist_ctx), (2, "s2", active_ctx), (3, "s3", custom_ctx)]:
+            conn.execute(
+                "INSERT INTO conversation_context "
+                "(user_id, context, model, parse_mode, temperature, session_id, is_active, version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (uid, ctx, "llmgateway/high", "HTML", 0.8, sid, 1, 0),
+            )
+        conn.commit()
+
+    migrated = Database()
+
+    with migrated.get_connection() as conn:
+        r1 = conn.execute(
+            "SELECT context, version FROM conversation_context WHERE user_id = 1 AND session_id = 's1'"
+        ).fetchone()
+        r2 = conn.execute(
+            "SELECT context, version FROM conversation_context WHERE user_id = 2 AND session_id = 's2'"
+        ).fetchone()
+        r3 = conn.execute(
+            "SELECT context, version FROM conversation_context WHERE user_id = 3 AND session_id = 's3'"
+        ).fetchone()
+
+    c1 = json.loads(r1[0])
+    assert c1["messages"][0]["mode_key"] == "assistant"
+    assert c1["messages"][0]["content"] != "Old artist prompt"
+    assert r1[1] == 1
+
+    assert r2[0] == active_ctx
+    assert r2[1] == 0
+    assert r3[0] == custom_ctx
+    assert r3[1] == 0
 
 
 def test_executor_single_worker(db):

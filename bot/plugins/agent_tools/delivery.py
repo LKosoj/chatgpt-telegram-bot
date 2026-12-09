@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -28,7 +29,9 @@ class _DeliveryMixin:
             final_text = blocked_reason
         scope = compute_scope_key(kwargs.get("chat_id"), kwargs.get("user_id"))
         plan_scope = compute_session_scope_key(kwargs.get("chat_id"), kwargs.get("user_id"), kwargs.get("session_id"))
-        plan_error = self._delivery_plan_error(plan_scope, status, verification_summary)
+        plan_error = await asyncio.to_thread(
+            self._delivery_plan_error, plan_scope, status, verification_summary
+        )
         if plan_error:
             return {"success": False, "error": plan_error}
         chat_id = kwargs.get("chat_id")

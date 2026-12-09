@@ -379,3 +379,26 @@ async def test_delivery_plan_error_treats_blocked_as_open(tmp_path, agent_db):
     err = plugin._delivery_plan_error(scope, "completed", "summary")
     assert err is not None
     assert "T1" in err
+
+
+@pytest.mark.asyncio
+async def test_deliver_to_user_does_not_call_sync_db_on_event_loop(tmp_path, agent_db, caplog):
+    from bot.db import connection as db_connection
+
+    plugin, helper = _make_plugin(tmp_path, agent_db)
+    db_connection._SYNC_CALL_WARNED_SITES.clear()
+    with caplog.at_level("WARNING", logger="bot.database"):
+        result = await plugin.execute(
+            "deliver_to_user",
+            helper,
+            chat_id=10,
+            user_id=42,
+            status="completed",
+            text="Done",
+        )
+    assert result["success"] is True
+    assert result["direct_result"]["kind"] == "final"
+    assert not any(
+        "Sync Database call from the event loop thread" in rec.getMessage()
+        for rec in caplog.records
+    )
