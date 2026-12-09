@@ -2208,7 +2208,7 @@ class OpenAIHelper:
         )
 
     def _uses_structured_tool_history(self, model_to_use: str) -> bool:
-        return model_to_use in self.get_model_choices()
+        return bool(model_to_use and str(model_to_use).strip())
 
     @staticmethod
     def _tool_arguments_for_history(arguments: Any) -> str:
@@ -4130,6 +4130,22 @@ class OpenAIHelper:
                 index += 1
                 continue
 
+            if message.get("role") == "function":
+                changed = True
+                fn_name = str(message.get("name") or "unknown")
+                fn_content = self._tool_result_content(message.get("content"))
+                logger.warning(
+                    "Migrating legacy function-role message to user role for chat_id=%s function=%s",
+                    chat_id,
+                    fn_name,
+                )
+                repaired.append({
+                    "role": "user",
+                    "content": f"Function {fn_name} returned: {fn_content}",
+                })
+                index += 1
+                continue
+
             repaired.append(message)
             index += 1
 
@@ -4734,10 +4750,6 @@ class OpenAIHelper:
         if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
             from .plugins.plugin import wrap_untrusted_tool_output
             content = wrap_untrusted_tool_output(plugin_id, content)
-        to_model_name = getattr(self.plugin_manager, "to_model_function_name", None)
-        model_function_name = (
-            to_model_name(function_name) if callable(to_model_name) else function_name
-        )
 
         if tool_call_id and self._uses_structured_tool_history(model_to_use):
             self.conversations[state_key].append({
@@ -4748,20 +4760,12 @@ class OpenAIHelper:
             self._get_chat_states().get_or_create(state_key).message_seq += 1
             return
 
-        if model_to_use in self.get_model_choices():
-            # Tool output is never the model's own words — route it as a user
-            # message, not the assistant role, for every tool result (not just
-            # untrusted ones): it's data the tool returned, not something the
-            # model said (T08, prompt injection hardening).
-            function_result = f"Function {function_name} returned: {content}"
-            self.conversations[state_key].append({"role": "user", "content": function_result})
-        else:
-            # For OpenAI-style models, use the function role
-            self.conversations[state_key].append({
-                "role": "function",
-                "name": model_function_name,
-                "content": content,
-            })
+        # Tool output is never the model's own words — when structured tool
+        # history cannot be used (e.g. missing tool_call_id), route it as a
+        # user message rather than the deprecated "function" role or the
+        # assistant role (T08, prompt injection hardening).
+        function_result = f"Function {function_name} returned: {content}"
+        self.conversations[state_key].append({"role": "user", "content": function_result})
         self._get_chat_states().get_or_create(state_key).message_seq += 1
 
     async def _add_to_history(self, chat_id, role, content, session_id=None):

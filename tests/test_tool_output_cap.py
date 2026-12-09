@@ -306,14 +306,13 @@ def test_all_three_history_role_paths_and_compaction_preserves_overflow_path(tmp
     assert msg_user["content"].startswith("Function tool.two returned: ")
     assert "truncated" in msg_user["content"]
 
-    # 3) role="function" (non-listed legacy model)
+    # 3) role="user" fallback (non-listed model without tool_call_id — never emits deprecated "function" role)
     helper._add_function_call_to_history(
-        1, "tool.three", "F" * 4000, tool_call_id=None, model_to_use="legacy-model"
+        1, "tool.three", "F" * 4000, tool_call_id=None, model_to_use="llmgateway/big_context"
     )
     msg_fn = helper.conversations[1][-1]
-    assert msg_fn["role"] == "function"
-    assert msg_fn["name"] == "tool.three"
-    assert len(msg_fn["content"]) <= 600
+    assert msg_fn["role"] == "user"
+    assert msg_fn["content"].startswith("Function tool.three returned: ")
     assert "truncated" in msg_fn["content"]
 
     # Add enough newer role="tool" messages so the first tool message gets compacted

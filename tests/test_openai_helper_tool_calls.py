@@ -2971,6 +2971,58 @@ def test_repair_tool_call_history_is_idempotent_on_already_repaired_history():
     assert helper.conversations[1] == first_pass
 
 
+def test_uses_structured_tool_history_for_big_context_and_unlisted_models():
+    helper = _make_helper(DummyPluginManager({}))
+    helper.config["model_choices"] = ["llmgateway/high"]
+    helper.config["big_model_to_use"] = "llmgateway/big_context"
+
+    assert helper._uses_structured_tool_history("llmgateway/big_context") is True
+    assert helper._uses_structured_tool_history("llmgateway/any_other_alias") is True
+    assert helper._uses_structured_tool_history("") is False
+
+    helper._add_function_call_to_history(
+        chat_id=1,
+        function_name="terminal.run",
+        content="ok",
+        tool_call_id="call-big",
+        model_to_use="llmgateway/big_context",
+    )
+    assert helper.conversations[1][-1] == {
+        "role": "tool",
+        "tool_call_id": "call-big",
+        "content": "ok",
+    }
+
+    helper._add_function_call_to_history(
+        chat_id=1,
+        function_name="terminal.run",
+        content="fallback ok",
+        tool_call_id=None,
+        model_to_use="llmgateway/big_context",
+    )
+    assert helper.conversations[1][-1] == {
+        "role": "user",
+        "content": "Function terminal.run returned: fallback ok",
+    }
+
+
+def test_repair_tool_call_history_migrates_legacy_function_role():
+    helper = _make_helper(DummyPluginManager({}))
+    helper.conversations[1] = [
+        {"role": "user", "content": "hi"},
+        {"role": "function", "name": "terminal.run", "content": "stdout"},
+        {"role": "assistant", "content": "done"},
+    ]
+
+    helper._repair_tool_call_history(1)
+
+    assert helper.conversations[1] == [
+        {"role": "user", "content": "hi"},
+        {"role": "user", "content": "Function terminal.run returned: stdout"},
+        {"role": "assistant", "content": "done"},
+    ]
+
+
 def _tool_call_pair(call_id, content):
     return [
         {
