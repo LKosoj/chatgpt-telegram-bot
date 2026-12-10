@@ -1258,3 +1258,579 @@ async def test_process_message_success_does_not_flush_extra():
     await bot.process_message("hello", update, _make_context(), request_started_at=1000.0)
 
     bot._flush_steering_to_buffer.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
+# 9. Intelligent mid-run steering router integration tests
+# ---------------------------------------------------------------------------
+
+def _make_router_bot(classify_return_or_side_effect):
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_bot()
+    # Explicitly verify openai.config["steering_router_enabled"] works without bot.config having the key
+    assert "steering_router_enabled" not in bot.config
+    bot.openai.config["steering_router_enabled"] = True
+    if callable(classify_return_or_side_effect) and not isinstance(classify_return_or_side_effect, SteeringDecision):
+        bot.openai.classify_mid_run_message = AsyncMock(side_effect=classify_return_or_side_effect)
+    else:
+        bot.openai.classify_mid_run_message = AsyncMock(return_value=classify_return_or_side_effect)
+    bot._spawned_tasks = []
+
+    def track_real_task(coro, name=None):
+        task = asyncio.create_task(coro, name=name)
+        bot._spawned_tasks.append(task)
+        return task
+
+    bot._track_task = track_real_task
+    return bot
+
+
+@pytest.mark.asyncio
+async def test_reentry_completion_drains_only_steer_and_leaves_queue_pending(monkeypatch):
+    helper, captured_calls, _recorded_events = _make_tool_loop_helper(stream=False)
+    monkeypatch.setattr(openai_tool_handler, "get_trace", lambda: SimpleNamespace(turn_id="turn-1"))
+
+    async def call_function(name, _helper, args, request_context=None):
+        helper.enqueue_steering_message(
+            1234,
+            "focus only on Q4 numbers",
+            user_id=42,
+            session_id="session-1",
+            mode="steer",
+        )
+        helper.enqueue_steering_message(
+            1234,
+            "after this, update README",
+            user_id=42,
+            session_id="session-1",
+            mode="queue",
+        )
+        return '{"result": "raw_data"}'
+
+    helper.plugin_manager.call_function = AsyncMock(side_effect=call_function)
+
+    initial_response = SimpleNamespace(
+        choices=[SimpleNamespace(
+            message=SimpleNamespace(
+                content=None,
+                tool_calls=[SimpleNamespace(
+                    id="call_1",
+                    function=SimpleNamespace(name="demo.fetch", arguments="{}"),
+                )],
+            ),
+            finish_reason="tool_calls",
+        )],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5, total_tokens=15),
+    )
+
+    await openai_tool_handler.handle_function_call(
+        helper,
+        1234,
+        initial_response,
+        stream=False,
+        times=0,
+        tools_used=[],
+        allowed_plugins=["All"],
+        user_id=42,
+        request_context=RequestContext(chat_id=1234, user_id=42, session_id="session-1"),
+        model_to_use="gpt-4o",
+    )
+
+    assert len(captured_calls) == 1
+    persisted = helper.history_snapshot(1234)
+    assert persisted[-1] == {"role": "user", "content": "focus only on Q4 numbers"}
+    assert all(m.get("content") != "after this, update README" for m in persisted)
+
+    # Queue item remains untouched for post-turn execution
+    assert helper.drain_steering_messages(1234, session_id="session-1", mode="steer") == []
+    queued = helper.drain_steering_messages(1234, session_id="session-1", mode="queue")
+    assert [m.text for m in queued] == ["after this, update README"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_side_question_runs_in_parallel_and_persists_on_turn_complete():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="side_question", reason="status check"))
+    bot.openai.db = object()
+    bot.openai.record_plugin_exchange = AsyncMock()
+    replied_event = asyncio.Event()
+
+    async def fake_answer_side_question(chat_id, question, user_id=None, session_id=None):
+        return "Currently refactoring router."
+
+    bot.openai.answer_side_question = AsyncMock(side_effect=fake_answer_side_question)
+
+    main_entered = asyncio.Event()
+    release_main = asyncio.Event()
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        main_entered.set()
+        await release_main.wait()
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+
+    main_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=100, text="big task"))
+    main_task = asyncio.create_task(
+        bot.process_message("big task", main_update, _make_context(), request_started_at=1000.0)
+    )
+    await main_entered.wait()
+
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    q_msg = FakeMessage(chat_id=1234, user_id=42, message_id=101, text="what are you doing?")
+    orig_reply_text = q_msg.reply_text
+
+    async def tracking_reply_text(**kwargs):
+        res = await orig_reply_text(**kwargs)
+        replied_event.set()
+        return res
+
+    q_msg.reply_text = tracking_reply_text
+    q_update = FakeUpdate(q_msg)
+
+    await bot.prompt(q_update, _make_context())
+    # Side question answers and replies WHILE conversation_lock is still held by main_task
+    await asyncio.wait_for(replied_event.wait(), timeout=1.0)
+    assert not main_task.done()
+    assert len(q_msg.reply_text_calls) == 1
+    assert q_msg.reply_text_calls[0]["text"] == "Currently refactoring router."
+    assert q_msg.reply_text_calls[0]["reply_to_message_id"] == 101
+    assert q_msg.reply_text_calls[0]["text"] != localized_text("steering_message_accepted", "en")
+
+    # Side exchange is buffered, not persisted yet while main_task holds conversation_lock
+    await asyncio.sleep(0)
+    bot.openai.record_plugin_exchange.assert_not_awaited()
+
+    # Main turn completes -> flushes and persists the side exchange once
+    release_main.set()
+    await main_task
+    await asyncio.gather(*bot._spawned_tasks)
+
+    bot.openai.record_plugin_exchange.assert_awaited_once_with(
+        1234,
+        "what are you doing?",
+        "Currently refactoring router.",
+        session_id="session-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_side_question_persists_when_main_turn_finishes_first():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="side_question", reason="status check"))
+    bot.openai.db = object()
+    bot.openai.record_plugin_exchange = AsyncMock()
+
+    side_started = asyncio.Event()
+    allow_side_finish = asyncio.Event()
+
+    async def slow_answer_side_question(chat_id, question, user_id=None, session_id=None):
+        side_started.set()
+        await allow_side_finish.wait()
+        return "Late side answer."
+
+    bot.openai.answer_side_question = AsyncMock(side_effect=slow_answer_side_question)
+
+    main_entered = asyncio.Event()
+    release_main = asyncio.Event()
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        main_entered.set()
+        await release_main.wait()
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+
+    main_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=110, text="big task"))
+    main_task = asyncio.create_task(
+        bot.process_message("big task", main_update, _make_context(), request_started_at=1000.0)
+    )
+    await main_entered.wait()
+
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    q_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=111, text="eta?"))
+    await bot.prompt(q_update, _make_context())
+    await asyncio.wait_for(side_started.wait(), timeout=1.0)
+
+    # Main turn finishes BEFORE answer_side_question returns
+    release_main.set()
+    await main_task
+    bot.openai.record_plugin_exchange.assert_not_awaited()
+
+    # Now side question finishes -> acquires conversation_lock and flushes itself
+    allow_side_finish.set()
+    await asyncio.gather(*bot._spawned_tasks)
+
+    bot.openai.record_plugin_exchange.assert_awaited_once_with(
+        1234,
+        "eta?",
+        "Late side answer.",
+        session_id="session-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_steer_during_active_tool_batch_does_not_cancel_turn():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="steer", reason="constraint"))
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+
+    active_task = asyncio.create_task(asyncio.sleep(10))
+    _turn_id, entry = bot._register_active_turn(
+        chat_id=1234,
+        user_id=42,
+        conversation_key=1234,
+        task=active_task,
+        original_prompt="refactor module",
+    )
+    bot.openai.mark_tool_batch_start(1234)
+    try:
+        update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=120, text="don't touch tests"))
+        await bot.prompt(update, _make_context())
+
+        assert entry["cancelled"] is False
+        assert not active_task.cancelled()
+        assert update.message.reply_text_calls[0]["text"] == localized_text("steering_message_accepted", "en")
+        drained = bot.openai.drain_steering_messages(1234, session_id="session-1", mode="steer")
+        assert [m.text for m in drained] == ["don't touch tests"]
+    finally:
+        bot.openai.mark_tool_batch_end(1234)
+        active_task.cancel()
+        try:
+            await active_task
+        except asyncio.CancelledError:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_steer_during_plain_text_cancels_and_runs_followup():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="steer", reason="redirect"))
+    turn1_started = asyncio.Event()
+    received_prompts = []
+    busy_status = SimpleNamespace(detach_message=MagicMock())
+    turn1_entry_holder = []
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        received_prompts.append(prompt)
+        turn_id, turn_entry = bot._register_active_turn(
+            chat_id=1234,
+            user_id=42,
+            conversation_key=1234,
+            original_prompt=prompt,
+        )
+        turn_entry["busy_status"] = busy_status
+        try:
+            if len(received_prompts) == 1:
+                turn1_entry_holder.append(turn_entry)
+                turn1_started.set()
+                await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            if turn_entry.get("cancelled"):
+                return
+            raise
+        finally:
+            bot._unregister_active_turn(turn_id)
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+
+    initial_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=130, text="write in Go"))
+    main_task = asyncio.create_task(
+        bot.process_message("write in Go", initial_update, _make_context(), request_started_at=1000.0)
+    )
+    await turn1_started.wait()
+    assert bot.openai.is_tool_batch_active(1234) is False
+
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    steer_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=131, text="не, давай вот так"))
+    await bot.prompt(steer_update, _make_context())
+
+    await main_task
+
+    assert turn1_entry_holder[0]["cancelled"] is True
+    # detach_busy_status=False on redirect cancel
+    busy_status.detach_message.assert_not_called()
+    assert steer_update.message.reply_text_calls[0]["text"] == localized_text("steering_redirect_accepted", "en")
+    # _run_with_steering executed the follow-up turn
+    assert received_prompts == ["write in Go", "не, давай вот так"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_queue_next_runs_after_steer_in_run_with_steering():
+    from bot.steering_router import SteeringDecision
+
+    decisions = iter([
+        SteeringDecision(action="queue_next", reason="next task"),
+        SteeringDecision(action="steer", reason="constraint"),
+    ])
+    bot = _make_router_bot(lambda **_kwargs: next(decisions))
+
+    received_prompts = []
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        received_prompts.append(prompt)
+        if len(received_prompts) == 1:
+            bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+            # Mark tool batch active so steer does not cancel turn 1
+            bot.openai.mark_tool_batch_start(1234)
+            try:
+                q_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=141, text="update README", timestamp=1001.0))
+                s_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=142, text="use snake_case", timestamp=1002.0))
+                await bot.prompt(q_update, _make_context())
+                await bot.prompt(s_update, _make_context())
+                assert q_update.message.reply_text_calls[0]["text"] == localized_text("steering_queue_accepted", "en")
+                assert s_update.message.reply_text_calls[0]["text"] == localized_text("steering_message_accepted", "en")
+            finally:
+                bot.openai.mark_tool_batch_end(1234)
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+
+    init_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=140, text="main task", timestamp=1000.0))
+    await bot.process_message("main task", init_update, _make_context(), request_started_at=1000.0)
+
+    # Steer item runs BEFORE queued item
+    assert received_prompts == ["main task", "use snake_case", "update README"]
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_interrupt_without_followup_cancels_and_clears_steering():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="interrupt", follow_up=False, reason="stop_keyword"))
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    bot.openai.enqueue_steering_message(1234, "earlier note", session_id="session-1", mode="steer")
+
+    active_task = asyncio.create_task(asyncio.sleep(10))
+    _turn_id, entry = bot._register_active_turn(
+        chat_id=1234,
+        user_id=42,
+        conversation_key=1234,
+        task=active_task,
+        original_prompt="long task",
+    )
+
+    stop_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=150, text="стоп"))
+    await bot.prompt(stop_update, _make_context())
+
+    assert entry["cancelled"] is True
+    assert bot.openai.drain_steering_messages(1234) == []
+    assert stop_update.message.reply_text_calls[0]["text"] == localized_text("steering_stopped", "en")
+
+    with pytest.raises(asyncio.CancelledError):
+        await active_task
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_interrupt_without_followup_when_turn_finishes_during_classify_not_buffered():
+    from bot.steering_router import SteeringDecision
+
+    async def finish_during_classify(**_kwargs):
+        bot.message_buffer[1234]["processing"] = False
+        return SteeringDecision(action="interrupt", follow_up=False, reason="stop_keyword")
+
+    bot = _make_router_bot(finish_during_classify)
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+
+    stop_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=160, text="стоп"))
+    await bot.prompt(stop_update, _make_context())
+
+    assert bot.message_buffer[1234]["messages"] == []
+    assert stop_update.message.reply_text_calls == []
+    assert bot._spawned_tasks == []
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_interrupt_with_followup_enqueues_steer_and_cancels_preserving_queue():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="interrupt", follow_up=True, reason="pivot"))
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+
+    active_task = asyncio.create_task(asyncio.sleep(10))
+    _turn_id, entry = bot._register_active_turn(
+        chat_id=1234,
+        user_id=42,
+        conversation_key=1234,
+        task=active_task,
+        original_prompt="write in Go",
+    )
+
+    pivot_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=170, text="стоп, лучше сделай на Python"))
+    await bot.prompt(pivot_update, _make_context())
+
+    assert entry["cancelled"] is True
+    assert pivot_update.message.reply_text_calls[0]["text"] == localized_text("steering_redirect_accepted", "en")
+    drained = bot.openai.drain_steering_messages(1234, session_id="session-1", mode="steer")
+    assert [m.text for m in drained] == ["стоп, лучше сделай на Python"]
+
+    with pytest.raises(asyncio.CancelledError):
+        await active_task
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_race_turn_finishes_during_classify_buffers_normal_message():
+    from bot.steering_router import SteeringDecision
+
+    async def finish_during_classify(**_kwargs):
+        bot.message_buffer[1234]["processing"] = False
+        return SteeringDecision(action="steer", reason="adjustment")
+
+    bot = _make_router_bot(finish_during_classify)
+    scheduled = []
+
+    def fake_track_task(coro, name=None):
+        scheduled.append(name)
+        coro.close()
+        return SimpleNamespace(done=lambda: True)
+
+    bot._track_task = fake_track_task
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+
+    normal_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=180, text="also check edge cases"))
+    await bot.prompt(normal_update, _make_context())
+
+    assert [m["text"] for m in bot.message_buffer[1234]["messages"]] == ["also check edge cases"]
+    assert scheduled == ["message_buffer_1234"]
+    assert normal_update.message.reply_text_calls == []
+    assert bot.openai.drain_steering_messages(1234) == []
+
+
+@pytest.mark.asyncio
+async def test_process_message_finally_sanitizes_incomplete_tool_calls_before_flushing_side_exchanges():
+    bot = _make_bot()
+    state_key = (1234, "session-1")
+
+    async def failing_locked(_prompt, _update, _context, **_kwargs):
+        state = bot.openai._get_chat_states().get_or_create(state_key)
+        state.history = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "run migration"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {"id": "c1", "type": "function", "function": {"name": "shell.run", "arguments": "{}"}},
+                ],
+            },
+        ]
+        bot.openai.append_side_exchange(
+            1234,
+            "what are you doing?",
+            "Running the migration.",
+            session_id="session-1",
+        )
+        raise RuntimeError("tool execution aborted")
+
+    bot._process_message_locked = AsyncMock(side_effect=failing_locked)
+
+    init_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=190, text="run migration"))
+    with pytest.raises(RuntimeError, match="tool execution aborted"):
+        await bot.process_message(
+            "run migration",
+            init_update,
+            _make_context(),
+            request_started_at=1000.0,
+            conversation_state_key=state_key,
+        )
+
+    state = bot.openai._get_chat_states().peek(state_key)
+    assert state is not None
+    assert state.history == [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "run migration"},
+        {"role": "user", "content": "what are you doing?"},
+        {"role": "assistant", "content": "Running the migration."},
+    ]
+    assert all("tool_calls" not in msg for msg in state.history)
+    assert bot.openai.drain_side_exchanges(1234) == []
+
+
+@pytest.mark.asyncio
+async def test_reentry_steering_notifies_policy_on_steering_injected():
+    from bot.tool_loop_policies import ToolLoopPolicy
+
+    helper = object.__new__(OpenAIHelper)
+    helper.config = {"functions_max_consecutive_calls": 4}
+    helper._steering_queue = SteeringQueue()
+    helper.enqueue_steering_message(1234, "не, давай вот так", session_id="session-1", mode="steer")
+
+    hook_calls = []
+
+    class FakePlanPlugin:
+        async def on_steering_injected(self, *, chat_id, user_id, session_id, steering_texts):
+            hook_calls.append((chat_id, user_id, session_id, list(steering_texts)))
+
+    helper.plugin_manager = SimpleNamespace(
+        get_functions_specs=lambda *_args, **_kwargs: [],
+        get_plugin_name_by_function_name=lambda _name: None,
+        get_active_plugins=lambda **_kwargs: {"agent_tools": FakePlanPlugin()},
+        plugins={"agent_tools": FakePlanPlugin()},
+    )
+    helper._apply_before_chat_request_mutators = AsyncMock(
+        return_value=[{"role": "user", "content": "orig"}, {"role": "user", "content": "не, давай вот так"}]
+    )
+    helper._get_max_tokens_percent = AsyncMock(return_value=1.0)
+    helper.chat_completion = AsyncMock(return_value=SimpleNamespace(choices=[], usage=None))
+
+    state = openai_tool_handler.ToolLoopState(
+        chat_id=1234,
+        user_id=42,
+        allowed_plugins=["All"],
+        model_to_use="gpt-4o",
+        times=1,
+        request_context=RequestContext(chat_id=1234, user_id=42, session_id="session-1"),
+        policy=ToolLoopPolicy(),
+    )
+
+    await openai_tool_handler._request_reentry_completion(helper, state)
+
+    assert hook_calls == [(1234, 42, "session-1", ["не, давай вот так"])]
+
+
+@pytest.mark.asyncio
+async def test_agent_tools_on_steering_injected_schedules_replan_only_when_plan_active():
+    from bot.plugins.agent_tools import AgentToolsPlugin
+    from bot.plugins.agent_tools.plans import _REPLAN_TRIGGER_MARKER, compute_session_scope_key
+
+    plugin = object.__new__(AgentToolsPlugin)
+    plugin.db = object()
+    plugin._pending_replan = {}
+    plugin._replan_lock = None
+    scope = compute_session_scope_key(1234, 42, "session-1")
+
+    # Active plan with in_progress task -> schedules steering replan
+    plugin._get_scope_plan = lambda _s: {
+        "tasks": [
+            {"id": "t1", "status": "completed"},
+            {"id": "t2", "status": "in_progress"},
+        ]
+    }
+    await plugin.on_steering_injected(
+        chat_id=1234,
+        user_id=42,
+        session_id="session-1",
+        steering_texts=["не, давай вот так"],
+    )
+    assert plugin._pending_replan.get(scope) == {"reason": "steering", "task_id": "t2"}
+    body = plugin._replan_message_body("steering", "t2")
+    assert body.startswith(_REPLAN_TRIGGER_MARKER)
+    assert "manage_plan_tasks" in body
+
+    # Closed plan (all completed/cancelled) -> does NOT schedule replan
+    plugin._pending_replan.clear()
+    plugin._get_scope_plan = lambda _s: {
+        "tasks": [
+            {"id": "t1", "status": "completed"},
+            {"id": "t2", "status": "cancelled"},
+        ]
+    }
+    await plugin.on_steering_injected(
+        chat_id=1234,
+        user_id=42,
+        session_id="session-1",
+        steering_texts=["ещё одно уточнение"],
+    )
+    assert scope not in plugin._pending_replan

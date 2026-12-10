@@ -69,7 +69,8 @@ FRAMEWORK_TOOL_ARGS = {"chat_id", "user_id", "message_id", "request_context"}
 STEERING_REENTRY_PROMPT = (
     "The user sent an additional clarification while your previous tool step was running "
     "(included above as the latest user message(s)). Factor this clarification into your "
-    "next step or final answer."
+    "next step or final answer. If you have an active task plan and this clarification "
+    "changes the approach, steps, or success criteria, update the plan first before continuing."
 )
 TOOL_LOOP_METER_PREFIX = "[meter]"
 
@@ -1301,7 +1302,10 @@ async def _request_reentry_completion(
     steering_injected = False
     drain_steering = getattr(helper, "drain_steering_messages", None)
     if callable(drain_steering) and not getattr(state.request_context, "background", False):
-        steering_items = drain_steering(state.chat_id, session_id=session_id)
+        try:
+            steering_items = drain_steering(state.chat_id, session_id=session_id, mode="steer")
+        except TypeError:
+            steering_items = drain_steering(state.chat_id, session_id=session_id)
         if steering_items:
             steering_texts = [
                 item.text.strip()
@@ -1334,6 +1338,15 @@ async def _request_reentry_completion(
                     "role": "user",
                     "content": STEERING_REENTRY_PROMPT,
                 }]
+                on_steering = getattr(state.policy, "on_steering_injected", None)
+                if callable(on_steering):
+                    await on_steering(
+                        helper,
+                        state,
+                        session_id=session_id,
+                        steering_texts=steering_texts,
+                        log=logger,
+                    )
     if completed_tool_calls_count is not None:
         logger.info(
             "Function calls completed session_id=%s count=%d",
@@ -2062,35 +2075,44 @@ async def _run_tool_loop(helper, response, state: ToolLoopState):
             prepared, plan_required = await state.policy.apply_plan_preflight(
                 helper, prepared, errors, state, request_session_id
             )
-            batch_hook_contexts = await state.policy.on_tool_batch_start(
-                helper, state, log=logger
-            )
+            track_tool_batch = not getattr(state.request_context, "background", False)
+            mark_batch_start = getattr(helper, "mark_tool_batch_start", None) if track_tool_batch else None
+            mark_batch_end = getattr(helper, "mark_tool_batch_end", None) if track_tool_batch else None
+            if callable(mark_batch_start):
+                mark_batch_start(state.chat_id)
+            try:
+                batch_hook_contexts = await state.policy.on_tool_batch_start(
+                    helper, state, log=logger
+                )
 
-            semaphore = _tool_call_batch_semaphore()
-            results = await _execute_prepared_tool_calls(
-                helper,
-                prepared,
-                state.request_context,
-                semaphore,
-                _tool_call_global_semaphore(helper),
-                policy=state.policy,
-            )
+                semaphore = _tool_call_batch_semaphore()
+                results = await _execute_prepared_tool_calls(
+                    helper,
+                    prepared,
+                    state.request_context,
+                    semaphore,
+                    _tool_call_global_semaphore(helper),
+                    policy=state.policy,
+                )
 
-            batch = _process_tool_batch_results(
-                helper,
-                state,
-                prepared,
-                results,
-                synthetic_results,
-                errors,
-                structured_tool_history=structured_tool_history,
-                defer_direct_results=defer_direct_results,
-            )
-            await state.policy.on_tool_batch_end(
-                batch_hook_contexts,
-                batch.tool_outcomes,
-                log=logger,
-            )
+                batch = _process_tool_batch_results(
+                    helper,
+                    state,
+                    prepared,
+                    results,
+                    synthetic_results,
+                    errors,
+                    structured_tool_history=structured_tool_history,
+                    defer_direct_results=defer_direct_results,
+                )
+                await state.policy.on_tool_batch_end(
+                    batch_hook_contexts,
+                    batch.tool_outcomes,
+                    log=logger,
+                )
+            finally:
+                if callable(mark_batch_end):
+                    mark_batch_end(state.chat_id)
 
             ephemeral_messages: list[dict] = []
             if batch.repeated_failures and not batch.direct_results_collected:

@@ -98,7 +98,12 @@ from .ai_providers.openai_compatible import (
 )
 from .validation import validate_openai_config
 from .session_files import format_session_files_catalog
-from .steering import SteeringMessage, SteeringQueue
+from .steering import SideExchange, SideExchangeBuffer, SteeringMessage, SteeringMode, SteeringQueue
+from .steering_router import (
+    DEFAULT_STEERING_ROUTER_TIMEOUT_SECONDS,
+    SteeringDecision,
+    classify_mid_run_message as _classify_mid_run_message,
+)
 from .openai_tool_handler import DELIVERY_TOOL_NAME, handle_function_call
 from .i18n import get_current_language, language_name, localized_text
 from .request_context import RequestContext
@@ -131,6 +136,11 @@ INTERRUPTED_TOOL_RESULT_NOTICE = (
     "Tool result missing: the platform restarted while this tool call was running and its "
     "outcome was never recorded. Do not assume it succeeded or failed — verify what actually "
     "happened before repeating this action, especially if it has side effects."
+)
+SIDE_QUESTION_SYSTEM_PROMPT = (
+    "The user asked a side question while your main task is still running. "
+    "Answer briefly and directly based on the current conversation context. "
+    "Do not call tools and do not try to continue or finish the main task."
 )
 _CHAT_LOCK_BYPASS_CHAT_ID = ContextVar("openai_helper_chat_lock_bypass_chat_id", default=None)
 _CHAT_STATE_KEY = ContextVar("openai_helper_chat_state_key", default=None)
@@ -178,9 +188,9 @@ def _prune_tool_overflow_dir(overflow_dir: Path) -> None:
 def _infer_usage_source(kind: str | None) -> str:
     if kind == "vision":
         return "vision"
-    if kind in {"session_name", "summary", "auto_chat_mode"}:
+    if kind in {"session_name", "summary", "auto_chat_mode", "steering_router"}:
         return "utility"
-    if kind in {"main", "empty_retry", "tool_reentry"}:
+    if kind in {"main", "empty_retry", "tool_reentry", "side_question"}:
         return "chat"
     if kind in {"ask", "chat_completion"}:
         return "plugin"
@@ -568,6 +578,8 @@ class OpenAIHelper:
         # _gate_fired/_last_summary_at.
         self._chat_states = ChatStateRegistry()
         self._steering_queue = SteeringQueue()
+        self._side_exchange_buffer = SideExchangeBuffer()
+        self._active_tool_batches: dict[Any, int] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._media_service: MediaService | None = None
         self.bot: Bot | None = None
@@ -594,6 +606,9 @@ class OpenAIHelper:
         self.config.setdefault('tool_router_model', '')
         self.config.setdefault('tool_router_threshold', DEFAULT_TOOL_ROUTER_THRESHOLD)
         self.config.setdefault('tool_router_min_plugins', DEFAULT_TOOL_ROUTER_MIN_PLUGINS)
+        self.config.setdefault('steering_router_enabled', True)
+        self.config.setdefault('steering_router_model', '')
+        self.config.setdefault('steering_router_timeout_seconds', DEFAULT_STEERING_ROUTER_TIMEOUT_SECONDS)
         self.config.setdefault('summary_target_keep_ratio', 0.5)
         # Timeouts for the other cheap one-off model utility calls (ModelUtilities);
         # unlike summary_timeout_seconds above, these previously had no timeout at all.
@@ -4354,6 +4369,7 @@ class OpenAIHelper:
         context: Any = None,
         message_id: int | None = None,
         message_timestamp: float | None = None,
+        mode: SteeringMode = "steer",
     ) -> int:
         item = SteeringMessage(
             text=text,
@@ -4365,6 +4381,7 @@ class OpenAIHelper:
             context=context,
             message_id=message_id,
             message_timestamp=time.time() if message_timestamp is None else message_timestamp,
+            mode=mode,
         )
         return self._get_steering_queue().enqueue(chat_id, item)
 
@@ -4373,11 +4390,263 @@ class OpenAIHelper:
         chat_id: int,
         *,
         session_id: str | None = None,
+        mode: SteeringMode | None = None,
     ) -> list[SteeringMessage]:
-        return self._get_steering_queue().drain(chat_id, session_id=session_id)
+        return self._get_steering_queue().drain(chat_id, session_id=session_id, mode=mode)
 
     def clear_steering_messages(self, chat_id: int) -> None:
         self._get_steering_queue().clear(chat_id)
+
+    async def classify_mid_run_message(
+        self,
+        *,
+        user_message: str,
+        current_task_summary: str = "",
+        recent_tool_activity: str = "",
+    ) -> SteeringDecision:
+        config = getattr(self, 'config', None) or {}
+        return await _classify_mid_run_message(
+            helper=self,
+            user_message=user_message,
+            current_task_summary=current_task_summary,
+            recent_tool_activity=recent_tool_activity,
+            enabled=bool(config.get('steering_router_enabled', True)),
+            model=config.get('steering_router_model') or None,
+            timeout_seconds=config.get(
+                'steering_router_timeout_seconds',
+                DEFAULT_STEERING_ROUTER_TIMEOUT_SECONDS,
+            ),
+        )
+
+    def _get_side_exchange_buffer(self) -> SideExchangeBuffer:
+        buf = self.__dict__.get('_side_exchange_buffer')
+        if buf is None:
+            buf = SideExchangeBuffer()
+            self.__dict__['_side_exchange_buffer'] = buf
+        return buf
+
+    def append_side_exchange(
+        self,
+        chat_id: int,
+        user_text: str,
+        assistant_text: str,
+        *,
+        session_id: str | None = None,
+    ) -> int:
+        item = SideExchange(
+            user_text=user_text,
+            assistant_text=assistant_text,
+            session_id=session_id,
+        )
+        return self._get_side_exchange_buffer().append(chat_id, item)
+
+    def drain_side_exchanges(
+        self,
+        chat_id: int,
+        *,
+        session_id: str | None = None,
+    ) -> list[SideExchange]:
+        return self._get_side_exchange_buffer().drain(chat_id, session_id=session_id)
+
+    def clear_side_exchanges(self, chat_id: int) -> None:
+        self._get_side_exchange_buffer().clear(chat_id)
+
+    def _append_side_exchanges_to_history(
+        self,
+        chat_id: int,
+        items: list[SideExchange],
+    ) -> None:
+        state_key = self._chat_state_key(chat_id)
+        state = self._get_chat_states().get_or_create(state_key)
+        if state.history is None:
+            state.history = []
+        added = 0
+        for item in items:
+            user_text = item.user_text.strip() if isinstance(item.user_text, str) else ""
+            assistant_text = item.assistant_text.strip() if isinstance(item.assistant_text, str) else ""
+            if user_text and assistant_text:
+                state.history.append({"role": "user", "content": user_text})
+                state.history.append({"role": "assistant", "content": assistant_text})
+                added += 2
+        state.message_seq += added
+
+    async def flush_side_exchanges(
+        self,
+        chat_id: int,
+        *,
+        session_id: str | None = None,
+    ) -> list[SideExchange]:
+        items = self.drain_side_exchanges(chat_id, session_id=session_id)
+        if not items:
+            return []
+        if getattr(self, "db", None) is not None and hasattr(self, "record_plugin_exchange"):
+            for item in items:
+                user_text = item.user_text.strip() if isinstance(item.user_text, str) else ""
+                assistant_text = item.assistant_text.strip() if isinstance(item.assistant_text, str) else ""
+                if user_text and assistant_text:
+                    await self.record_plugin_exchange(
+                        chat_id,
+                        user_text,
+                        assistant_text,
+                        session_id=session_id if session_id is not None else item.session_id,
+                    )
+        else:
+            self._append_side_exchanges_to_history(chat_id, items)
+        return items
+
+    @staticmethod
+    def _strip_trailing_incomplete_tool_tail(messages: list[dict]) -> tuple[list[dict], int]:
+        cleaned = list(messages)
+        removed = 0
+        while cleaned:
+            tool_start = len(cleaned)
+            while (
+                tool_start > 0
+                and isinstance(cleaned[tool_start - 1], dict)
+                and cleaned[tool_start - 1].get("role") == "tool"
+            ):
+                tool_start -= 1
+
+            prev = cleaned[tool_start - 1] if tool_start > 0 else None
+            expected_ids = (
+                OpenAIHelper._tool_call_ids(prev)
+                if isinstance(prev, dict) and prev.get("role") == "assistant"
+                else []
+            )
+            if expected_ids:
+                answered_ids = {
+                    str(msg.get("tool_call_id"))
+                    for msg in cleaned[tool_start:]
+                    if isinstance(msg, dict) and msg.get("tool_call_id")
+                }
+                if all(call_id in answered_ids for call_id in expected_ids):
+                    break
+                drop_count = len(cleaned) - (tool_start - 1)
+                del cleaned[tool_start - 1:]
+                removed += drop_count
+                continue
+
+            if tool_start < len(cleaned):
+                drop_count = len(cleaned) - tool_start
+                del cleaned[tool_start:]
+                removed += drop_count
+                continue
+
+            break
+        return cleaned, removed
+
+    def sanitize_incomplete_tool_calls(self, chat_id: int) -> int:
+        state = self._get_chat_states().peek(self._chat_state_key(chat_id))
+        if state is None or not isinstance(state.history, list):
+            return 0
+        _cleaned, removed = self._strip_trailing_incomplete_tool_tail(state.history)
+        if removed > 0:
+            del state.history[-removed:]
+            logger.warning(
+                "Sanitized %d trailing incomplete tool-call message(s) for chat_id=%s",
+                removed,
+                chat_id,
+            )
+        return removed
+
+    async def answer_side_question(
+        self,
+        chat_id: int,
+        question: str,
+        *,
+        user_id: int | None = None,
+        session_id: str | None = None,
+        conversation_state_key: Any = None,
+    ) -> str:
+        question_text = (question or "").strip()
+        if not question_text:
+            return ""
+
+        state_key = (
+            conversation_state_key
+            if conversation_state_key is not None
+            else self._chat_state_key(chat_id)
+        )
+        state = self._get_chat_states().peek(state_key)
+        snapshot = list(state.history) if state is not None and isinstance(state.history, list) else []
+
+        safe_history, _ = self._strip_trailing_incomplete_tool_tail(snapshot)
+
+        request_models = getattr(self, "_chat_request_models", None)
+        model_to_use = request_models.get(state_key) if request_models is not None else None
+        if not model_to_use:
+            try:
+                model_to_use = await self.get_current_model_async(
+                    user_id=user_id,
+                    session_id=session_id,
+                )
+            except Exception:
+                model_to_use = (getattr(self, "config", None) or {}).get("model")
+        if not model_to_use:
+            model_to_use = (getattr(self, "config", None) or {}).get("model") or ""
+
+        messages = [
+            *safe_history,
+            {"role": "system", "content": SIDE_QUESTION_SYSTEM_PROMPT},
+            {"role": "user", "content": question_text},
+        ]
+
+        try:
+            if getattr(self, "_provider", None) is not None or "chat_completion" in self.__dict__:
+                response = await self.chat_completion(
+                    model=model_to_use,
+                    messages=messages,
+                    stream=False,
+                    kind="side_question",
+                    usage_user_id=user_id,
+                    usage_source="chat",
+                )
+            else:
+                response = await self.client.chat.completions.create(
+                    model=model_to_use,
+                    messages=messages,
+                )
+        except Exception as exc:
+            logger.warning(
+                "Side question completion failed for chat_id=%s: %s",
+                chat_id,
+                log_exception_shape(exc),
+            )
+            return ""
+
+        text = getattr(response, "text", None)
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+        choices = getattr(response, "choices", None)
+        if choices:
+            first = choices[0]
+            msg = getattr(first, "message", None)
+            content = getattr(msg, "content", None)
+            if isinstance(content, str):
+                return content.strip()
+        return text.strip() if isinstance(text, str) else ""
+
+    def _get_active_tool_batches(self) -> dict[Any, int]:
+        batches = self.__dict__.get('_active_tool_batches')
+        if batches is None:
+            batches = {}
+            self.__dict__['_active_tool_batches'] = batches
+        return batches
+
+    def mark_tool_batch_start(self, chat_id: int) -> None:
+        batches = self._get_active_tool_batches()
+        batches[chat_id] = batches.get(chat_id, 0) + 1
+
+    def mark_tool_batch_end(self, chat_id: int) -> None:
+        batches = self._get_active_tool_batches()
+        remaining = batches.get(chat_id, 0) - 1
+        if remaining > 0:
+            batches[chat_id] = remaining
+        else:
+            batches.pop(chat_id, None)
+
+    def is_tool_batch_active(self, chat_id: int) -> bool:
+        return self._get_active_tool_batches().get(chat_id, 0) > 0
 
     def append_steering_to_history(self, chat_id: int, texts: list[str]) -> None:
         cleaned = [text.strip() for text in texts if isinstance(text, str) and text.strip()]
@@ -4700,6 +4969,7 @@ class OpenAIHelper:
                 self._get_chat_states().get_or_create(state_key).message_seq = 0
                 if clear_steering:
                     self.clear_steering_messages(chat_id)
+                    self.clear_side_exchanges(chat_id)
                 # Reset throttle state so the next summarise pass on this state_key
                 # starts from a clean slate (avoids stale "summarised at len=N"
                 # markers carrying over after a fresh /reset). Guarded via

@@ -380,6 +380,9 @@ class OpenAIConfig:
     tool_router_model: str = ''
     tool_router_threshold: float = 0.35
     tool_router_min_plugins: int = 15
+    steering_router_enabled: bool = True
+    steering_router_model: str = ''
+    steering_router_timeout_seconds: float = 4.0
     session_log_enabled: bool = False
     session_log_dir: str = './log'
     session_log_max_bytes: int = 10 * 1024 * 1024
@@ -559,6 +562,9 @@ def load_runtime_config(
         tool_router_model=env_str('TOOL_ROUTER_MODEL', '', env=source),
         tool_router_threshold=env_float('TOOL_ROUTER_THRESHOLD', 0.35, minimum=0.0, env=source),
         tool_router_min_plugins=env_int('TOOL_ROUTER_MIN_PLUGINS', 15, minimum=1, env=source),
+        steering_router_enabled=parse_bool_env('STEERING_ROUTER_ENABLED', True, env=source),
+        steering_router_model=env_str('STEERING_ROUTER_MODEL', '', env=source),
+        steering_router_timeout_seconds=env_float('STEERING_ROUTER_TIMEOUT_SECONDS', 4.0, minimum=0.1, env=source),
         session_log_enabled=_env_bool_soft('SESSION_LOG_ENABLED', False, env=source),
         session_log_dir=env_str('SESSION_LOG_DIR', './log', env=source),
         session_log_max_bytes=env_int('SESSION_LOG_MAX_BYTES', 10 * 1024 * 1024, minimum=0, env=source),

@@ -9,7 +9,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..conversation_key import get_conversation_key
-from ..steering import SteeringMessage, SteeringQueue
+from ..steering import SteeringMessage, SteeringMode, SteeringQueue
 from ..utils import is_group_chat, log_exception_shape
 
 logger = logging.getLogger(__name__)
@@ -199,21 +199,38 @@ class MessageBufferMixin:
         context: ContextTypes.DEFAULT_TYPE,
         message_id: int | None,
         message_timestamp: float | None = None,
+        mode: SteeringMode = "steer",
     ) -> int:
         ts = time.time() if message_timestamp is None else message_timestamp
         enqueue = getattr(getattr(self, "openai", None), "enqueue_steering_message", None)
         if callable(enqueue):
-            return enqueue(
-                chat_id,
-                text,
-                raw_text=raw_text,
-                user_id=user_id,
-                session_id=session_id,
-                update=update,
-                context=context,
-                message_id=message_id,
-                message_timestamp=ts,
-            )
+            try:
+                return enqueue(
+                    chat_id,
+                    text,
+                    raw_text=raw_text,
+                    user_id=user_id,
+                    session_id=session_id,
+                    update=update,
+                    context=context,
+                    message_id=message_id,
+                    message_timestamp=ts,
+                    mode=mode,
+                )
+            except TypeError as exc:
+                if "unexpected keyword argument 'mode'" not in str(exc):
+                    raise
+                return enqueue(
+                    chat_id,
+                    text,
+                    raw_text=raw_text,
+                    user_id=user_id,
+                    session_id=session_id,
+                    update=update,
+                    context=context,
+                    message_id=message_id,
+                    message_timestamp=ts,
+                )
         item = SteeringMessage(
             text=text,
             raw_text=raw_text,
@@ -224,6 +241,7 @@ class MessageBufferMixin:
             context=context,
             message_id=message_id,
             message_timestamp=ts,
+            mode=mode,
         )
         return self._ensure_fallback_steering_queue().enqueue(chat_id, item)
 
@@ -232,13 +250,21 @@ class MessageBufferMixin:
         chat_id: int,
         *,
         session_id: str | None = None,
+        mode: SteeringMode | None = None,
     ) -> list[SteeringMessage]:
         drain = getattr(getattr(self, "openai", None), "drain_steering_messages", None)
         if callable(drain):
-            return drain(chat_id, session_id=session_id)
+            if mode is None:
+                return drain(chat_id, session_id=session_id)
+            try:
+                return drain(chat_id, session_id=session_id, mode=mode)
+            except TypeError as exc:
+                if "unexpected keyword argument 'mode'" not in str(exc):
+                    raise
+                return drain(chat_id, session_id=session_id)
         queue = getattr(self, "_fallback_steering_queue", None)
         if queue is not None:
-            return queue.drain(chat_id, session_id=session_id)
+            return queue.drain(chat_id, session_id=session_id, mode=mode)
         return []
 
     async def _flush_steering_to_buffer(self, chat_id: int) -> None:

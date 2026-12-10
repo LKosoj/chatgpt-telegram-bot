@@ -58,6 +58,7 @@ from .session_files import (
 )
 from .conversation_key import get_conversation_key
 from .request_context import RequestContext
+from .steering_router import SteeringDecision
 from .tool_result import direct_result_payload, json_dict
 from .user_settings import USER_LANGUAGE_SETTING
 from .telegram import (
@@ -523,6 +524,7 @@ class ChatGPTTelegramBot(
         user_id: int | None,
         conversation_key: Any,
         task: asyncio.Task | None = None,
+        original_prompt: str = "",
     ) -> tuple[str, dict[str, Any]]:
         registry = getattr(self, "_active_turn_tasks", None)
         if registry is None:
@@ -546,6 +548,7 @@ class ChatGPTTelegramBot(
             "conversation_key": conversation_key,
             "cancelled": False,
             "busy_status": None,
+            "original_prompt": original_prompt,
         }
         registry[turn_id] = entry
         return turn_id, entry
@@ -556,6 +559,62 @@ class ChatGPTTelegramBot(
         registry = getattr(self, "_active_turn_tasks", None)
         if registry is not None:
             registry.pop(turn_id, None)
+
+    def _find_active_turn_for_chat(self, chat_id: int) -> tuple[str, dict[str, Any]] | None:
+        registry = getattr(self, "_active_turn_tasks", None)
+        if not registry:
+            return None
+        for turn_id, entry in reversed(list(registry.items())):
+            if entry.get("chat_id") != chat_id:
+                continue
+            if entry.get("cancelled"):
+                continue
+            task = entry.get("task")
+            if task is not None and task.done():
+                continue
+            return turn_id, entry
+        return None
+
+    def _is_active_turn_in_tool_step(self, chat_id: int) -> bool:
+        is_active = getattr(getattr(self, "openai", None), "is_tool_batch_active", None)
+        if callable(is_active):
+            return bool(is_active(chat_id))
+        return False
+
+    def _cancel_turn_entry(
+        self,
+        entry: dict[str, Any],
+        *,
+        clear_steering: bool = True,
+        detach_busy_status: bool = False,
+    ) -> dict[str, Any]:
+        entry["cancelled"] = True
+        if clear_steering:
+            self._clear_pending_steering_for_chat(entry["chat_id"])
+
+        if detach_busy_status:
+            busy_status = entry.get("busy_status")
+            if busy_status is not None:
+                detach = getattr(busy_status, "detach_message", None)
+                if callable(detach):
+                    detach()
+
+        task = entry.get("task")
+        if task is not None and not task.done():
+            task.cancel()
+        return entry
+
+    def _cancel_active_turn_for_chat(
+        self,
+        chat_id: int,
+        *,
+        clear_steering: bool = True,
+    ) -> dict[str, Any] | None:
+        found = self._find_active_turn_for_chat(chat_id)
+        if found is None:
+            return None
+        _, entry = found
+        return self._cancel_turn_entry(entry, clear_steering=clear_steering)
 
     def _clear_pending_steering_for_chat(self, chat_id: int) -> None:
         steering_queue = getattr(self, "_steering_queue", None)
@@ -615,18 +674,7 @@ class ChatGPTTelegramBot(
                 pass
             return
 
-        entry["cancelled"] = True
-        self._clear_pending_steering_for_chat(entry["chat_id"])
-
-        busy_status = entry.get("busy_status")
-        if busy_status is not None:
-            detach = getattr(busy_status, "detach_message", None)
-            if callable(detach):
-                detach()
-
-        task = entry.get("task")
-        if task is not None and not task.done():
-            task.cancel()
+        self._cancel_turn_entry(entry, clear_steering=True, detach_busy_status=True)
 
         try:
             await query.answer("⏹️ Останавливаю...")
@@ -2449,6 +2497,164 @@ class ChatGPTTelegramBot(
 
         await self.process_message(caption, update, context, session_id=session_id)
 
+    def _should_use_steering_router(self) -> bool:
+        if "steering_router_enabled" in self.config:
+            enabled = bool(self.config.get("steering_router_enabled", False))
+        else:
+            openai_config = getattr(getattr(self, "openai", None), "config", None) or {}
+            enabled = bool(openai_config.get("steering_router_enabled", False))
+        if not enabled:
+            return False
+        classify_fn = getattr(self.openai, "classify_mid_run_message", None)
+        if not callable(classify_fn):
+            return False
+        if getattr(classify_fn, "__func__", None) is OpenAIHelper.classify_mid_run_message:
+            if (
+                getattr(self.openai, "client", None) is None
+                and getattr(self.openai, "_provider", None) is None
+            ):
+                return False
+        return True
+
+    async def _flush_side_exchanges(self, chat_id: int, *, session_id: str | None = None) -> int:
+        flush_fn = getattr(getattr(self, "openai", None), "flush_side_exchanges", None)
+        if not callable(flush_fn):
+            return 0
+        try:
+            flushed = await flush_fn(chat_id, session_id=session_id)
+        except Exception as exc:
+            logger.warning(
+                "Failed to flush side exchanges for chat_id=%s: %s",
+                chat_id,
+                log_exception_shape(exc),
+            )
+            return 0
+        if isinstance(flushed, int):
+            return flushed
+        if flushed is None:
+            return 0
+        try:
+            return len(flushed)
+        except TypeError:
+            return 0
+
+    async def _handle_side_question(
+        self,
+        *,
+        chat_id: int,
+        conversation_key: Any,
+        user_id: int | None,
+        session_id: str | None,
+        question: str,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        message_id: int | None,
+    ) -> None:
+        answer_fn = getattr(getattr(self, "openai", None), "answer_side_question", None)
+        answer = ""
+        if callable(answer_fn):
+            try:
+                raw_answer = await answer_fn(
+                    chat_id=chat_id,
+                    question=question,
+                    user_id=user_id,
+                    session_id=session_id,
+                )
+                if isinstance(raw_answer, str):
+                    answer = raw_answer.strip()
+            except Exception as exc:
+                logger.warning(
+                    "Side question handler failed for chat_id=%s: %s",
+                    chat_id,
+                    log_exception_shape(exc),
+                )
+
+        target_message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+        thread_id = get_thread_id(update)
+        if not answer:
+            if target_message is not None:
+                try:
+                    await target_message.reply_text(
+                        message_thread_id=thread_id,
+                        reply_to_message_id=message_id,
+                        text=localized_text("chat_fail", self.config.get("bot_language", "en")),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to send side question fallback reply for chat_id=%s: %s",
+                        chat_id,
+                        log_exception_shape(exc),
+                    )
+            return
+
+        if target_message is not None:
+            try:
+                parts = render_markdown_message_entities(answer)
+            except Exception:
+                parts = [(chunk, None) for chunk in split_into_chunks(answer)]
+            for index, (part_text, entities) in enumerate(parts):
+                reply_id = message_id if index == 0 else None
+                try:
+                    if entities:
+                        await target_message.reply_text(
+                            message_thread_id=thread_id,
+                            reply_to_message_id=reply_id,
+                            text=part_text,
+                            parse_mode=None,
+                            entities=entities,
+                        )
+                    else:
+                        await target_message.reply_text(
+                            message_thread_id=thread_id,
+                            reply_to_message_id=reply_id,
+                            text=part_text,
+                        )
+                except Exception:
+                    try:
+                        await target_message.reply_text(
+                            message_thread_id=thread_id,
+                            reply_to_message_id=reply_id,
+                            text=part_text,
+                        )
+                    except Exception as fallback_exc:
+                        logger.warning(
+                            "Failed to send side question reply for chat_id=%s: %s",
+                            chat_id,
+                            log_exception_shape(fallback_exc),
+                        )
+
+        append_fn = getattr(getattr(self, "openai", None), "append_side_exchange", None)
+        if callable(append_fn):
+            try:
+                append_fn(chat_id, question, answer, session_id=session_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to append side exchange for chat_id=%s: %s",
+                    chat_id,
+                    log_exception_shape(exc),
+                )
+
+        try:
+            conversation_lock = await self._get_conversation_lock(conversation_key)
+            async with conversation_lock:
+                await self._flush_side_exchanges(chat_id, session_id=session_id)
+        except Exception as exc:
+            logger.warning(
+                "Failed to flush side exchanges after side question for chat_id=%s: %s",
+                chat_id,
+                log_exception_shape(exc),
+            )
+        finally:
+            try:
+                if not self._is_message_processing_locked(chat_id, update):
+                    await self._flush_steering_to_buffer(chat_id)
+            except Exception as exc:
+                logger.warning(
+                    "Failed to flush steering after side question for chat_id=%s: %s",
+                    chat_id,
+                    log_exception_shape(exc),
+                )
+
     async def prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
         React to incoming messages and respond accordingly.
@@ -2472,23 +2678,39 @@ class ChatGPTTelegramBot(
         logger.info(f"Prompt handler called for chat_id: {chat_id}, user_id: {user_id}")
 
         active_session_id = await self._db_call("get_active_session_id", conversation_key)
-        steering_accepted = False
+        steering_reply_text: str | None = None
+        should_classify = False
+        steering_text = ""
+        original_prompt = ""
+        in_tool_step = False
+        side_question_args: dict[str, Any] | None = None
+
         async with self.buffer_lock:
             if self._is_message_processing_locked(chat_id, update):
                 accepted, steering_text = self._should_accept_group_steering(update, context, prompt)
                 if accepted:
-                    self._enqueue_steering_message(
-                        chat_id=chat_id,
-                        text=steering_text,
-                        raw_text=prompt,
-                        user_id=user_id,
-                        session_id=active_session_id,
-                        update=update,
-                        context=context,
-                        message_id=message_id,
-                        message_timestamp=self._message_timestamp(update),
-                    )
-                    steering_accepted = True
+                    if not self._should_use_steering_router():
+                        self._enqueue_steering_message(
+                            chat_id=chat_id,
+                            text=steering_text,
+                            raw_text=prompt,
+                            user_id=user_id,
+                            session_id=active_session_id,
+                            update=update,
+                            context=context,
+                            message_id=message_id,
+                            message_timestamp=self._message_timestamp(update),
+                            mode="steer",
+                        )
+                        steering_reply_text = localized_text('steering_message_accepted', self.config['bot_language'])
+                    else:
+                        active = self._find_active_turn_for_chat(chat_id)
+                        if active is not None:
+                            original_prompt = str(active[1].get("original_prompt") or "")
+                        else:
+                            original_prompt = str(self.last_message.get(chat_id, "") or "")
+                        in_tool_step = self._is_active_turn_in_tool_step(chat_id)
+                        should_classify = True
             else:
                 # Инициализируем буфер для чата, если его нет
                 buffer_data = self._ensure_message_buffer(chat_id)
@@ -2509,12 +2731,130 @@ class ChatGPTTelegramBot(
                     )
                     self._signal_buffer_wakeup()
 
-        if steering_accepted:
+        if should_classify:
+            try:
+                decision = await self.openai.classify_mid_run_message(
+                    user_message=steering_text,
+                    current_task_summary=original_prompt,
+                    recent_tool_activity="tool_step_active" if in_tool_step else "",
+                )
+            except Exception as exc:
+                logger.warning(
+                    "Mid-run steering classification failed for chat_id=%s; falling back to steer: %s",
+                    chat_id,
+                    log_exception_shape(exc),
+                )
+                decision = SteeringDecision(action="steer")
+
+            action = getattr(decision, "action", "steer") or "steer"
+
+            async with self.buffer_lock:
+                if not self._is_message_processing_locked(chat_id, update):
+                    if action == "interrupt" and not bool(getattr(decision, "follow_up", False)):
+                        return
+                    buffer_data = self._ensure_message_buffer(chat_id)
+                    buffer_data['messages'].append(self._buffer_message_payload(
+                        prompt=prompt,
+                        update=update,
+                        context=context,
+                        message_id=message_id,
+                    ))
+                    if buffer_data['timer'] is None or buffer_data['timer'].done():
+                        buffer_data['timer'] = self._track_task(
+                            self._delayed_process_buffer(chat_id),
+                            name=f"message_buffer_{chat_id}",
+                        )
+                        self._signal_buffer_wakeup()
+                elif action == "side_question":
+                    side_question_args = {
+                        "chat_id": chat_id,
+                        "conversation_key": conversation_key,
+                        "user_id": user_id,
+                        "session_id": active_session_id,
+                        "question": steering_text,
+                        "update": update,
+                        "context": context,
+                        "message_id": message_id,
+                    }
+                elif action == "queue_next":
+                    self._enqueue_steering_message(
+                        chat_id=chat_id,
+                        text=steering_text,
+                        raw_text=prompt,
+                        user_id=user_id,
+                        session_id=active_session_id,
+                        update=update,
+                        context=context,
+                        message_id=message_id,
+                        message_timestamp=self._message_timestamp(update),
+                        mode="queue",
+                    )
+                    steering_reply_text = localized_text('steering_queue_accepted', self.config['bot_language'])
+                elif action == "interrupt":
+                    if bool(getattr(decision, "follow_up", False)):
+                        self._enqueue_steering_message(
+                            chat_id=chat_id,
+                            text=steering_text,
+                            raw_text=prompt,
+                            user_id=user_id,
+                            session_id=active_session_id,
+                            update=update,
+                            context=context,
+                            message_id=message_id,
+                            message_timestamp=self._message_timestamp(update),
+                            mode="steer",
+                        )
+                        self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
+                        steering_reply_text = localized_text('steering_redirect_accepted', self.config['bot_language'])
+                    else:
+                        self._cancel_active_turn_for_chat(chat_id, clear_steering=True)
+                        self._clear_pending_steering_for_chat(chat_id)
+                        steering_reply_text = localized_text('steering_stopped', self.config['bot_language'])
+                else:
+                    active = self._find_active_turn_for_chat(chat_id)
+                    if active is not None and not self._is_active_turn_in_tool_step(chat_id):
+                        self._enqueue_steering_message(
+                            chat_id=chat_id,
+                            text=steering_text,
+                            raw_text=prompt,
+                            user_id=user_id,
+                            session_id=active_session_id,
+                            update=update,
+                            context=context,
+                            message_id=message_id,
+                            message_timestamp=self._message_timestamp(update),
+                            mode="steer",
+                        )
+                        self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
+                        steering_reply_text = localized_text('steering_redirect_accepted', self.config['bot_language'])
+                    else:
+                        self._enqueue_steering_message(
+                            chat_id=chat_id,
+                            text=steering_text,
+                            raw_text=prompt,
+                            user_id=user_id,
+                            session_id=active_session_id,
+                            update=update,
+                            context=context,
+                            message_id=message_id,
+                            message_timestamp=self._message_timestamp(update),
+                            mode="steer",
+                        )
+                        steering_reply_text = localized_text('steering_message_accepted', self.config['bot_language'])
+
+        if side_question_args is not None:
+            self._track_task(
+                self._handle_side_question(**side_question_args),
+                name=f"side_question_{chat_id}_{message_id}",
+            )
+            return
+
+        if steering_reply_text:
             assert update.effective_message is not None
             await update.effective_message.reply_text(
                 message_thread_id=get_thread_id(update),
                 reply_to_message_id=get_reply_to_message_id(self.config, update),
-                text=localized_text('steering_message_accepted', self.config['bot_language']),
+                text=steering_reply_text,
             )
 
     async def process_message(
@@ -2589,6 +2929,12 @@ class ChatGPTTelegramBot(
                 )
 
             async def _run_with_steering():
+                async def _post_turn_cleanup(target_chat_id: int) -> None:
+                    sanitize = getattr(self.openai, "sanitize_incomplete_tool_calls", None)
+                    if callable(sanitize):
+                        sanitize(target_chat_id)
+                    await self._flush_side_exchanges(target_chat_id, session_id=pinned_session_id)
+
                 result = await _run_locked(
                     prompt,
                     update,
@@ -2599,11 +2945,19 @@ class ChatGPTTelegramBot(
                 chat_id = getattr(getattr(update, 'effective_chat', None), 'id', None)
                 if chat_id is None:
                     return result
+                await _post_turn_cleanup(chat_id)
                 while True:
                     pending_steering = self._drain_steering_messages(
                         chat_id,
                         session_id=pinned_session_id,
+                        mode="steer",
                     )
+                    if not pending_steering:
+                        pending_steering = self._drain_steering_messages(
+                            chat_id,
+                            session_id=pinned_session_id,
+                            mode="queue",
+                        )
                     if not pending_steering:
                         break
                     latest = pending_steering[-1]
@@ -2621,6 +2975,7 @@ class ChatGPTTelegramBot(
                         latest.message_timestamp,
                         skip_group_trigger_check=True,
                     )
+                    await _post_turn_cleanup(chat_id)
                 return result
 
             completed = False
@@ -2634,18 +2989,38 @@ class ChatGPTTelegramBot(
                 return result
             finally:
                 self._forget_inflight_session(conversation_key, pinned_session_id)
-                if not completed:
-                    # Why: исключение в _run_locked обрывает цикл drain, а принятый steering
-                    # нельзя терять — переносим его в буфер, не подавляя исходную ошибку.
-                    flush_chat_id = getattr(getattr(update, 'effective_chat', None), 'id', None)
+                flush_chat_id = getattr(getattr(update, 'effective_chat', None), 'id', None)
+                state_scope = (
+                    self.openai.chat_state_scope(conversation_state_key)
+                    if conversation_state_key is not None
+                    else nullcontext()
+                )
+                with state_scope:
                     if flush_chat_id is not None:
+                        if not completed:
+                            sanitize = getattr(self.openai, "sanitize_incomplete_tool_calls", None)
+                            if callable(sanitize):
+                                try:
+                                    sanitize(flush_chat_id)
+                                except Exception:
+                                    pass
                         try:
-                            await self._flush_steering_to_buffer(flush_chat_id)
+                            await self._flush_side_exchanges(flush_chat_id, session_id=pinned_session_id)
                         except Exception as e:
-                            logger.error(
-                                "Failed to flush steering after turn failure error=%s",
+                            logger.warning(
+                                "Failed to flush side exchanges in process_message finally error=%s",
                                 log_exception_shape(e),
                             )
+                        if not completed:
+                            # Why: исключение в _run_locked обрывает цикл drain, а принятый steering
+                            # нельзя терять — переносим его в буфер, не подавляя исходную ошибку.
+                            try:
+                                await self._flush_steering_to_buffer(flush_chat_id)
+                            except Exception as e:
+                                logger.error(
+                                    "Failed to flush steering after turn failure error=%s",
+                                    log_exception_shape(e),
+                                )
 
     async def _get_conversation_lock(self, conversation_key) -> asyncio.Lock:
         if not hasattr(self, '_conversation_locks'):
@@ -2758,6 +3133,7 @@ class ChatGPTTelegramBot(
             chat_id=chat_id,
             user_id=user_id,
             conversation_key=conversation_key,
+            original_prompt=prompt,
         )
         try:
             total_tokens = 0

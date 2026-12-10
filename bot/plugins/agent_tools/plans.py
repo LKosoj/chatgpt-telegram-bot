@@ -570,6 +570,26 @@ class _PlansMixin:
                 return task_id or None
         return None
 
+    def _current_active_plan_task_id(self, scope: str) -> Optional[str]:
+        if self.db is None:
+            return None
+        try:
+            plan = self._get_scope_plan(scope)
+        except Exception:
+            logging.debug("agent_tools: _current_active_plan_task_id read failed", exc_info=True)
+            return None
+        fallback_open_id: Optional[str] = None
+        for task in plan.get("tasks") or []:
+            status = str(task.get("status") or "").strip()
+            task_id = str(task.get("id") or "").strip()
+            if not task_id:
+                continue
+            if status == "in_progress":
+                return task_id
+            if fallback_open_id is None and status not in CLOSED_STATUSES:
+                fallback_open_id = task_id
+        return fallback_open_id
+
     def _schedule_replan_locked(self, scope: str, reason: str, task_id: str) -> None:
         if not scope or not task_id:
             return
@@ -692,12 +712,38 @@ class _PlansMixin:
                 # (prevents trigger spam on subsequent failures).
                 self._tool_error_streaks.pop(scope, None)
 
+    async def on_steering_injected(
+        self,
+        *,
+        chat_id: Any,
+        user_id: Any,
+        session_id: Any,
+        steering_texts: Optional[List[str]] = None,
+    ) -> None:
+        del steering_texts
+        scope = compute_session_scope_key(chat_id, user_id, session_id)
+        active_task_id = await asyncio.to_thread(
+            self._current_active_plan_task_id,
+            scope,
+        )
+        if not active_task_id:
+            return
+        async with self._get_replan_lock():
+            self._schedule_replan_locked(scope, "steering", active_task_id)
+
     @staticmethod
     def _replan_message_body(reason: str, task_id: str) -> str:
         if reason == "blocked":
             return (
                 f"{_REPLAN_TRIGGER_MARKER}task {task_id} marked blocked. "
                 "Опиши блок и предложи альтернативную ветку через manage_plan_tasks(action=update)."
+            )
+        if reason == "steering":
+            return (
+                f"{_REPLAN_TRIGGER_MARKER}user sent mid-run steering while working on task {task_id}. "
+                "Если уточнение пользователя меняет подход, шаги или критерии готовности — "
+                "сначала обнови текущий план через manage_plan_tasks(action=update/add/cancel) "
+                "(и контракт, если изменились требования), а затем продолжай выполнение."
             )
         # default to "errors"
         return (

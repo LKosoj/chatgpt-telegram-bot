@@ -215,11 +215,15 @@ def is_dangerous_tool(helper, tool_name: str) -> bool:
 def _overrides_batch_hooks(candidate) -> bool:
     start = getattr(candidate, "on_tool_batch_start", None)
     end = getattr(candidate, "on_tool_batch_end", None)
+    steering = getattr(candidate, "on_steering_injected", None)
     start_func = getattr(start, "__func__", start)
     end_func = getattr(end, "__func__", end)
+    steering_func = getattr(steering, "__func__", steering)
+    base_steering = getattr(Plugin, "on_steering_injected", None)
     return (
         (callable(start) and start_func is not Plugin.on_tool_batch_start)
         or (callable(end) and end_func is not Plugin.on_tool_batch_end)
+        or (callable(steering) and steering_func is not base_steering)
     )
 
 
@@ -670,6 +674,43 @@ class ToolLoopPolicy:
             except Exception as exc:
                 active_log.debug(
                     "Plugin %s on_tool_batch_end failed error=%s",
+                    plugin_name,
+                    type(exc).__name__,
+                )
+
+    async def on_steering_injected(
+        self,
+        helper,
+        state,
+        *,
+        session_id: Any = None,
+        steering_texts: list[str] | None = None,
+        log: logging.Logger | None = None,
+    ) -> None:
+        active_log = log or logger
+        resolved_session_id = (
+            session_id
+            if session_id is not None
+            else getattr(state.request_context, "session_id", None)
+        )
+        texts = list(steering_texts or ())
+        for plugin_name, plugin in _iter_batch_hook_plugins(
+            getattr(helper, "plugin_manager", None),
+            user_id=state.user_id,
+        ):
+            hook_fn = getattr(plugin, "on_steering_injected", None)
+            if not callable(hook_fn):
+                continue
+            try:
+                await hook_fn(
+                    chat_id=state.chat_id,
+                    user_id=state.user_id,
+                    session_id=resolved_session_id,
+                    steering_texts=texts,
+                )
+            except Exception as exc:
+                active_log.debug(
+                    "Plugin %s on_steering_injected failed error=%s",
                     plugin_name,
                     type(exc).__name__,
                 )

@@ -4,7 +4,9 @@ from collections import deque
 from dataclasses import dataclass, field
 import threading
 import time
-from typing import Any
+from typing import Any, Literal
+
+SteeringMode = Literal["steer", "queue"]
 
 
 @dataclass(frozen=True)
@@ -19,6 +21,7 @@ class SteeringMessage:
     message_id: int | None = None
     message_timestamp: float = field(default_factory=time.time)
     created_at: float = field(default_factory=time.time)
+    mode: SteeringMode = "steer"
 
 
 class SteeringQueue:
@@ -28,13 +31,31 @@ class SteeringQueue:
         self._lock = threading.Lock()
         self._queues: dict[Any, deque[SteeringMessage]] = {}
 
+    @staticmethod
+    def _matches(
+        item: SteeringMessage,
+        session_id: str | None,
+        mode: SteeringMode | None,
+    ) -> bool:
+        if item.session_id is not None and session_id is not None and item.session_id != session_id:
+            return False
+        if mode is not None and item.mode != mode:
+            return False
+        return True
+
     def enqueue(self, chat_id: Any, item: SteeringMessage) -> int:
         with self._lock:
             queue = self._queues.setdefault(chat_id, deque())
             queue.append(item)
             return len(queue)
 
-    def drain(self, chat_id: Any, *, session_id: str | None = None) -> list[SteeringMessage]:
+    def drain(
+        self,
+        chat_id: Any,
+        *,
+        session_id: str | None = None,
+        mode: SteeringMode | None = None,
+    ) -> list[SteeringMessage]:
         with self._lock:
             queue = self._queues.get(chat_id)
             if not queue:
@@ -42,7 +63,7 @@ class SteeringQueue:
             matched: list[SteeringMessage] = []
             remaining: deque[SteeringMessage] = deque()
             for item in queue:
-                if item.session_id is None or session_id is None or item.session_id == session_id:
+                if self._matches(item, session_id, mode):
                     matched.append(item)
                 else:
                     remaining.append(item)
@@ -52,16 +73,63 @@ class SteeringQueue:
                 self._queues.pop(chat_id, None)
             return matched
 
-    def has_pending(self, chat_id: Any, *, session_id: str | None = None) -> bool:
+    def has_pending(
+        self,
+        chat_id: Any,
+        *,
+        session_id: str | None = None,
+        mode: SteeringMode | None = None,
+    ) -> bool:
         with self._lock:
             queue = self._queues.get(chat_id)
             if not queue:
                 return False
-            return any(
-                item.session_id is None or session_id is None or item.session_id == session_id
-                for item in queue
-            )
+            return any(self._matches(item, session_id, mode) for item in queue)
 
     def clear(self, chat_id: Any) -> None:
         with self._lock:
             self._queues.pop(chat_id, None)
+
+
+@dataclass(frozen=True)
+class SideExchange:
+    user_text: str
+    assistant_text: str
+    session_id: str | None = None
+    created_at: float = field(default_factory=time.time)
+
+
+class SideExchangeBuffer:
+    """Thread-safe per-chat buffer for out-of-band side Q&A exchanges."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._buffers: dict[Any, list[SideExchange]] = {}
+
+    def append(self, chat_id: Any, item: SideExchange) -> int:
+        with self._lock:
+            buf = self._buffers.setdefault(chat_id, [])
+            buf.append(item)
+            return len(buf)
+
+    def drain(self, chat_id: Any, *, session_id: str | None = None) -> list[SideExchange]:
+        with self._lock:
+            buf = self._buffers.get(chat_id)
+            if not buf:
+                return []
+            matched: list[SideExchange] = []
+            remaining: list[SideExchange] = []
+            for item in buf:
+                if item.session_id is None or session_id is None or item.session_id == session_id:
+                    matched.append(item)
+                else:
+                    remaining.append(item)
+            if remaining:
+                self._buffers[chat_id] = remaining
+            else:
+                self._buffers.pop(chat_id, None)
+            return matched
+
+    def clear(self, chat_id: Any) -> None:
+        with self._lock:
+            self._buffers.pop(chat_id, None)
