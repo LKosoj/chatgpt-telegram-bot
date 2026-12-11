@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import AsyncExitStack
 from typing import Any
 
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -21,6 +22,7 @@ from ..i18n import (
     supported_languages,
 )
 from ..plugins.hooks import SettingsMenuPayload
+from ..session_activity import SessionInUseError
 from ..user_settings import (
     USER_DISABLED_PLUGINS_SETTING,
     USER_DISABLED_SKILLS_SETTING,
@@ -1302,7 +1304,11 @@ class TelegramMenusMixin:
 
                     if not active_session:
                         max_sessions = self.config.get("max_sessions", 5)
-                        await self._dispatch_and_delete_oldest_sessions_for_limit(conversation_key, max_sessions)
+                        try:
+                            await self._dispatch_and_delete_oldest_sessions_for_limit(conversation_key, max_sessions)
+                        except SessionInUseError:
+                            await query.message.reply_text(localized_text("session_limit_busy", self.config["bot_language"]))
+                            return
                         # Если нет активной сессии, создаем новую
                         session_id = await self._db_call(
                             "create_session",
@@ -1692,18 +1698,32 @@ class TelegramMenusMixin:
             return
 
         conversation_key = get_conversation_key(update)
-        conversation_lock = await self._get_conversation_lock(conversation_key)
+        busy_sessions = self._protected_session_ids(conversation_key)
+        action, _, session_id = query.data.removeprefix("session:").partition(":")
+        if action == "delete" and session_id in busy_sessions:
+            await query.message.reply_text(localized_text("session_delete_busy", self.config["bot_language"]))
+            return
+        create_while_running = False
         try:
-            async with conversation_lock:
+            async with AsyncExitStack() as locks:
+                if action == "new":
+                    menu_lock = await self._get_conversation_lock(("session:new", conversation_key))
+                    await locks.enter_async_context(menu_lock)
+                    create_while_running = bool(self._protected_session_ids(conversation_key))
+                if not create_while_running:
+                    conversation_lock = await self._get_conversation_lock(conversation_key)
+                    await locks.enter_async_context(conversation_lock)
                 return await self._handle_session_callback_locked(
                     update,
                     context,
                     query,
                     conversation_key,
+                    create_while_running=create_while_running,
                 )
         finally:
             # Why: steering, принятый пока кнопка держала лок, иначе остался бы в очереди.
-            await self._flush_steering_to_buffer(update.effective_chat.id)
+            if not create_while_running:
+                await self._flush_steering_to_buffer(update.effective_chat.id)
 
     def _configured_openai_models(self) -> list[str]:
         get_model_choices = getattr(self.openai, "get_model_choices", None)
@@ -1749,6 +1769,8 @@ class TelegramMenusMixin:
         context: ContextTypes.DEFAULT_TYPE,
         query,
         conversation_key,
+        *,
+        create_while_running: bool = False,
     ):
         data = query.data.split(":")
         action = data[1]
@@ -1840,12 +1862,14 @@ class TelegramMenusMixin:
                     )
                     return
 
-                # Сбрасываем историю чата для новой сессии
-                await self.openai.reset_chat_history(
-                    chat_id=conversation_key,
-                    content="",
-                    session_id=session_id,
-                )
+                # Новая запись уже содержит начальную историю. Текущий запрос
+                # должен сохранить свой контекст до завершения.
+                if not create_while_running:
+                    await self.openai.reset_chat_history(
+                        chat_id=conversation_key,
+                        content="",
+                        session_id=session_id,
+                    )
                 await self.reset(update, context)  # Обновляем список сессий
 
             elif action == "switch":
@@ -1867,6 +1891,8 @@ class TelegramMenusMixin:
             elif action == "delete":
                 # Удаляем сессию
                 session_id = data[2]
+                if session_id in self._protected_session_ids(conversation_key):
+                    raise SessionInUseError("The session is in use")
                 await self._dispatch_session_before_delete(conversation_key, session_id)
                 await self._db_call("delete_session", conversation_key, session_id, default_model=self._default_model())
                 # Получаем контекст активной сессии
@@ -1939,6 +1965,9 @@ class TelegramMenusMixin:
 
                 # Возвращаемся к списку сессий
                 await self.reset(update, context)
+        except SessionInUseError:
+            key = "session_delete_busy" if action == "delete" else "session_limit_busy"
+            await query.message.reply_text(localized_text(key, self.config["bot_language"]))
         except Exception as e:
             logger.error("Error in handle_session_callback error=%s", log_exception_shape(e))
             await query.edit_message_text(

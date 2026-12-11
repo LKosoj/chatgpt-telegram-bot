@@ -9,6 +9,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..conversation_key import get_conversation_key
+from ..session_activity import forget_session, protected_session_ids, remember_session
 from ..steering import SteeringMessage, SteeringMode, SteeringQueue
 from ..utils import is_group_chat, log_exception_shape
 
@@ -26,7 +27,6 @@ class MessageBufferMixin:
     media_group_buffer: dict[tuple, dict[str, Any]]
     media_group_lock: asyncio.Lock
     media_group_timeout: float
-    _inflight_session_ids: dict[int, dict[str, int]]
 
     async def _queue_vision_media_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.message
@@ -333,34 +333,14 @@ class MessageBufferMixin:
             return True, cleaned
         return False, ""
 
-    def _ensure_inflight_session_ids(self) -> dict:
-        if not hasattr(self, "_inflight_session_ids"):
-            self._inflight_session_ids = {}
-        return self._inflight_session_ids
-
     def _protected_session_ids(self, conversation_key) -> set:
-        return set(self._ensure_inflight_session_ids().get(conversation_key, {}).keys())
+        return protected_session_ids(conversation_key)
 
     def _remember_inflight_session(self, conversation_key, session_id: str | None) -> None:
-        if not session_id:
-            return
-        sessions = self._ensure_inflight_session_ids().setdefault(conversation_key, {})
-        sessions[session_id] = sessions.get(session_id, 0) + 1
+        remember_session(conversation_key, session_id)
 
     def _forget_inflight_session(self, conversation_key, session_id: str | None) -> None:
-        if not session_id:
-            return
-        inflight_sessions = self._ensure_inflight_session_ids()
-        sessions = inflight_sessions.get(conversation_key)
-        if not sessions or session_id not in sessions:
-            return
-        remaining = sessions[session_id] - 1
-        if remaining > 0:
-            sessions[session_id] = remaining
-            return
-        sessions.pop(session_id, None)
-        if not sessions:
-            inflight_sessions.pop(conversation_key, None)
+        forget_session(conversation_key, session_id)
 
     async def _delayed_process_buffer(self, chat_id: int):
         """

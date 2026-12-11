@@ -12,7 +12,7 @@ import sys
 import weakref
 import warnings
 from collections import OrderedDict
-from contextlib import nullcontext
+from contextlib import AsyncExitStack, nullcontext
 from typing import Any, Dict, cast
 import httpx
 
@@ -58,6 +58,7 @@ from .session_files import (
 )
 from .conversation_key import get_conversation_key
 from .request_context import RequestContext
+from .session_activity import SessionInUseError
 from .steering_router import SteeringDecision
 from .tool_result import direct_result_payload, json_dict
 from .user_settings import USER_LANGUAGE_SETTING
@@ -186,7 +187,6 @@ class ChatGPTTelegramBot(
         # Добавляем словарь для буферизации сообщений
         self.message_buffer: dict[int, dict[str, Any]] = {}
         self._buffer_wakeup_event: asyncio.Event | None = None
-        self._inflight_session_ids: dict[int, dict[str, int]] = {}
         # Добавляем время ожидания для буфера (в секундах)
         self.buffer_timeout = 1.0
 
@@ -1145,12 +1145,17 @@ class ChatGPTTelegramBot(
         max_sessions: int,
         exclude_session_ids: list[str] | None = None,
     ) -> None:
+        protected = self._protected_session_ids(user_id)
+        excluded = sorted(protected.union(exclude_session_ids or ()))
         session_ids = await self._db_call(
             "get_oldest_session_ids_for_limit",
             user_id,
             max_sessions=max_sessions,
-            exclude_session_ids=exclude_session_ids,
+            exclude_session_ids=excluded or None,
         )
+        total = await self._db_call("count_user_sessions", user_id)
+        if total - len(session_ids) >= max_sessions:
+            raise SessionInUseError("Session limit reached while requests are running")
         if not session_ids:
             return
         for session_id in session_ids:
@@ -1555,9 +1560,11 @@ class ChatGPTTelegramBot(
         conversation_key = get_conversation_key(update)
 
         async def _generate():
+            session_id = None
             try:
                 user_id = message.from_user.id
                 session_id = await self._ensure_active_session_id(conversation_key)
+                self._remember_inflight_session(conversation_key, session_id)
 
                 image_url, image_size = await self.openai.generate_image(prompt=image_query)
 
@@ -1674,6 +1681,8 @@ class ChatGPTTelegramBot(
                     text=f"{localized_text('image_fail', self.config['bot_language'])}: {escape_markdown(str(e))}",
                     parse_mode=constants.ParseMode.MARKDOWN
                 )
+            finally:
+                self._forget_inflight_session(conversation_key, session_id)
 
         conversation_lock = await self._get_conversation_lock(conversation_key)
         try:
@@ -2872,9 +2881,10 @@ class ChatGPTTelegramBot(
         conversation_key = get_conversation_key(update)
         lock_key = conversation_lock_key or conversation_key
         conversation_lock = await self._get_conversation_lock(lock_key)
-        async with conversation_lock:
+        async with conversation_lock, AsyncExitStack() as activity:
             pinned_session_id = await self._pinned_session_id(conversation_key, session_id)
             self._remember_inflight_session(conversation_key, pinned_session_id)
+            activity.callback(self._forget_inflight_session, conversation_key, pinned_session_id)
             if callable(on_turn_start):
                 on_turn_start()
 
@@ -2988,7 +2998,6 @@ class ChatGPTTelegramBot(
                 completed = True
                 return result
             finally:
-                self._forget_inflight_session(conversation_key, pinned_session_id)
                 flush_chat_id = getattr(getattr(update, 'effective_chat', None), 'id', None)
                 state_scope = (
                     self.openai.chat_state_scope(conversation_state_key)
@@ -3877,7 +3886,6 @@ class ChatGPTTelegramBot(
 
                 async def _run_gpt_callback():
                     nonlocal total_tokens
-                    inline_session_id = await self._pinned_session_id(user_id, None)
                     request_context = RequestContext(chat_id=user_id, user_id=user_id, session_id=inline_session_id)
                     await self._dispatch_session_reset(user_id, user_id, reason="request_start", session_id=inline_session_id)
 
@@ -3988,7 +3996,10 @@ class ChatGPTTelegramBot(
                 conversation_key = get_conversation_key(update)
                 conversation_lock = await self._get_conversation_lock(conversation_key)
                 try:
-                    async with conversation_lock:
+                    async with conversation_lock, AsyncExitStack() as activity:
+                        inline_session_id = await self._pinned_session_id(user_id, None)
+                        self._remember_inflight_session(conversation_key, inline_session_id)
+                        activity.callback(self._forget_inflight_session, conversation_key, inline_session_id)
                         await _run_gpt_callback()
                 finally:
                     if isinstance(conversation_key, int) and not isinstance(conversation_key, bool):

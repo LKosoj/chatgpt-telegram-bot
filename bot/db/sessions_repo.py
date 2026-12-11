@@ -13,6 +13,7 @@ from typing import Any, Dict, List, NamedTuple, Optional
 import yaml
 
 from ..session_files import cleanup_session_files_dir
+from ..session_activity import SessionInUseError, protected_session_ids, session_activity_lock
 from .connection import _first_openai_model_from_env
 
 logger = logging.getLogger("bot.database")
@@ -471,7 +472,9 @@ class SessionsRepositoryMixin:
         if to_delete <= 0:
             return []
 
-        excluded = [session_id for session_id in (exclude_session_ids or []) if session_id]
+        excluded = sorted(protected_session_ids(user_id).union(
+            session_id for session_id in (exclude_session_ids or []) if session_id
+        ))
         exclude_clause = ""
         params: List[Any] = [user_id]
         if excluded:
@@ -518,7 +521,9 @@ class SessionsRepositoryMixin:
             return True
         try:
             owned_session_ids: List[str] = []
-            with self.transaction() as conn:  # type: ignore[attr-defined]
+            with self.transaction() as conn, session_activity_lock:  # type: ignore[attr-defined]
+                if protected_session_ids(user_id).intersection(session_ids):
+                    raise SessionInUseError("A session selected for deletion is in use")
                 cursor = conn.cursor()
                 placeholders = ",".join("?" for _ in session_ids)
                 cursor.execute(
@@ -586,7 +591,7 @@ class SessionsRepositoryMixin:
             model = self._resolve_default_model(default_model, openai_helper)
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
 
-            with self.transaction() as conn:  # type: ignore[attr-defined]
+            with self.transaction() as conn, session_activity_lock:  # type: ignore[attr-defined]
                 cursor = conn.cursor()
                 self._ensure_user(cursor, user_id)  # type: ignore[attr-defined]
                 cursor.execute(
@@ -614,11 +619,17 @@ class SessionsRepositoryMixin:
                 if prune_old_sessions:
                     # Plugin subscribers receive ``on_session_before_delete`` from
                     # the bot before ``create_session`` is invoked; here we just prune.
-                    for old_session_id in self._oldest_session_ids_for_limit(
+                    oldest = self._oldest_session_ids_for_limit(
                         cursor,
                         user_id,
                         max_sessions=max_sessions,
-                    ):
+                    )
+                    if protected_session_ids(user_id):
+                        cursor.execute("SELECT COUNT(*) FROM conversation_context WHERE user_id = ?", (user_id,))
+                        total = cursor.fetchone()[0]
+                        if total - len(oldest) >= self._coerce_max_sessions_limit(max_sessions):
+                            raise SessionInUseError("Session limit reached while requests are running")
+                    for old_session_id in oldest:
                         cursor.execute(
                             "DELETE FROM session_files WHERE session_id = ?",
                             (old_session_id,),
@@ -667,6 +678,8 @@ class SessionsRepositoryMixin:
             logger.info(f"Создана сессия {new_session_id} для пользователя {user_id}")
             return new_session_id
 
+        except SessionInUseError:
+            raise
         except Exception as e:
             logger.error(f"Ошибка при создании сессии: {e}", exc_info=True)
             return None
@@ -769,7 +782,9 @@ class SessionsRepositoryMixin:
             # switch_active_session/list_user_sessions переиспользуют её через
             # reentrant get_connection(); это закрывает гонку, при которой
             # параллельная корутина видит промежуточное «активной сессии нет».
-            with self.transaction() as conn:  # type: ignore[attr-defined]
+            with self.transaction() as conn, session_activity_lock:  # type: ignore[attr-defined]
+                if session_id in protected_session_ids(user_id):
+                    raise SessionInUseError("The session is in use")
                 cursor = conn.cursor()
                 cursor.execute(
                     "SELECT 1 FROM conversation_context WHERE user_id = ? AND session_id = ? LIMIT 1",
@@ -820,6 +835,8 @@ class SessionsRepositoryMixin:
 
             self._cleanup_session_files_dirs([session_id])
 
+        except SessionInUseError:
+            raise
         except Exception as e:
             logger.error(f"Ошибка удаления сессии: {e}", exc_info=True)
             raise

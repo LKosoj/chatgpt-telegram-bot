@@ -13,6 +13,7 @@ from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
 from ...agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
+from ...session_activity import forget_session, remember_session
 from ...i18n import localized_text
 from ...request_context import RequestContext
 from ...utils import compute_scope_key, get_thread_id, message_text
@@ -575,12 +576,15 @@ class _BackgroundRunsMixin:
         job["status"] = "running"
         job["started_at"] = int(time.time())
         self._save_background_jobs()
+        chat_id = int(job["chat_id"])
+        session_id = None
         try:
             helper = getattr(self, "openai", None)
             if not helper or not hasattr(helper, "get_chat_response"):
                 raise RuntimeError("OpenAI helper is not available for background jobs")
             # Сессию закрепляем до запуска: и инструменты, и доставка файлов видят одну и ту же
-            session_id = await resolve_delivery_session_id(helper, int(job["chat_id"]))
+            session_id = await resolve_delivery_session_id(helper, chat_id)
+            remember_session(chat_id, session_id)
             request_context = RequestContext(
                 chat_id=int(job["chat_id"]),
                 user_id=int(job["user_id"]),
@@ -635,6 +639,8 @@ class _BackgroundRunsMixin:
                 message_thread_id=job.get("message_thread_id"),
                 config=getattr(locals().get("helper"), "config", None),
             )
+        finally:
+            forget_session(chat_id, session_id)
 
     @staticmethod
     def _background_result_preview(response: Any) -> str:
@@ -973,6 +979,8 @@ class _BackgroundRunsMixin:
         if not row:
             return
         await self._append_goal_event(run_id, "started", "Goal run started", {})
+        chat_id = int(row["chat_id"])
+        session_id = None
         try:
             helper = getattr(self, "openai", None)
             if not helper or not hasattr(helper, "get_chat_response"):
@@ -981,7 +989,8 @@ class _BackgroundRunsMixin:
             definition = json.loads(row.get("definition_of_done") or "{}")
             prompt = self._goal_run_prompt(str(row.get("prompt") or ""), definition, limits)
             bot = getattr(application, "bot", None) if application is not None else None
-            session_id = await resolve_delivery_session_id(helper, int(row["chat_id"]))
+            session_id = await resolve_delivery_session_id(helper, chat_id)
+            remember_session(chat_id, session_id)
             max_runtime_seconds = int(
                 limits.get("max_runtime_seconds") or GOAL_RUN_DEFAULT_LIMITS["max_runtime_seconds"]
             )
@@ -1041,6 +1050,8 @@ class _BackgroundRunsMixin:
         except Exception as exc:
             logging.exception("Goal run %s failed", run_id)
             await self._finish_goal_run(run_id, "failed", error=str(exc))
+        finally:
+            forget_session(chat_id, session_id)
 
     async def _finish_goal_run(
         self,

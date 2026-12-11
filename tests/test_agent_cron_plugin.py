@@ -16,6 +16,7 @@ if importlib.util.find_spec("markdown2") is None:
 from bot.database import Database
 from bot.plugins.agent_cron import AgentCronPlugin
 from bot.plugins.db_handle import DbHandle
+from bot.session_activity import protected_session_ids
 
 
 @pytest.fixture()
@@ -487,9 +488,17 @@ async def _run_session_job(tmp_path, cron_db, helper, bot):
 async def test_run_job_delivers_session_file_from_active_session(tmp_path, cron_db):
     helper = _SessionHelper(tmp_path, "sess-1")
     bot = _DocBot()
+    send_document = bot.send_document
+
+    async def send_with_protection(**kwargs):
+        assert protected_session_ids(100) == {"sess-1"}
+        return await send_document(**kwargs)
+
+    bot.send_document = send_with_protection
 
     await _run_session_job(tmp_path, cron_db, helper, bot)
 
+    assert not protected_session_ids(100)
     assert len(bot.documents) == 1
     assert bot.documents[0]["allow_sending_without_reply"] is True
     assert not any("unavailable" in m["text"] for m in bot.messages)

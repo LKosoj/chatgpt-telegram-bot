@@ -59,6 +59,7 @@ class FakeCallbackMessage:
         self.chat_id = chat_id
         self.message_id = 55
         self.delete = AsyncMock()
+        self.reply_text = AsyncMock()
         self.reply_document = AsyncMock()
 
 
@@ -91,6 +92,7 @@ def _with_async_db_facade(db):
         "switch_active_session",
         "delete_session",
         "get_oldest_session_ids_for_limit",
+        "count_user_sessions",
         "delete_sessions_by_ids",
         "save_conversation_context",
         "get_active_session_id",
@@ -110,6 +112,7 @@ def _make_db(active_sessions=None):
         switch_active_session=MagicMock(),
         delete_session=MagicMock(),
         get_oldest_session_ids_for_limit=MagicMock(return_value=[]),
+        count_user_sessions=MagicMock(return_value=len(active_sessions or [])),
         delete_sessions_by_ids=MagicMock(return_value=True),
         save_conversation_context=MagicMock(),
         get_active_session_id=MagicMock(return_value="session-active"),
@@ -525,6 +528,70 @@ async def test_group_session_new_prunes_old_sessions_after_hindsight_enqueue():
         content='',
         session_id="session-new",
     )
+
+
+@pytest.mark.asyncio
+async def test_busy_session_delete_replies_without_waiting_for_the_conversation_lock():
+    bot = _make_bot()
+    bot.config["bot_language"] = "ru"
+    update = _group_update("session:delete:session-active")
+    owner = update.effective_chat.id
+    lock = await bot._get_conversation_lock(owner)
+
+    async with lock:
+        bot._remember_inflight_session(owner, "session-active")
+        try:
+            await asyncio.wait_for(bot.handle_session_callback(update, _make_context()), timeout=1)
+        finally:
+            bot._forget_inflight_session(owner, "session-active")
+
+    notice = update.callback_query.message.reply_text.call_args.args[0]
+    assert "Дождитесь завершения, остановите запрос или создайте новую сессию" in notice
+    bot._dispatch_session_before_delete.assert_not_awaited()
+    bot.db.delete_session.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_new_session_can_be_created_while_another_session_runs():
+    bot = _make_bot()
+    update = _group_update("session:new")
+    owner = update.effective_chat.id
+    lock = await bot._get_conversation_lock(owner)
+
+    async with lock:
+        bot._remember_inflight_session(owner, "session-active")
+        try:
+            await asyncio.wait_for(bot.handle_session_callback(update, _make_context()), timeout=1)
+        finally:
+            bot._forget_inflight_session(owner, "session-active")
+
+    bot.db.create_session.assert_called_once()
+    bot.openai.reset_chat_history.assert_not_awaited()
+    bot.reset.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_new_session_at_limit_excludes_busy_session_and_explains_what_to_do():
+    bot = _make_bot()
+    bot.config.update(bot_language="ru", max_sessions=1)
+    bot.db.count_user_sessions.return_value = 1
+    bot._dispatch_and_delete_oldest_sessions_for_limit = (
+        ChatGPTTelegramBot._dispatch_and_delete_oldest_sessions_for_limit.__get__(bot)
+    )
+    update = _group_update("session:new")
+    owner = update.effective_chat.id
+    bot._remember_inflight_session(owner, "session-active")
+    try:
+        await bot.handle_session_callback(update, _make_context())
+    finally:
+        bot._forget_inflight_session(owner, "session-active")
+
+    bot.db.get_oldest_session_ids_for_limit.assert_called_once_with(
+        owner, max_sessions=1, exclude_session_ids=["session-active"],
+    )
+    bot.db.delete_sessions_by_ids.assert_not_called()
+    bot.db.create_session.assert_not_called()
+    assert "Достигнут лимит сессий" in update.callback_query.message.reply_text.call_args.args[0]
 
 
 @pytest.mark.asyncio

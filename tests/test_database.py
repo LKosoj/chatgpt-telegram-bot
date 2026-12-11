@@ -15,6 +15,7 @@ from bot.database import (
     Database,
     DatabaseLockTimeoutError,
 )
+from bot.session_activity import SessionInUseError, forget_session, remember_session
 
 
 class DummyOpenAI:
@@ -905,6 +906,40 @@ def test_oldest_session_excludes_protected_session_ids(db):
     )
 
     assert oldest == [session_ids[1], session_ids[2]]
+
+
+def test_busy_session_survives_manual_delete_and_automatic_pruning(db):
+    busy = db.create_session(1)
+    idle = db.create_session(1)
+    busy_file = db.register_session_file(busy, 1, 1, "image", "generated")
+    remember_session(1, busy)
+    try:
+        with pytest.raises(SessionInUseError):
+            db.delete_session(1, busy)
+        with pytest.raises(SessionInUseError):
+            db.delete_sessions_by_ids(1, [busy, idle])
+        assert db.get_conversation_context(1, idle).session_id == idle
+        fresh = db.create_session(1, max_sessions=2)
+        assert db.get_conversation_context(1, idle).session_id is None
+        assert db.get_active_session_id(1) == fresh
+        assert db.get_session_file_by_short_id(busy, busy_file["short_id"])
+    finally:
+        forget_session(1, busy)
+
+    db.delete_session(1, busy)
+    assert db.get_conversation_context(1, busy).session_id is None
+
+
+def test_create_session_at_limit_fails_when_all_sessions_are_busy(db):
+    busy = db.create_session(1, max_sessions=1)
+    remember_session(1, busy)
+    try:
+        with pytest.raises(SessionInUseError):
+            db.create_session(1, max_sessions=1)
+        assert db.get_active_session_id(1) == busy
+        assert db.count_user_sessions(1) == 1
+    finally:
+        forget_session(1, busy)
 
 
 # ---------------------------------------------------------------------------
