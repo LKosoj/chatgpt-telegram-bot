@@ -66,10 +66,13 @@ ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
         1, "per-chat state-key resolution, via getattr(), :247 (module-level helper, not "
         "the helper.conversations.setdefault touch this used to guard)"),
     ("bot/openai_tool_handler.py", "_mutable_history"): (
-        1, "T11: live-history append for tool-result recording, :254 -- replaces the old "
-        "direct helper.conversations.setdefault(...) mutation"),
+        2, "T11: live-history append for tool-result recording, _conversation_messages -- replaces "
+        "the old direct helper.conversations.setdefault(...) mutation; plus the tool-loop "
+        "compaction read, _live_conversation_history"),
     ("bot/openai_tool_handler.py", "conversations"): (
-        1, "T11: read-only logging snapshot left as-is, :1712 (see module docstring)"),
+        2, "T11: read-only mode lookup, _resolve_chat_mode; plus the stub fallback of "
+        "_live_conversation_history (tested by "
+        "test_maybe_compact_tool_loop_history_stub_fallback_and_bool_config_guards)"),
     ("bot/openai_tool_handler.py", "_uses_structured_tool_history"): (
         1, "history-shape detection, via getattr(), :1374"),
     ("bot/openai_tool_handler.py", "_add_assistant_tool_calls_to_history"): (
@@ -78,6 +81,10 @@ ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
         1, "direct-result deferral flag, via getattr(), :1384"),
     ("bot/openai_tool_handler.py", "_add_function_call_to_history"): (
         2, "tool-result history append, :1396/:1404"),
+    ("bot/openai_tool_handler.py", "_compact_tool_message_content"): (
+        1, "tool-loop compaction of old tool outputs, via getattr(), _maybe_compact_tool_loop_history"),
+    ("bot/openai_tool_handler.py", "_context_window"): (
+        1, "tool-loop meter context window, via getattr(), _resolve_meter_context_window"),
 }
 
 

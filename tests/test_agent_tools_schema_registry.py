@@ -42,6 +42,8 @@ def test_register_plugin_schemas_creates_agent_plan_tables(tmp_path, monkeypatch
         assert "agent_goal_runs" in names
         assert "agent_goal_run_events" in names
         assert "agent_skill_reflections" in names
+        assert "agent_pending_questions" in names
+        assert "agent_environment_issues" in names
         with db.get_connection() as conn:
             idxs = {r[0] for r in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='index'"
@@ -56,7 +58,7 @@ def test_register_schema_returns_ddl_without_initialize():
     # bare — no initialize called
     stmts = plugin.register_schema()
     assert isinstance(stmts, list)
-    assert len(stmts) == 13
+    assert len(stmts) == 15
     assert all("IF NOT EXISTS" in stmt for stmt in stmts)
     # plugin state untouched
     assert getattr(plugin, "db", None) is None

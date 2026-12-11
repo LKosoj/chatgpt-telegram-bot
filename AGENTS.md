@@ -135,7 +135,18 @@ There are four kinds of hooks, each with a different dispatch policy:
    **sequentially**. Active slots in tree: `auto_mode_priority` (auto-mode prompt prefix,
    `bot/openai_helper.py:4648-4650`), `stats_block` (`/stats` extra blocks,
    `bot/telegram_bot.py:1649-1653`), `settings_menu_buttons` (extra settings-menu button rows,
-   `bot/telegram_bot.py:1953-1957` — only consumer of `collect_objects`). Each plugin's
+   `bot/telegram_bot.py:1953-1957`, via `collect_objects`), `side_task` (`collect_objects`,
+   `SideTaskPayload`: a mid-run message classified as `side_task` by `bot/steering_router.py`;
+   a plugin returns an async no-arg runner that does the work and returns the answer text, or a
+   `final` direct_result when it has files — in tree `agent_tools` runs one subagent on a history
+   excerpt and turns its `published` files into artifacts,
+   `bot/plugins/agent_tools/subagents.py:368`; `_handle_side_task`, `bot/telegram_bot.py:2727`,
+   sends the answer as a side exchange (files through `send_agent_response`, so they become
+   session files, and the history gets `[name: F#]` references) or falls back to `steer` when no
+   plugin offers a runner;
+   the run is registered as a turn with `side_task=True` — own stop button, skipped by
+   `_find_active_turn_for_chat`, cancelled by the main turn's stop button and by `interrupt`).
+   Each plugin's
    `contribute_prompt_fragment(slot, payload)` returns a string fragment (for
    `collect_fragments`) or an arbitrary object (for `collect_objects`) or `None`. Skipped
    on exception. Caller decides composition (e.g. `"\n\n".join(...)`).

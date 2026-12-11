@@ -4093,7 +4093,7 @@ async def test_subagent_trims_oldest_tool_outputs_when_exceeding_context_budget(
     assert tool_messages[1]["content"] == "N" * 2400
 
 
-def test_subagent_blocked_functions_include_side_effect_tools():
+def test_subagent_blocked_functions_include_side_effect_tools(tmp_path):
     from bot.plugin_manager import PluginManager
     from bot.plugins.agent_tools import SUBAGENT_BLOCKED_FUNCTIONS
 
@@ -4106,7 +4106,8 @@ def test_subagent_blocked_functions_include_side_effect_tools():
     }
     assert expected_blocked.issubset(SUBAGENT_BLOCKED_FUNCTIONS)
 
-    manager = PluginManager(config={"plugins": []})
+    # Пустой каталог: реальные плагины не нужны, а их загрузка перезаписывает пакеты в sys.modules
+    manager = PluginManager(config={"plugins": []}, plugins_directory=str(tmp_path))
     all_tool_names = sorted(expected_blocked) + ["reminders.list_reminders"]
     manager.get_functions_specs = lambda helper, model, allowed: [
         {

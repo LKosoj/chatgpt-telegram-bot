@@ -4451,6 +4451,8 @@ class OpenAIHelper:
                 'steering_router_timeout_seconds',
                 DEFAULT_STEERING_ROUTER_TIMEOUT_SECONDS,
             ),
+            gateway_client=getattr(self, 'gateway_client', None),
+            decisions_model=config.get('tool_router_model') or None,
         )
 
     def _get_side_exchange_buffer(self) -> SideExchangeBuffer:
@@ -4627,20 +4629,14 @@ class OpenAIHelper:
         ]
 
         try:
-            if getattr(self, "_provider", None) is not None or "chat_completion" in self.__dict__:
-                response = await self.chat_completion(
-                    model=model_to_use,
-                    messages=messages,
-                    stream=False,
-                    kind="side_question",
-                    usage_user_id=user_id,
-                    usage_source="chat",
-                )
-            else:
-                response = await self.client.chat.completions.create(
-                    model=model_to_use,
-                    messages=messages,
-                )
+            response = await self.chat_completion(
+                model=model_to_use,
+                messages=messages,
+                stream=False,
+                kind="side_question",
+                usage_user_id=user_id,
+                usage_source="chat",
+            )
         except Exception as exc:
             logger.warning(
                 "Side question completion failed for chat_id=%s: %s",

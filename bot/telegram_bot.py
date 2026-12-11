@@ -48,9 +48,10 @@ from .telegram_rich import (
 from .telegram_stream import advance_overflow_chunk, retry_after_seconds, stream_to_telegram
 from .openai_helper import OpenAIHelper
 from .chat_modes_registry import ChatModesRegistry
-from .plugins.hooks import AssistantResponsePayload, HookEvent, SessionBeforeDeletePayload, SessionResetPayload, StatsBlockPayload, UserMessagePayload
+from .plugins.hooks import AssistantResponsePayload, HookEvent, SessionBeforeDeletePayload, SessionResetPayload, SideTaskPayload, StatsBlockPayload, UserMessagePayload
 from .i18n import DEFAULT_LANGUAGE, is_auto_language, localized_text, normalize_language, set_current_language
 from .database import Database
+from .agent_delivery import send_agent_response
 from .session_files import (
     finalize_direct_result_session_files,
     prepare_direct_result_session_files,
@@ -525,6 +526,7 @@ class ChatGPTTelegramBot(
         conversation_key: Any,
         task: asyncio.Task | None = None,
         original_prompt: str = "",
+        side_task: bool = False,
     ) -> tuple[str, dict[str, Any]]:
         registry = getattr(self, "_active_turn_tasks", None)
         if registry is None:
@@ -549,6 +551,7 @@ class ChatGPTTelegramBot(
             "cancelled": False,
             "busy_status": None,
             "original_prompt": original_prompt,
+            "side_task": side_task,
         }
         registry[turn_id] = entry
         return turn_id, entry
@@ -567,13 +570,24 @@ class ChatGPTTelegramBot(
         for turn_id, entry in reversed(list(registry.items())):
             if entry.get("chat_id") != chat_id:
                 continue
-            if entry.get("cancelled"):
+            if entry.get("cancelled") or entry.get("side_task"):
                 continue
             task = entry.get("task")
             if task is not None and task.done():
                 continue
             return turn_id, entry
         return None
+
+    def _cancel_side_tasks_for_chat(self, chat_id: int) -> int:
+        """Останавливает отдельные задачи чата: общая остановка работы касается и их."""
+        registry = getattr(self, "_active_turn_tasks", None) or {}
+        cancelled = 0
+        for entry in list(registry.values()):
+            if not entry.get("side_task") or entry.get("cancelled") or entry.get("chat_id") != chat_id:
+                continue
+            self._cancel_turn_entry(entry, clear_steering=False)
+            cancelled += 1
+        return cancelled
 
     def _is_active_turn_in_tool_step(self, chat_id: int) -> bool:
         is_active = getattr(getattr(self, "openai", None), "is_tool_batch_active", None)
@@ -675,6 +689,8 @@ class ChatGPTTelegramBot(
             return
 
         self._cancel_turn_entry(entry, clear_steering=True, detach_busy_status=True)
+        if not entry.get("side_task"):
+            self._cancel_side_tasks_for_chat(entry["chat_id"])
 
         try:
             await query.answer("⏹️ Останавливаю...")
@@ -2518,10 +2534,7 @@ class ChatGPTTelegramBot(
         if not callable(classify_fn):
             return False
         if getattr(classify_fn, "__func__", None) is OpenAIHelper.classify_mid_run_message:
-            if (
-                getattr(self.openai, "client", None) is None
-                and getattr(self.openai, "_provider", None) is None
-            ):
+            if getattr(self.openai, "client", None) is None:
                 return False
         return True
 
@@ -2578,6 +2591,30 @@ class ChatGPTTelegramBot(
                     log_exception_shape(exc),
                 )
 
+        await self._deliver_side_answer(
+            chat_id=chat_id,
+            conversation_key=conversation_key,
+            session_id=session_id,
+            question=question,
+            answer=answer,
+            update=update,
+            message_id=message_id,
+            fail_text_key="chat_fail",
+        )
+
+    async def _deliver_side_answer(
+        self,
+        *,
+        chat_id: int,
+        conversation_key: Any,
+        session_id: str | None,
+        question: str,
+        answer: str,
+        update: Update,
+        message_id: int | None,
+        fail_text_key: str,
+    ) -> None:
+        """Отправляет ответ побочной ветки и откладывает его запись в историю до освобождения сессии."""
         target_message = getattr(update, "effective_message", None) or getattr(update, "message", None)
         thread_id = get_thread_id(update)
         if not answer:
@@ -2586,7 +2623,7 @@ class ChatGPTTelegramBot(
                     await target_message.reply_text(
                         message_thread_id=thread_id,
                         reply_to_message_id=message_id,
-                        text=localized_text("chat_fail", self.config.get("bot_language", "en")),
+                        text=localized_text(fail_text_key, self.config.get("bot_language", "en")),
                     )
                 except Exception as exc:
                     logger.warning(
@@ -2632,6 +2669,26 @@ class ChatGPTTelegramBot(
                             log_exception_shape(fallback_exc),
                         )
 
+        await self._record_side_exchange(
+            chat_id=chat_id,
+            conversation_key=conversation_key,
+            session_id=session_id,
+            question=question,
+            answer=answer,
+            update=update,
+        )
+
+    async def _record_side_exchange(
+        self,
+        *,
+        chat_id: int,
+        conversation_key: Any,
+        session_id: str | None,
+        question: str,
+        answer: str,
+        update: Update,
+    ) -> None:
+        """Запись побочного обмена в историю — сразу, если сессия свободна, иначе после основной задачи."""
         append_fn = getattr(getattr(self, "openai", None), "append_side_exchange", None)
         if callable(append_fn):
             try:
@@ -2664,6 +2721,224 @@ class ChatGPTTelegramBot(
                     log_exception_shape(exc),
                 )
 
+    async def _handle_side_task(
+        self,
+        *,
+        chat_id: int,
+        conversation_key: Any,
+        user_id: int | None,
+        session_id: str | None,
+        task: str,
+        raw_text: str,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        message_id: int | None,
+        message_timestamp: float | None,
+    ) -> None:
+        """Отдельная задача во время работы агента: исполнителя даёт плагин через слот `side_task`."""
+        plugin_manager = getattr(getattr(self, "openai", None), "plugin_manager", None)
+        runner = None
+        collect_objects = getattr(plugin_manager, "collect_objects", None)
+        if callable(collect_objects):
+            payload = SideTaskPayload(
+                chat_id=chat_id,
+                user_id=user_id,
+                session_id=session_id,
+                message_id=message_id,
+                task=task,
+            )
+            try:
+                runners = await collect_objects("side_task", payload, user_id=user_id)
+            except Exception as exc:
+                logger.warning(
+                    "Side task runner lookup failed for chat_id=%s: %s",
+                    chat_id,
+                    log_exception_shape(exc),
+                )
+                runners = []
+            runner = next((item for item in runners if callable(item)), None)
+
+        target_message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+        if runner is None:
+            # Исполнителя нет (плагин выключен или не разрешён в режиме) — обрабатываем как уточнение.
+            async with self.buffer_lock:
+                self._enqueue_steering_message(
+                    chat_id=chat_id,
+                    text=task,
+                    raw_text=raw_text,
+                    user_id=user_id,
+                    session_id=session_id,
+                    update=update,
+                    context=context,
+                    message_id=message_id,
+                    message_timestamp=message_timestamp,
+                    mode="steer",
+                )
+                still_running = self._is_message_processing_locked(chat_id, update)
+            if not still_running:
+                await self._flush_steering_to_buffer(chat_id)
+            elif target_message is not None:
+                await target_message.reply_text(
+                    message_thread_id=get_thread_id(update),
+                    reply_to_message_id=get_reply_to_message_id(self.config, update),
+                    text=localized_text('steering_message_accepted', self.config['bot_language']),
+                )
+            return
+
+        turn_id, _entry = self._register_active_turn(
+            chat_id=chat_id,
+            user_id=user_id,
+            conversation_key=conversation_key,
+            original_prompt=task,
+            side_task=True,
+        )
+        # Пока отдельная задача работает, её сессию нельзя удалять — как и при основном запросе.
+        self._remember_inflight_session(conversation_key, session_id)
+        ack_message = None
+        answer = ""
+        files_response: dict[str, Any] | None = None
+        try:
+            if target_message is not None:
+                try:
+                    ack_message = await target_message.reply_text(
+                        message_thread_id=get_thread_id(update),
+                        reply_to_message_id=message_id,
+                        text=localized_text('side_task_started', self.config['bot_language']),
+                        reply_markup=InlineKeyboardMarkup(
+                            [[InlineKeyboardButton(text="⏹️ Стоп", callback_data=f"stop_turn:{turn_id}")]]
+                        ),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed to acknowledge side task for chat_id=%s: %s",
+                        chat_id,
+                        log_exception_shape(exc),
+                    )
+            user_settings_scope_async = getattr(plugin_manager, "user_settings_scope_async", None)
+            if callable(user_settings_scope_async):
+                async with user_settings_scope_async(user_id):
+                    raw_answer = await runner()
+            else:
+                raw_answer = await runner()
+            if isinstance(raw_answer, str):
+                answer = raw_answer.strip()
+            elif isinstance(raw_answer, dict) and is_direct_result(raw_answer):
+                files_response = raw_answer
+                answer = str(direct_result_payload(raw_answer).get("text") or "").strip()
+        except asyncio.CancelledError:
+            self._forget_inflight_session(conversation_key, session_id)
+            await self._finish_side_task_ack(ack_message, stopped=True)
+            raise
+        except Exception as exc:
+            logger.warning(
+                "Side task failed for chat_id=%s: %s",
+                chat_id,
+                log_exception_shape(exc),
+            )
+        finally:
+            self._unregister_active_turn(turn_id)
+
+        try:
+            await self._finish_side_task_ack(ack_message, stopped=False)
+            if files_response is not None and await self._send_side_task_files(
+                files_response,
+                chat_id=chat_id,
+                conversation_key=conversation_key,
+                user_id=user_id,
+                session_id=session_id,
+                task=task,
+                answer=answer,
+                update=update,
+                context=context,
+                message_id=message_id,
+            ):
+                return
+            await self._deliver_side_answer(
+                chat_id=chat_id,
+                conversation_key=conversation_key,
+                session_id=session_id,
+                question=task,
+                answer=answer,
+                update=update,
+                message_id=message_id,
+                fail_text_key="side_task_failed",
+            )
+        finally:
+            self._forget_inflight_session(conversation_key, session_id)
+
+    async def _send_side_task_files(
+        self,
+        response: dict[str, Any],
+        *,
+        chat_id: int,
+        conversation_key: Any,
+        user_id: int | None,
+        session_id: str | None,
+        task: str,
+        answer: str,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        message_id: int | None,
+    ) -> bool:
+        """Отправляет файлы отдельной задачи как фоновый результат: с регистрацией в сессии (F#).
+
+        False — отправить не удалось, вызывающий отправит хотя бы текст.
+        """
+        try:
+            await send_agent_response(
+                context.bot,
+                chat_id=chat_id,
+                response=response,
+                reply_to_message_id=message_id,
+                message_thread_id=get_thread_id(update),
+                config=self.config,
+                db=getattr(self, "db", None),
+                session_id=session_id,
+                user_id=user_id,
+                storage_root=self._storage_root(),
+            )
+        except Exception as exc:
+            logger.warning(
+                "Failed to deliver side task files for chat_id=%s: %s",
+                chat_id,
+                log_exception_shape(exc),
+            )
+            return False
+        # В историю — текст и ссылки на файлы сессии, как для изображений в ответе: «[имя: F1]».
+        references = []
+        for artifact in direct_result_payload(response).get("artifacts") or []:
+            if not isinstance(artifact, dict):
+                continue
+            name = os.path.basename(str(artifact.get("value") or "")) or "file"
+            short_id = artifact.get("session_file_short_id")
+            references.append(f"[{name}: {short_id}]" if short_id else f"[{name}]")
+        history_answer = "\n\n".join(part for part in (answer, "\n".join(references)) if part)
+        await self._record_side_exchange(
+            chat_id=chat_id,
+            conversation_key=conversation_key,
+            session_id=session_id,
+            question=task,
+            answer=history_answer,
+            update=update,
+        )
+        return True
+
+    async def _finish_side_task_ack(self, ack_message: Any, *, stopped: bool) -> None:
+        """Убирает кнопку «Стоп» с подтверждения отдельной задачи; при остановке меняет текст."""
+        if ack_message is None:
+            return
+        try:
+            if stopped:
+                await ack_message.edit_text(
+                    text=localized_text('side_task_stopped', self.config['bot_language']),
+                    reply_markup=None,
+                )
+            else:
+                await ack_message.edit_reply_markup(reply_markup=None)
+        except Exception as exc:
+            if not str(exc).startswith("Message is not modified"):
+                logger.warning("Failed to update side task status message error=%s", log_exception_shape(exc))
+
     async def prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
         React to incoming messages and respond accordingly.
@@ -2693,6 +2968,7 @@ class ChatGPTTelegramBot(
         original_prompt = ""
         in_tool_step = False
         side_question_args: dict[str, Any] | None = None
+        side_task_args: dict[str, Any] | None = None
 
         async with self.buffer_lock:
             if self._is_message_processing_locked(chat_id, update):
@@ -2785,6 +3061,19 @@ class ChatGPTTelegramBot(
                         "context": context,
                         "message_id": message_id,
                     }
+                elif action == "side_task":
+                    side_task_args = {
+                        "chat_id": chat_id,
+                        "conversation_key": conversation_key,
+                        "user_id": user_id,
+                        "session_id": active_session_id,
+                        "task": steering_text,
+                        "raw_text": prompt,
+                        "update": update,
+                        "context": context,
+                        "message_id": message_id,
+                        "message_timestamp": self._message_timestamp(update),
+                    }
                 elif action == "queue_next":
                     self._enqueue_steering_message(
                         chat_id=chat_id,
@@ -2814,9 +3103,11 @@ class ChatGPTTelegramBot(
                             mode="steer",
                         )
                         self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
+                        self._cancel_side_tasks_for_chat(chat_id)
                         steering_reply_text = localized_text('steering_redirect_accepted', self.config['bot_language'])
                     else:
                         self._cancel_active_turn_for_chat(chat_id, clear_steering=True)
+                        self._cancel_side_tasks_for_chat(chat_id)
                         self._clear_pending_steering_for_chat(chat_id)
                         steering_reply_text = localized_text('steering_stopped', self.config['bot_language'])
                 else:
@@ -2855,6 +3146,13 @@ class ChatGPTTelegramBot(
             self._track_task(
                 self._handle_side_question(**side_question_args),
                 name=f"side_question_{chat_id}_{message_id}",
+            )
+            return
+
+        if side_task_args is not None:
+            self._track_task(
+                self._handle_side_task(**side_task_args),
+                name=f"side_task_{chat_id}_{message_id}",
             )
             return
 

@@ -107,6 +107,22 @@ class SettingsMenuPayload:
 
 
 @dataclass(frozen=True, slots=True)
+class SideTaskPayload:
+    """Слот `side_task`: отдельная задача, присланная во время работы агента.
+
+    Плагин возвращает async-функцию без аргументов, которая выполняет задачу и отдаёт
+    текст результата (пустая строка — неудача) или direct_result вида `final` с файлами,
+    либо None, если не берётся за задачу.
+    """
+
+    chat_id: int
+    user_id: int | None
+    session_id: str | None
+    message_id: int | None
+    task: str
+
+
+@dataclass(frozen=True, slots=True)
 class TasksDashboardPayload:
     user_id: int
     chat_id: int

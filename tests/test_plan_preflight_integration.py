@@ -13,7 +13,7 @@ def spec(name):
 
 
 @pytest.mark.asyncio
-async def test_skill_reads_share_one_round_before_planned_execution():
+async def test_skill_reads_share_one_round_before_planned_execution(monkeypatch):
     reference = 'agent_tools.get_skill_reference'
     resource = 'agent_tools.get_skill_resource'
     names = [reference, resource, 'p.do', 'agent_tools.manage_plan_tasks']
@@ -43,6 +43,8 @@ async def test_skill_reads_share_one_round_before_planned_execution():
         FakeResponse(content='done'),
     ])
     helper = _make_helper(pm, client=client)
+    # В chat_modes.yml гейт плана для skills_agent выключен; проверяем сам механизм, поэтому включаем его явно
+    monkeypatch.setattr(helper, '_skills_agent_gate_enabled_for_mode', lambda: True)
     helper.config['functions_max_consecutive_calls'] = 5
     helper.conversations[1] = [{'role': 'system', 'content': 'agent-mode', 'mode_key': 'skills_agent'}]
     response = await helper._timed_create_via_ai_provider(

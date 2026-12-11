@@ -1834,3 +1834,315 @@ async def test_agent_tools_on_steering_injected_schedules_replan_only_when_plan_
         steering_texts=["ещё одно уточнение"],
     )
     assert scope not in plugin._pending_replan
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_side_task_runs_plugin_runner_in_parallel_and_persists_on_turn_complete():
+    from bot.plugins.hooks import SideTaskPayload
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="side_task", reason="subagent"))
+    bot.openai.db = object()
+    bot.openai.record_plugin_exchange = AsyncMock()
+    runner_done = asyncio.Event()
+
+    async def runner():
+        runner_done.set()
+        return "X checked: all good."
+
+    collect_objects = AsyncMock(return_value=[runner])
+    bot.openai.plugin_manager = SimpleNamespace(
+        get_plugin=MagicMock(return_value=None), collect_objects=collect_objects,
+    )
+
+    main_entered = asyncio.Event()
+    release_main = asyncio.Event()
+
+    async def fake_locked(prompt, update, context, **kwargs):
+        main_entered.set()
+        await release_main.wait()
+
+    bot._process_message_locked = AsyncMock(side_effect=fake_locked)
+    main_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=100, text="big task"))
+    main_task = asyncio.create_task(
+        bot.process_message("big task", main_update, _make_context(), request_started_at=1000.0)
+    )
+    await main_entered.wait()
+
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    t_msg = FakeMessage(chat_id=1234, user_id=42, message_id=101, text="проверь X с помощью сабагента")
+    await bot.prompt(FakeUpdate(t_msg), _make_context())
+    await asyncio.wait_for(runner_done.wait(), timeout=1.0)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    # Основная задача продолжается: подтверждение запуска и результат пришли, пока она держит блокировку
+    assert not main_task.done()
+    texts = [call["text"] for call in t_msg.reply_text_calls]
+    assert texts == [localized_text("side_task_started", "en"), "X checked: all good."]
+    assert all(call["reply_to_message_id"] == 101 for call in t_msg.reply_text_calls)
+    slot, payload = collect_objects.await_args.args
+    assert slot == "side_task"
+    assert payload == SideTaskPayload(
+        chat_id=1234, user_id=42, session_id="session-1", message_id=101,
+        task="проверь X с помощью сабагента",
+    )
+    bot.openai.record_plugin_exchange.assert_not_awaited()
+    assert bot.openai.drain_steering_messages(1234) == []
+
+    release_main.set()
+    await main_task
+    await asyncio.gather(*bot._spawned_tasks)
+    bot.openai.record_plugin_exchange.assert_awaited_once_with(
+        1234, "проверь X с помощью сабагента", "X checked: all good.", session_id="session-1",
+    )
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_side_task_failure_replies_with_failure_text():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="side_task"))
+    bot.openai.db = object()
+    bot.openai.record_plugin_exchange = AsyncMock()
+
+    async def runner():
+        return ""
+
+    bot.openai.plugin_manager = SimpleNamespace(
+        get_plugin=MagicMock(return_value=None), collect_objects=AsyncMock(return_value=[runner]),
+    )
+    bot._is_message_processing_locked = MagicMock(return_value=True)
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    t_msg = FakeMessage(chat_id=1234, user_id=42, message_id=101, text="проверь X сабагентом")
+
+    await bot.prompt(FakeUpdate(t_msg), _make_context())
+    await asyncio.gather(*bot._spawned_tasks)
+
+    texts = [call["text"] for call in t_msg.reply_text_calls]
+    assert texts == [localized_text("side_task_started", "en"), localized_text("side_task_failed", "en")]
+    bot.openai.record_plugin_exchange.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_prompt_router_side_task_without_runner_falls_back_to_steer():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="side_task"))
+    bot.openai.plugin_manager = SimpleNamespace(
+        get_plugin=MagicMock(return_value=None), collect_objects=AsyncMock(return_value=[]),
+    )
+    bot._is_message_processing_locked = MagicMock(return_value=True)
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    t_msg = FakeMessage(chat_id=1234, user_id=42, message_id=101, text="проверь X сабагентом")
+
+    await bot.prompt(FakeUpdate(t_msg), _make_context())
+    await asyncio.gather(*bot._spawned_tasks)
+
+    assert [call["text"] for call in t_msg.reply_text_calls] == [
+        localized_text("steering_message_accepted", "en")
+    ]
+    drained = bot.openai.drain_steering_messages(1234, mode="steer")
+    assert [item.text for item in drained] == ["проверь X сабагентом"]
+
+
+def _make_side_task_bot(decision_action="side_task"):
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action=decision_action))
+    bot._active_turn_tasks = {}
+    bot.openai.db = object()
+    bot.openai.record_plugin_exchange = AsyncMock()
+    runner_started = asyncio.Event()
+
+    async def runner():
+        runner_started.set()
+        await asyncio.Event().wait()
+
+    bot.openai.plugin_manager = SimpleNamespace(
+        get_plugin=MagicMock(return_value=None), collect_objects=AsyncMock(return_value=[runner]),
+    )
+    return bot, runner_started
+
+
+class _AckMessage:
+    def __init__(self):
+        self.edits = []
+
+    async def edit_text(self, **kwargs):
+        self.edits.append(("text", kwargs))
+
+    async def edit_reply_markup(self, **kwargs):
+        self.edits.append(("markup", kwargs))
+
+
+async def _start_side_task(bot, runner_started, *, message_id=101):
+    from bot.session_activity import protected_session_ids
+
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    t_msg = FakeMessage(chat_id=1234, user_id=42, message_id=message_id, text="проверь X сабагентом")
+    ack = _AckMessage()
+
+    async def reply_text(**kwargs):
+        t_msg.reply_text_calls.append(kwargs)
+        return ack
+
+    t_msg.reply_text = reply_text
+    bot._is_message_processing_locked = MagicMock(return_value=True)
+    await bot.prompt(FakeUpdate(t_msg), _make_context())
+    await asyncio.wait_for(runner_started.wait(), timeout=1.0)
+    assert "session-1" in protected_session_ids(42)
+    return t_msg, ack
+
+
+@pytest.mark.asyncio
+async def test_side_task_ack_has_own_stop_button_that_cancels_only_side_task():
+    from bot.session_activity import protected_session_ids
+
+    bot, runner_started = _make_side_task_bot()
+    main_task = asyncio.create_task(asyncio.Event().wait())
+    main_turn_id, _ = bot._register_active_turn(
+        chat_id=1234, user_id=42, conversation_key=1234, task=main_task, original_prompt="big task",
+    )
+    t_msg, ack = await _start_side_task(bot, runner_started)
+
+    markup = t_msg.reply_text_calls[0]["reply_markup"]
+    callback_data = markup.inline_keyboard[0][0].callback_data
+    side_turn_id = callback_data.split(":", 1)[1]
+    assert side_turn_id != main_turn_id
+    # Отдельная задача не подменяет основную при поиске активного хода
+    assert bot._find_active_turn_for_chat(1234)[0] == main_turn_id
+
+    query = SimpleNamespace(
+        data=callback_data, answer=AsyncMock(), edit_message_text=AsyncMock(),
+        edit_message_reply_markup=AsyncMock(),
+    )
+    update = SimpleNamespace(
+        callback_query=query, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=1234),
+    )
+    await bot.handle_stop_turn_callback(update, _make_context())
+    results = await asyncio.gather(*bot._spawned_tasks, return_exceptions=True)
+
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert not main_task.done()
+    assert ("text", {"text": localized_text("side_task_stopped", "en"), "reply_markup": None}) in ack.edits
+    assert side_turn_id not in bot._active_turn_tasks
+    assert "session-1" not in protected_session_ids(42)
+    bot.openai.record_plugin_exchange.assert_not_awaited()
+    main_task.cancel()
+
+
+@pytest.mark.asyncio
+async def test_main_stop_button_also_cancels_side_task():
+    bot, runner_started = _make_side_task_bot()
+    main_task = asyncio.create_task(asyncio.Event().wait())
+    main_turn_id, _ = bot._register_active_turn(
+        chat_id=1234, user_id=42, conversation_key=1234, task=main_task,
+    )
+    _t_msg, ack = await _start_side_task(bot, runner_started)
+
+    query = SimpleNamespace(
+        data=f"stop_turn:{main_turn_id}", answer=AsyncMock(), edit_message_text=AsyncMock(),
+        edit_message_reply_markup=AsyncMock(),
+    )
+    update = SimpleNamespace(
+        callback_query=query, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=1234),
+    )
+    await bot.handle_stop_turn_callback(update, _make_context())
+    results = await asyncio.gather(*bot._spawned_tasks, return_exceptions=True)
+    await asyncio.gather(main_task, return_exceptions=True)
+
+    assert main_task.cancelled()
+    assert isinstance(results[0], asyncio.CancelledError)
+    assert ack.edits[-1][0] == "text"
+
+
+@pytest.mark.asyncio
+async def test_interrupt_message_also_cancels_side_task():
+    from bot.steering_router import SteeringDecision
+
+    bot, runner_started = _make_side_task_bot()
+    main_task = asyncio.create_task(asyncio.Event().wait())
+    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main_task)
+    await _start_side_task(bot, runner_started)
+    side_task = bot._spawned_tasks[0]
+
+    bot.openai.classify_mid_run_message = AsyncMock(return_value=SteeringDecision(action="interrupt"))
+    stop_msg = FakeMessage(chat_id=1234, user_id=42, message_id=102, text="хватит всё")
+    await bot.prompt(FakeUpdate(stop_msg), _make_context())
+    await asyncio.gather(side_task, main_task, return_exceptions=True)
+
+    assert side_task.cancelled()
+    assert main_task.cancelled()
+    assert stop_msg.reply_text_calls[-1]["text"] == localized_text("steering_stopped", "en")
+
+
+@pytest.mark.asyncio
+async def test_steer_redirect_does_not_cancel_side_task():
+    from bot.steering_router import SteeringDecision
+
+    bot, runner_started = _make_side_task_bot()
+    main_task = asyncio.create_task(asyncio.Event().wait())
+    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main_task)
+    await _start_side_task(bot, runner_started)
+    side_task = bot._spawned_tasks[0]
+    bot._is_active_turn_in_tool_step = MagicMock(return_value=False)
+
+    bot.openai.classify_mid_run_message = AsyncMock(return_value=SteeringDecision(action="steer"))
+    await bot.prompt(FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=103, text="только без тестов")), _make_context())
+    await asyncio.gather(main_task, return_exceptions=True)
+    await asyncio.sleep(0)
+
+    assert main_task.cancelled()
+    assert not side_task.done()
+    side_task.cancel()
+    await asyncio.gather(side_task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_side_task_files_are_delivered_as_session_files_and_referenced_in_history(monkeypatch):
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="side_task"))
+    bot.config["plugin_storage_root"] = "/storage"
+    bot.openai.db = object()
+    bot.openai.record_plugin_exchange = AsyncMock()
+    response = {"direct_result": {
+        "kind": "final",
+        "text": "Отчёт готов.",
+        "artifacts": [{"kind": "file", "format": "path", "value": "/storage/out/report.csv"}],
+    }}
+
+    async def runner():
+        return response
+
+    bot.openai.plugin_manager = SimpleNamespace(
+        get_plugin=MagicMock(return_value=None), collect_objects=AsyncMock(return_value=[runner]),
+    )
+
+    async def fake_send(bot_arg, **kwargs):
+        # Регистрация в сессии пишет номер файла прямо в артефакт
+        kwargs["response"]["direct_result"]["artifacts"][0]["session_file_short_id"] = "F3"
+        return []
+
+    send = AsyncMock(side_effect=fake_send)
+    monkeypatch.setattr("bot.telegram_bot.send_agent_response", send)
+    bot._is_message_processing_locked = MagicMock(return_value=True)
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    t_msg = FakeMessage(chat_id=1234, user_id=42, message_id=101, text="сделай отчёт сабагентом")
+    context = _make_context()
+    await bot.prompt(FakeUpdate(t_msg), context)
+    await asyncio.gather(*bot._spawned_tasks)
+
+    send.assert_awaited_once()
+    kwargs = send.await_args.kwargs
+    assert send.await_args.args[0] is context.bot
+    assert kwargs["response"] is response
+    assert kwargs["chat_id"] == 1234 and kwargs["reply_to_message_id"] == 101
+    assert kwargs["db"] is bot.db and kwargs["session_id"] == "session-1" and kwargs["user_id"] == 42
+    assert kwargs["storage_root"] == "/storage"
+    # Текст ушёл вместе с файлами, отдельным сообщением не дублируется
+    assert [call["text"] for call in t_msg.reply_text_calls] == [localized_text("side_task_started", "en")]
+    bot.openai.record_plugin_exchange.assert_awaited_once_with(
+        1234, "сделай отчёт сабагентом", "Отчёт готов.\n\n[report.csv: F3]", session_id="session-1",
+    )

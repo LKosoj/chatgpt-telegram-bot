@@ -17,6 +17,7 @@ from ...artifact_paths import (
     is_protected_path,
     session_files_workspace,
 )
+from ...request_context import RequestContext
 from ...skill_script_routing import _skill_script_routing_error
 from ...tool_loop_policies import _tainted_plugin_ids, is_dangerous_tool
 from ...tool_result import direct_result_payload, tool_result_content
@@ -33,6 +34,7 @@ def _strip_framework_tool_args(args: Dict[str, Any]) -> None:
 
 
 MAX_SUBAGENTS = 5
+SIDE_TASK_HISTORY_MESSAGES = 12
 MAX_BACKGROUND_SUBAGENTS = 10
 MIN_SUBAGENT_TOOL_ROUNDS = 10
 MAX_SUBAGENT_TOOL_ROUNDS = 50
@@ -354,6 +356,109 @@ class _SubagentsMixin:
         if map_reduce_contract:
             response["map_reduce"] = self._map_reduce_summary(map_reduce_contract, normalized_results)
         return response
+
+    async def contribute_prompt_fragment(self, slot: str, payload: Any) -> Any | None:
+        if slot != "side_task":
+            super_fn = getattr(super(), "contribute_prompt_fragment", None)
+            if super_fn is not None:
+                return await super_fn(slot, payload)
+            return None
+        return await self._side_task_runner(payload)
+
+    async def _side_task_runner(self, payload: Any):
+        """Исполнитель отдельной задачи: один сабагент на копии недавней истории чата.
+
+        Сабагент не пишет историю сессии и не берёт блокировку чата, поэтому идёт
+        параллельно с основной задачей. None — плагин не разрешён в текущем режиме.
+        """
+        helper = getattr(self, "openai", None)
+        task = str(getattr(payload, "task", "") or "").strip()
+        chat_id = getattr(payload, "chat_id", None)
+        if helper is None or not task or chat_id is None:
+            return None
+        user_id = getattr(payload, "user_id", None)
+        session_id = getattr(payload, "session_id", None)
+        message_id = getattr(payload, "message_id", None)
+        request_context = RequestContext(
+            chat_id=int(chat_id),
+            user_id=int(user_id if user_id is not None else chat_id),
+            message_id=message_id,
+            session_id=session_id,
+            request_id=f"side_task_{chat_id}_{message_id}",
+            background=True,
+        )
+        kwargs = {"chat_id": chat_id, "user_id": user_id, "session_id": session_id}
+        parent_allowed_plugins = await self._resolve_parent_allowed_plugins(helper, request_context, kwargs)
+        if "All" not in parent_allowed_plugins and self.get_plugin_id() not in parent_allowed_plugins:
+            return None
+        context = self._side_task_history_excerpt(helper, chat_id)
+
+        async def _run() -> str:
+            result = await self._run_one_subagent(
+                helper,
+                {
+                    "id": "side_task",
+                    "role": "Side task worker",
+                    "task": task,
+                    "context": context,
+                    "expected_output": (
+                        "A concise final answer for the user in the language of the task. "
+                        f"Publish every file the user should receive via {INTERNAL_PUBLISH_MODEL_TOOL} "
+                        "with kind=file and its absolute path; published files are sent to the user."
+                    ),
+                },
+                "",
+                kwargs,
+                self._normalize_max_rounds(None),
+                parent_timeout_seconds=self._normalize_timeout_seconds(None),
+                request_context=request_context,
+                parent_allowed_plugins=parent_allowed_plugins,
+            )
+            if result.get("status") != "completed":
+                logging.warning(
+                    "Side task subagent failed chat_id=%s status=%s error=%s",
+                    chat_id,
+                    result.get("status"),
+                    result.get("error"),
+                )
+                return ""
+            text = str(result.get("result") or "").strip()
+            artifacts = [
+                {
+                    "kind": "file",
+                    "format": "path",
+                    "value": str(item["value"]).strip(),
+                    **({"caption": str(item["caption"])} if item.get("caption") else {}),
+                }
+                for item in result.get("published") or []
+                if isinstance(item, dict) and item.get("kind") == "file" and str(item.get("value") or "").strip()
+            ]
+            if not artifacts:
+                return text
+            # Файлы отдаём как direct_result: бот отправит их и зарегистрирует в сессии как F#.
+            return {"direct_result": {"kind": "final", "text": text, "artifacts": artifacts}}
+
+        return _run
+
+    @staticmethod
+    def _side_task_history_excerpt(helper, chat_id) -> str:
+        """Последние реплики чата текстом: сабагенту нужен контекст, к которому относится задача."""
+        snapshot_fn = getattr(helper, "history_snapshot", None)
+        history = snapshot_fn(chat_id) if callable(snapshot_fn) else None
+        lines: List[str] = []
+        for message in reversed(history or []):
+            if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"}:
+                continue
+            content = message.get("content")
+            if not isinstance(content, str) or not content.strip():
+                continue
+            lines.append(f"{message['role']}: {_truncate_subagent_text(content.strip(), 1500)}")
+            if len(lines) >= SIDE_TASK_HISTORY_MESSAGES:
+                break
+        if not lines:
+            return ""
+        excerpt = "\n\n".join(reversed(lines))
+        return "Recent conversation (the main task keeps running separately):\n" + excerpt
 
     @staticmethod
     def _normalize_map_reduce_contract(value: Any) -> tuple[Dict[str, Any] | None, str | None]:

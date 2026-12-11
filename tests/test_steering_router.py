@@ -677,3 +677,102 @@ async def test_run_tool_loop_ignores_background_runs_for_batch_flag(monkeypatch)
 
     assert observed_active_during_tool == [False]
     assert helper.is_tool_batch_active(1234) is False
+
+
+# ---------------------------------------------------------------------------
+# Decisions path
+# ---------------------------------------------------------------------------
+
+def _make_decisions_gateway(choice=None, *, side_effect=None):
+    gateway = SimpleNamespace(base_url="http://gateway.test")
+    if side_effect is not None:
+        gateway.decisions = AsyncMock(side_effect=side_effect)
+    else:
+        gateway.decisions = AsyncMock(
+            return_value={"answers": {"action": {"choice": choice, "confidence": 0.9}}}
+        )
+    return gateway
+
+
+@pytest.mark.parametrize(
+    "choice, expected_action, expected_follow_up",
+    [
+        ("side_question", "side_question", False),
+        ("side_task", "side_task", False),
+        ("steer", "steer", False),
+        ("queue_next", "queue_next", False),
+        ("interrupt", "interrupt", False),
+        ("interrupt_redirect", "interrupt", True),
+    ],
+)
+async def test_decisions_choice_maps_to_steering_decision(choice, expected_action, expected_follow_up):
+    helper = _make_router_helper('{"action": "steer"}')
+    gateway = _make_decisions_gateway(choice)
+
+    decision = await classify_mid_run_message(
+        helper=helper,
+        user_message="а почему ты выбрал X?",
+        current_task_summary="refactor module",
+        gateway_client=gateway,
+    )
+
+    assert decision.action == expected_action
+    assert decision.follow_up is expected_follow_up
+    assert decision.reason == "decisions"
+    helper.chat_completion.assert_not_awaited()
+    state, questions = gateway.decisions.await_args.args
+    assert "refactor module" in state and "а почему ты выбрал X?" in state
+    assert set(questions["action"]["criteria"]) == {
+        "side_question", "side_task", "steer", "queue_next", "interrupt", "interrupt_redirect",
+    }
+    assert gateway.decisions.await_args.kwargs["model"] == "llmgateway/decision"
+
+
+@pytest.mark.parametrize(
+    "gateway",
+    [
+        _make_decisions_gateway(side_effect=RuntimeError("boom")),
+        _make_decisions_gateway("unknown_action"),
+        SimpleNamespace(base_url=""),
+    ],
+)
+async def test_decisions_unavailable_falls_back_to_llm_router(gateway):
+    helper = _make_router_helper('{"action": "queue_next", "follow_up": false, "reason": "r"}')
+
+    decision = await classify_mid_run_message(
+        helper=helper,
+        user_message="а потом обнови README",
+        gateway_client=gateway,
+    )
+
+    assert decision.action == "queue_next"
+    helper.chat_completion.assert_awaited_once()
+
+
+async def test_decisions_timeout_falls_back_to_llm_router():
+    async def _slow(*_args, **_kwargs):
+        await asyncio.sleep(1)
+
+    helper = _make_router_helper('{"action": "steer", "follow_up": false, "reason": "r"}')
+    gateway = _make_decisions_gateway(side_effect=_slow)
+
+    decision = await classify_mid_run_message(
+        helper=helper,
+        user_message="только не трогай тесты",
+        gateway_client=gateway,
+        timeout_seconds=0.05,
+    )
+
+    assert decision.action == "steer"
+    helper.chat_completion.assert_awaited_once()
+
+
+async def test_stop_keyword_skips_decisions():
+    gateway = _make_decisions_gateway("steer")
+
+    decision = await classify_mid_run_message(
+        helper=_make_router_helper(), user_message="стоп", gateway_client=gateway,
+    )
+
+    assert decision.action == "interrupt"
+    gateway.decisions.assert_not_awaited()
