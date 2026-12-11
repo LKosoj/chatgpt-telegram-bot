@@ -342,6 +342,8 @@ async def prepare_direct_result_session_files(
         scope = compute_scope_key(chat_id, user_id)
 
     for payload in targets:
+        if payload.get("skip_session_file"):
+            continue
         kind = payload.get("kind")
         if kind not in {"photo", "file", "gif"}:
             continue

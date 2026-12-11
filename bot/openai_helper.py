@@ -107,6 +107,12 @@ from .steering_router import (
 from .openai_tool_handler import DELIVERY_TOOL_NAME, handle_function_call
 from .i18n import get_current_language, language_name, localized_text
 from .request_context import RequestContext
+from .response_images import (
+    ResponseImages,
+    extract_response_images,
+    prepare_image_answer,
+    render_image_answer,
+)
 from .session_logger import SessionLogger, set_trace, get_trace, clear_trace
 from .tool_router import (
     AUTO_CHAT_MODE_MAX_QUERY_CHARS,
@@ -2028,6 +2034,9 @@ class OpenAIHelper:
                     await self.reset_chat_history(chat_id, session_id=session_id)
                 self.loaded_conversation_sessions[state_key] = session_id
 
+            memory_user_id = kwargs.get('user_id') or chat_id
+            await self._restore_saved_response_images(chat_id, session_id, memory_user_id)
+
             if not kwargs.get('mode_prepared'):
                 await self._maybe_apply_auto_chat_mode(
                     chat_id,
@@ -2039,8 +2048,6 @@ class OpenAIHelper:
                     user_id=kwargs.get('user_id'),
                 )
             
-            memory_user_id = kwargs.get('user_id') or chat_id
-
             self.last_updated[state_key] = datetime.datetime.now()
 
             await self._add_to_history(chat_id, role="user", content=query, session_id=session_id)
@@ -3301,6 +3308,7 @@ class OpenAIHelper:
                     await self.reset_chat_history(chat_id, session_id=session_id)
                 self.loaded_conversation_sessions[state_key] = session_id
 
+            await self._restore_saved_response_images(chat_id, session_id, user_id)
             self.last_updated[state_key] = datetime.datetime.now()
             history_content = self._vision_history_content(content, image_file_id=image_file_id)
             await self._maybe_apply_auto_chat_mode(
@@ -3440,6 +3448,24 @@ class OpenAIHelper:
                 message_copy["content"] = cls._vision_history_content(message_copy["content"])
             sanitized.append(message_copy)
         return sanitized
+
+    async def _restore_saved_response_images(self, chat_id, session_id, user_id):
+        state_key = self._chat_state_key(chat_id)
+        messages = self.conversations[state_key]
+        for index, message in enumerate(messages):
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                continue
+            original = message.get("content")
+            if not isinstance(original, str):
+                continue
+            text, images = extract_response_images(original)
+            if images:
+                text, _, _ = await prepare_image_answer(
+                    self, chat_id, session_id, text, images, user_id=user_id,
+                )
+            if text != original:
+                # The next history write persists the reference alongside the new turn.
+                messages[index] = {**message, "content": text or "[Изображение]"}
 
 
     def _snapshot_chat_state(self, chat_id):
@@ -3623,6 +3649,7 @@ class OpenAIHelper:
                             plugins_used,
                             token_accumulator=token_accumulator,
                             session_id=session_id,
+                            user_id=user_id,
                         )
                         self._get_chat_states().get_or_create(state_key).usage_split = aggregate_usage_split(
                             token_accumulator, usage_accumulator
@@ -3648,7 +3675,9 @@ class OpenAIHelper:
                 self._record_run_end("error")
             raise
 
-    async def _interpret_image_text_response(self, chat_id, response, plugins_used=(), token_accumulator=None, session_id=None):
+    async def _interpret_image_text_response(
+        self, chat_id, response, plugins_used=(), token_accumulator=None, session_id=None, user_id=None,
+    ):
         return await finalize_chat_answer(
             self,
             chat_id,
@@ -3656,6 +3685,7 @@ class OpenAIHelper:
             plugins_used=plugins_used,
             token_accumulator=token_accumulator,
             session_id=session_id,
+            user_id=user_id,
         )
 
     async def interpret_image_stream(
@@ -3758,6 +3788,7 @@ class OpenAIHelper:
             answer = ''
             stream_usage_split = None
             think_filter = StreamingThinkTagFilter()
+            images = ResponseImages()
             try:
                 async for chunk in response:
                     if is_direct_result(chunk):
@@ -3775,15 +3806,13 @@ class OpenAIHelper:
                         continue
                     content_delta = stream_chunk_text_delta(chunk)
                     if content_delta:
-                        visible_delta = think_filter.feed(content_delta)
-                        if visible_delta:
+                        visible_delta = images.feed(think_filter.feed(content_delta))
+                        if visible_delta or images.preview_suffix:
                             answer += visible_delta
-                            yield answer, 'not_finished'
+                            yield answer + images.preview_suffix, 'not_finished'
             except Exception as e:
                 logger.error("Error processing vision response stream error=%s", type(e).__name__)
-                tail = think_filter.flush()
-                if tail:
-                    answer += tail
+                answer += images.feed(think_filter.flush()) + images.finish()
                 partial_tokens = (
                     str(self._estimate_stream_tokens(chat_id, answer, self.config['vision_model']) + extra_tokens)
                     if answer
@@ -3797,14 +3826,17 @@ class OpenAIHelper:
                 close_stream = getattr(response, "aclose", None)
                 if callable(close_stream):
                     await close_stream()
-            tail = think_filter.flush()
-            if tail:
-                answer += tail
+            answer += images.feed(think_filter.flush()) + images.finish()
             plugins_used = getattr(response, "tools_used", plugins_used)
-            answer = answer.strip()
-            if not answer:
+            history, document, attachments = answer, answer, {}
+            if images.images:
+                history, document, attachments = await prepare_image_answer(
+                    self, chat_id, session_id, answer, images.images, user_id=user_id,
+                )
+            history = history.strip()
+            if not history:
                 raise ValueError(EMPTY_MODEL_RESPONSE_ERROR)
-            await self._add_to_history(chat_id, role="assistant", content=answer, session_id=session_id)
+            await self._add_to_history(chat_id, role="assistant", content=history, session_id=session_id)
             if stream_usage_split is not None and not plugins_used:
                 self._get_chat_states().get_or_create(state_key).usage_split = (
                     stream_usage_split["prompt"],
@@ -3818,13 +3850,16 @@ class OpenAIHelper:
                     self._estimate_stream_tokens(chat_id, model_to_use=self.config['vision_model']) + extra_tokens
                 )
 
-            answer += format_usage_and_plugins_footer(
+            footer = format_usage_and_plugins_footer(
                 show_usage=bool(self.config['show_usage']),
                 show_plugins_used=False,
                 bot_language=self.config['bot_language'],
                 total_tokens=tokens_used,
             )
 
+            answer = history + footer
+            if attachments:
+                answer = await render_image_answer(self.config, document + footer, attachments, history)
             _record_run_end_once("completed")
             yield answer, tokens_used
         except Exception:

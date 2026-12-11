@@ -36,10 +36,6 @@ HINDSIGHT_SECRET_PATTERNS = (
     re.compile(r"(?i)\bsk-[A-Za-z0-9_-]{6,}"),
     re.compile(r"(?i)\bai-serv-[A-Za-z0-9_-]+"),
 )
-HINDSIGHT_SECRET_KEY_PATTERN = re.compile(
-    r"(?i)(api[_ -]?key|token|password|passphrase|secret|credential|authorization|"
-    r"парол\w*|токен\w*|секрет\w*|ключ(?:\s+(?:api|доступа))?)"
-)
 HINDSIGHT_SECRET_CONTEXT_PATTERN = re.compile(
     r"(?i)[^\n.!?]*(api[_ -]?key|token|password|passphrase|secret|credential|authorization|"
     r"bearer|sk-|ai-serv-|парол\w*|токен\w*|секрет\w*|ключ(?:\s+(?:api|доступа))?)[^\n.!?]*"
@@ -606,8 +602,7 @@ class HindsightStorageMixin:
         if not self.memory_pipeline_enabled or user_id is None:
             return
 
-        text_preview, text_redactions = self._redacted_preview(text)
-        safe_payload, payload_redactions = self._redact_event_value(payload or {})
+        text_preview = self._event_text_preview(text)
         event_ts = payload.get("ts") if isinstance(payload, dict) else None
         try:
             await self._db_run_sync(
@@ -619,8 +614,7 @@ class HindsightStorageMixin:
                 request_id=request_id,
                 role=role,
                 text_preview=text_preview,
-                payload_json=json.dumps(safe_payload, ensure_ascii=False, default=str),
-                redaction_count=text_redactions + payload_redactions,
+                payload_json=json.dumps(payload or {}, ensure_ascii=False, default=str),
                 event_ts=event_ts,
             )
         except Exception:
@@ -638,7 +632,6 @@ class HindsightStorageMixin:
         role: str | None,
         text_preview: str | None,
         payload_json: str,
-        redaction_count: int,
         event_ts: Any,
     ) -> None:
         with db.get_connection() as conn:
@@ -670,8 +663,8 @@ class HindsightStorageMixin:
                 '''
                 INSERT INTO hindsight_memory_events
                 (user_id, chat_id, session_id, request_id, clear_generation,
-                 event_type, role, text_preview, payload_json, redaction_count)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 event_type, role, text_preview, payload_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ''',
                 (
                     user_id,
@@ -683,18 +676,16 @@ class HindsightStorageMixin:
                     role,
                     text_preview,
                     payload_json,
-                    redaction_count,
                 ),
             )
 
-    def _redacted_preview(self, text: str | None) -> tuple[str | None, int]:
+    def _event_text_preview(self, text: str | None) -> str | None:
         if text is None:
-            return None, 0
-        redacted, count = self._redact_text(str(text))
+            return None
         limit = max(1, int(self.config.get('hindsight_dream_max_event_chars', 1000)))
-        if len(redacted) > limit:
-            redacted = redacted[:limit] + f"...[truncated {len(redacted) - limit} chars]"
-        return redacted, count
+        if len(text) > limit:
+            return text[:limit] + f"...[truncated {len(text) - limit} chars]"
+        return text
 
     @staticmethod
     def _event_julianday_from_conn(cursor, event_ts: Any) -> float | None:
@@ -705,32 +696,6 @@ class HindsightStorageMixin:
             ).fetchone()
             return row["event_jd"] if row else None
         return None
-
-    def _redact_event_value(self, value: Any) -> tuple[Any, int]:
-        if isinstance(value, str):
-            return self._redact_text(value)
-        if isinstance(value, dict):
-            redactions = 0
-            safe = {}
-            for key, item in value.items():
-                safe_key = str(key)
-                if HINDSIGHT_SECRET_KEY_PATTERN.search(safe_key):
-                    safe[safe_key] = "[REDACTED]"
-                    redactions += 1
-                    continue
-                safe_item, item_redactions = self._redact_event_value(item)
-                safe[safe_key] = safe_item
-                redactions += item_redactions
-            return safe, redactions
-        if isinstance(value, list):
-            redactions = 0
-            safe_list = []
-            for item in value:
-                safe_item, item_redactions = self._redact_event_value(item)
-                safe_list.append(safe_item)
-                redactions += item_redactions
-            return safe_list, redactions
-        return value, 0
 
     @staticmethod
     def _redact_text(text: str) -> tuple[str, int]:

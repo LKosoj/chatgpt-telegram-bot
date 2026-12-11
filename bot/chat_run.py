@@ -19,6 +19,7 @@ from .chat_response_utils import (
     response_total_tokens,
 )
 from .conversation_state import _UNSET
+from .response_images import ResponseImages, prepare_image_answer, render_image_answer
 from .session_logger import get_trace
 from .utils import is_direct_result
 
@@ -255,6 +256,7 @@ class ChatRun:
                 plugins_used=plugins_used,
                 token_accumulator=token_accumulator,
                 session_id=session_id,
+                user_id=user_id,
             )
             helper._chat_request_usage_split[state_key] = aggregate_usage_split(
                 token_accumulator, usage_accumulator,
@@ -455,6 +457,7 @@ class ChatRun:
             answer = ""
             stream_usage_split = None
             think_filter = StreamingThinkTagFilter()
+            images = ResponseImages()
 
             try:
                 async for chunk in response:
@@ -486,15 +489,13 @@ class ChatRun:
                         continue
                     content_delta = stream_chunk_text_delta(chunk)
                     if content_delta:
-                        visible_delta = think_filter.feed(content_delta)
-                        if visible_delta:
+                        visible_delta = images.feed(think_filter.feed(content_delta))
+                        if visible_delta or images.preview_suffix:
                             answer += visible_delta
-                            yield answer, "not_finished"
+                            yield answer + images.preview_suffix, "not_finished"
             except Exception as e:
                 logger.error("Error processing response stream error=%s", type(e).__name__)
-                tail = think_filter.flush()
-                if tail:
-                    answer += tail
+                answer += images.feed(think_filter.flush()) + images.finish()
                 tokens_used = (
                     extra_tokens + helper._estimate_stream_tokens(chat_id, answer, model_to_use)
                     if answer
@@ -511,14 +512,17 @@ class ChatRun:
                 if callable(close_stream):
                     await close_stream()
 
-            tail = think_filter.flush()
-            if tail:
-                answer += tail
+            answer += images.feed(think_filter.flush()) + images.finish()
             plugins_used = getattr(response, "tools_used", plugins_used)
-            answer = answer.strip()
-            if not answer:
+            history, document, attachments = answer, answer, {}
+            if images.images:
+                history, document, attachments = await prepare_image_answer(
+                    helper, chat_id, session_id, answer, images.images, user_id=user_id,
+                )
+            history = history.strip()
+            if not history:
                 raise ValueError(EMPTY_MODEL_RESPONSE_ERROR)
-            await helper._add_to_history(chat_id, role="assistant", content=answer, session_id=session_id)
+            await helper._add_to_history(chat_id, role="assistant", content=history, session_id=session_id)
             tokens_used = self._finalize_stream_usage(
                 helper,
                 state_key=state_key,
@@ -532,7 +536,7 @@ class ChatRun:
 
             show_plugins_used = len(plugins_used) > 0 and helper.config["show_plugins_used"]
             plugin_names = tuple(helper.plugin_manager.get_plugin_source_name(plugin) for plugin in plugins_used)
-            answer += format_usage_and_plugins_footer(
+            footer = format_usage_and_plugins_footer(
                 show_usage=bool(helper.config["show_usage"]),
                 show_plugins_used=bool(show_plugins_used),
                 bot_language=helper.config["bot_language"],
@@ -540,6 +544,9 @@ class ChatRun:
                 plugin_names=plugin_names,
             )
 
+            answer = history + footer
+            if attachments:
+                answer = await render_image_answer(helper.config, document + footer, attachments, history)
             _record_run_end_once("completed")
             yield answer, tokens_used
 

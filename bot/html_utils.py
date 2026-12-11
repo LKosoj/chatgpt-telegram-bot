@@ -631,7 +631,7 @@ class HTMLVisualizer:
             logger.error("Ошибка при создании HTML-контейнера для mermaid диаграммы: %s", e)
             return f'<div class="mermaid">{_escape_html(mermaid_code)}</div>'
     
-    def advanced_visualization(self, result, session_id, show=False):
+    def advanced_visualization(self, result, session_id, show=False, *, inline_images=None):
         """
         Создаёт HTML страницу из сохраненных графиков.
         
@@ -1068,6 +1068,21 @@ class HTMLVisualizer:
             except Exception as e:
                 logger.error("Ошибка при обработке результата: %s\n%s", e, traceback.format_exc())
                         
+            if inline_images:
+                import base64
+
+                def render_image(match):
+                    path, mime, caption = inline_images[match[0]]
+                    encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+                    label = _escape_html(caption)
+                    return (
+                        f'<img src="data:{_escape_html(mime)};base64,{encoded}" '
+                        f'alt="{label}"> <small>{label}</small>'
+                    )
+
+                markers = "|".join(re.escape(marker) for marker in inline_images)
+                processed_result = re.sub(markers, render_image, processed_result)
+
             # Добавляем результаты с поддержкой markdown
             html_content.extend([
                 '    <div class="markdown-body">',

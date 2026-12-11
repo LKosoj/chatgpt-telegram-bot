@@ -945,11 +945,11 @@ ongoing projects, long-term constraints, and explicit "remember this"
 statements, but skips one-off image edits, single technical questions,
 transient web searches, or secrets.
 
-When `HINDSIGHT_DREAM_ENABLED=true`, the plugin also keeps a local redacted
-event journal and runs a background dream worker. Dream output is saved as
-local candidate memory documents; candidates do not reach Hindsight until the
-user approves them through `/memory candidates`. Rejecting a candidate keeps it
-local and inactive.
+When `HINDSIGHT_DREAM_ENABLED=true`, the plugin also keeps a local event
+journal with truncated, unredacted message previews and runs a background dream
+worker. Dream output is saved as local candidate memory documents. Candidates
+reach Hindsight after the user approves them through `/memory candidates`.
+Rejecting a candidate keeps it local and inactive.
 
 When `HINDSIGHT_DYNAMIC_RECALL=true`, the plugin may add an extra ephemeral
 memory block for the latest request after baseline session memory already

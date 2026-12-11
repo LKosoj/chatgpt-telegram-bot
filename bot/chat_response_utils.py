@@ -5,6 +5,7 @@ import re
 from typing import Any
 
 from .i18n import localized_text
+from .response_images import extract_response_images, prepare_image_answer, render_image_answer
 
 logger = logging.getLogger(__name__)
 
@@ -232,28 +233,36 @@ async def finalize_chat_answer(
     plugins_used: tuple = (),
     token_accumulator: list | None = None,
     session_id: str | None = None,
-) -> tuple[str, int]:
-    """Build the final answer text and append it to conversation history.
+    user_id: int | None = None,
+) -> tuple[str | dict[str, Any], int]:
+    """Build the final answer or HTML report and append the text to history.
 
     Shared tail of ``bot.chat_run.ChatRun.run_non_stream`` and
     ``OpenAIHelper._interpret_image_text_response``: choice numbering when
     ``n_choices > 1``, writing the assistant message via
     ``helper._add_to_history``, and the usage/plugins-used footer. The
-    caller still owns usage-split bookkeeping and AIRunEnd events -- this
-    only returns ``(answer, total_tokens)``.
+    caller owns usage-split bookkeeping and AIRunEnd events.
     """
-    answer = ""
-    if len(response.choices) > 1 and helper.config["n_choices"] > 1:
-        for index, choice in enumerate(response.choices):
-            content = required_choice_message_text(choice)
-            if index == 0:
-                await helper._add_to_history(chat_id, role="assistant", content=content, session_id=session_id)
-            answer += f"{index + 1}⃣\n"
-            answer += content
-            answer += "\n\n"
-    else:
-        answer = required_choice_message_text(first_choice_or_raise(response))
-        await helper._add_to_history(chat_id, role="assistant", content=answer, session_id=session_id)
+    choices = response.choices
+    multiple = len(choices) > 1 and helper.config["n_choices"] > 1
+    answer_parts = []
+    history_parts = []
+    attachments = {}
+    for index, choice in enumerate(choices if multiple else [first_choice_or_raise(response)]):
+        content, images = extract_response_images(required_choice_message_text(choice))
+        history = content
+        if images:
+            history, content, files = await prepare_image_answer(
+                helper, chat_id, session_id, content, images, user_id=user_id,
+            )
+            attachments.update(files)
+        if not history.strip():
+            raise ValueError(EMPTY_MODEL_RESPONSE_ERROR)
+        if index == 0:
+            await helper._add_to_history(chat_id, role="assistant", content=history, session_id=session_id)
+        prefix, suffix = (f"{index + 1}⃣\n", "\n\n") if multiple else ("", "")
+        answer_parts.extend((prefix, content, suffix))
+        history_parts.extend((prefix, history, suffix))
 
     bot_language = helper.config["bot_language"]
     show_plugins_used = len(plugins_used) > 0 and helper.config["show_plugins_used"]
@@ -269,7 +278,7 @@ async def finalize_chat_answer(
         if total_tokens == usage_tokens and raw_prompt is not None and raw_completion is not None:
             prompt_tokens = raw_prompt
             completion_tokens = raw_completion
-    answer += format_usage_and_plugins_footer(
+    footer = format_usage_and_plugins_footer(
         show_usage=bool(helper.config["show_usage"]),
         show_plugins_used=bool(show_plugins_used),
         bot_language=bot_language,
@@ -279,4 +288,7 @@ async def finalize_chat_answer(
         plugin_names=plugin_names,
     )
 
+    answer = "".join(answer_parts) + footer
+    if attachments:
+        answer = await render_image_answer(helper.config, answer, attachments, "".join(history_parts))
     return answer, total_tokens
