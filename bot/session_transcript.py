@@ -6,9 +6,11 @@ import re
 from typing import Any
 
 from .session_files import safe_session_file_name
+from .tool_result import json_dict
 
-# Models without a tool role store tool output as a user message with this prefix.
-_TOOL_RESULT_USER_RE = re.compile(r"^Function \S+ returned:")
+# Older sessions stored tool output under either dialogue role.
+_TOOL_RESULT_RE = re.compile(r"^Function \S+ returned:")
+_DELIVERY_MARKER = "Direct result returned to Telegram handler for delivery."
 _LINK_KEYS = ("url", "image_url", "file_url", "href")
 _NAME_KEYS = ("filename", "file_name", "name", "alt")
 
@@ -54,17 +56,64 @@ def render_session_transcript(
 
 def _dialogue_turns(messages: list, attachment_label: str) -> list[tuple[str, str]]:
     turns: list[tuple[str, str]] = []
+    pending = {}
     for message in messages:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
+        if role == "tool":
+            function = pending.pop(message.get("tool_call_id"), None)
+            if isinstance(function, dict):
+                turns.extend(_agent_exchange(function, message.get("content")))
+            continue
+        pending.clear()
+        if role == "assistant" and message.get("tool_calls"):
+            for call in message["tool_calls"]:
+                if isinstance(call, dict) and call.get("id"):
+                    pending[call["id"]] = call.get("function")
+            continue
         if role not in {"user", "assistant"}:
             continue
         text = _visible_text(message.get("content"), attachment_label).strip()
-        if not text or (role == "user" and _TOOL_RESULT_USER_RE.match(text)):
+        if role == "user":
+            if text.startswith("Current run artifact manifest:\n"):
+                continue
+            text = text.partition("\n\nTelegram reply context:\nThe user replied to a file.")[0].rstrip()
+            if re.match(r"The user sent \d+ images\.\nImage \d+ instruction: ", text):
+                text = re.sub(r"(?m)^Image \d+ instruction: ", "", text.split("\n", 1)[1])
+            text = re.sub(r"(?m)^\[image_file_ids?: [^\n]+\]$", lambda _: attachment_label, text)
+        if not text or _TOOL_RESULT_RE.match(text):
             continue
         turns.append((role, text))
     return turns
+
+
+def _agent_exchange(function: dict, content: Any) -> list[tuple[str, str]]:
+    name = str(function.get("name")).replace(".", "_")
+    if name not in {"agent_tools_deliver_to_user", "agent_tools_ask_telegram_user"}:
+        return []
+    args = json_dict(function.get("arguments")) or {}
+    result = json_dict(content) or {}
+    compacted = result.get("result") == "compacted_tool_result"
+    if name == "agent_tools_deliver_to_user":
+        # A failed attempt can contain a draft that the user never received.
+        if result.get("result") != _DELIVERY_MARKER and not (
+            compacted and result.get("summary") == f"result: {_DELIVERY_MARKER}"
+        ):
+            return []
+        text = args.get("text") or args.get("blocked_reason")
+        return [("assistant", text.strip())] if isinstance(text, str) and text.strip() else []
+
+    question = args.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return []
+    if result.get("status") in {"waiting_for_user_answer", "waiting_for_user_confirmation"}:
+        return [("assistant", question.strip())]
+    answer = result.get("summary") if compacted else result.get("output")
+    prefix = "output: User answered: " if compacted else "User answered: "
+    if isinstance(answer, str) and answer.startswith(prefix):
+        return [("assistant", question.strip()), ("user", answer[len(prefix):])]
+    return []
 
 
 def _visible_text(content: Any, attachment_label: str) -> str:

@@ -145,3 +145,58 @@ async def test_markdown_export_failure_removes_temp_file(tmp_path, monkeypatch):
 
     assert "export" in update.callback_query.edit_message_text.await_args.args[0].lower()
     assert list(tmp_path.glob("exports/*.md")) == []
+
+
+def test_transcript_recovers_only_final_answers_from_successful_deliveries():
+    marker = "Direct result returned to Telegram handler for delivery."
+    text = _render([
+        {"role": "user", "content": "first"},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "1", "function": {"name": "agent_tools_deliver_to_user",
+                                     "arguments": '{"text":"answer one","verification_summary":"secret"}'}},
+            {"id": "2", "function": {"name": "terminal_terminal", "arguments": '{"text":"secret"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "2", "content": "secret"},
+        {"role": "tool", "tool_call_id": "1", "content": {
+            "result": "compacted_tool_result", "summary": f"result: {marker}"}},
+        {"role": "user", "content": "second"},
+        {"role": "assistant", "tool_calls": [
+            {"id": "3", "function": {"name": "agent_tools.deliver_to_user", "arguments": {"text": "secret"}}},
+        ]},
+        {"role": "tool", "tool_call_id": "3", "content": '{"error":"failed"}'},
+        {"role": "assistant", "tool_calls": [
+            {"id": "4", "function": {"name": "agent_tools_deliver_to_user", "arguments": '{"text":"answer two"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "4", "content": '{"result":"' + marker + '"}'},
+    ])
+    assert text.endswith("## User\n\nfirst\n\n## Agent\n\nanswer one\n\n## User\n\nsecond\n\n## Agent\n\nanswer two\n")
+
+
+def test_transcript_omits_internal_file_instructions_and_legacy_results():
+    prompt = ChatGPTTelegramBot._prompt_with_replied_file_context(
+        "read this", {"short_id": "F1", "file_name": "notes.pdf", "local_path": "/private/file"}
+    )
+    text = _render([
+        {"role": "user", "content": prompt},
+        {"role": "assistant", "content": "Function search returned: secret"},
+        {"role": "user", "content": 'Current run artifact manifest:\n{"current_run_artifacts": []}'},
+        {"role": "user", "content": "The user sent 2 images.\nImage 1 instruction: look\n[image_file_ids: a, b]"},
+        {"role": "assistant", "content": "done"},
+    ])
+    assert text.endswith("## User\n\nread this\n\n## User\n\nlook\n[Attachment]\n\n## Agent\n\ndone\n")
+
+
+@pytest.mark.parametrize(("result", "expected"), [
+    ({"status": "waiting_for_user_answer"}, "## Agent\n\nWhich color?\n"),
+    ({"result": "compacted_tool_result", "summary": "output: User answered: blue"},
+     "## Agent\n\nWhich color?\n\n## User\n\nblue\n"),
+])
+def test_transcript_keeps_agent_question_and_button_answer(result, expected):
+    text = _render([
+        {"role": "assistant", "tool_calls": [
+            {"id": "q", "function": {"name": "agent_tools_ask_telegram_user",
+                                     "arguments": '{"question":"Which color?"}'}},
+        ]},
+        {"role": "tool", "tool_call_id": "q", "content": result},
+    ])
+    assert text.endswith(expected)
