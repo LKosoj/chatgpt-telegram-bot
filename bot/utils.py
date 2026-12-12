@@ -393,149 +393,91 @@ def _utf16_len(s: str) -> int:
 
 
 def split_into_chunks(text: str, chunk_size: int = 4096) -> list[str]:
-    """
-    Splits a string into chunks of a given size while preserving Markdown formatting.
-
-    Args:
-        text: The text to split
-        chunk_size: Maximum size of each chunk (in UTF-16 code units)
-
-    Returns:
-        List of chunks with preserved Markdown formatting
-    """
+    """Split text by UTF-16 length, reopening Markdown across boundaries."""
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be positive")
     if _utf16_len(text) <= chunk_size:
         return [text]
 
-    # Предварительная обработка очень длинных строк
-    max_line_utf16 = 3800  # Немного меньше чем chunk_size для обеспечения безопасности
-    processed_lines = []
-
-    for line in text.split('\n'):
-        if _utf16_len(line) > max_line_utf16:
-            # Разбиваем длинную строку на части накоплением по UTF-16
-            part = ""
-            part_len = 0
-            for ch in line:
-                ch_len = _utf16_len(ch)
-                if part_len + ch_len > max_line_utf16:
-                    processed_lines.append(part)
-                    part = ch
-                    part_len = ch_len
-                else:
-                    part += ch
-                    part_len += ch_len
-            if part:
-                processed_lines.append(part)
-        else:
-            processed_lines.append(line)
-
-    chunks = []
-    current_chunk = ""
+    chunks: list[str] = []
+    current = ""
     current_len = 0
-    markdown_stack: list[str] = []  # Стек для отслеживания открытых Markdown-элементов
+    prefix_only = False
+    stack: list[str] = []
+    index = 0
 
-    def close_markdown_markers(chunk: str) -> str:
-        for md in reversed(markdown_stack):
-            if md == '```':
-                if chunk and not chunk.endswith('\n'):
-                    chunk += '\n'
-                chunk += md
-            elif not chunk.endswith(md):
-                chunk += md
-        return chunk
+    def opening(markers: list[str]) -> str:
+        return "".join("```\n" if marker == "```" else marker for marker in markers)
 
-    def opening_markdown_prefix() -> str:
-        prefix = ""
-        for md in markdown_stack:
-            if md == '```':
-                if prefix and not prefix.endswith('\n'):
-                    prefix += '\n'
-                prefix += md
+    def closing(markers: list[str], content: str) -> str:
+        suffix = ""
+        for marker in reversed(markers):
+            if marker == "```":
+                suffix += ("" if (content + suffix).endswith("\n") else "\n") + marker
             else:
-                prefix += md
-        return prefix
+                suffix += marker
+        return suffix
 
-    def update_markdown_stack(line: str) -> None:
-        stripped = line.lstrip()
-        if stripped.startswith('```'):
-            if '```' in markdown_stack:
-                for index in range(len(markdown_stack) - 1, -1, -1):
-                    if markdown_stack[index] == '```':
-                        markdown_stack.pop(index)
-                        break
-            else:
-                markdown_stack.append('```')
-            return
-
-        if '```' in markdown_stack:
-            return
-
-        index = 0
-        while index < len(line):
-            char = line[index]
-            if char not in ['*', '_', '`']:
-                index += 1
+    while index < len(text):
+        if current and not stack and index > 0 and text[index - 1] == "\n":
+            line_end = text.find("\n", index)
+            line = text[index:line_end if line_end >= 0 else len(text)]
+            line_len = _utf16_len(line)
+            if current_len + line_len > chunk_size:
+                chunks.append(current)
+                current = ""
+                current_len = 0
+                prefix_only = False
+        marker = None
+        next_stack = stack.copy()
+        fence = text.startswith("```", index) and (index == 0 or text[index - 1] == "\n")
+        if fence and chunk_size >= 8:
+            if stack and stack[-1] == "```":
+                marker = "```"
+                next_stack.pop()
+            elif "```" not in stack:
+                marker = "```"
+                next_stack.append(marker)
+        elif chunk_size >= 8 and "```" not in stack and text[index] in "*_`":
+            ch = text[index]
+            intraword = ch == "_" and index > 0 and index + 1 < len(text) and text[index - 1].isalnum() and text[index + 1].isalnum()
+            if not intraword and not text.startswith("```", index):
+                candidate = ch * (2 if text.startswith(ch * 2, index) else 1)
+                if stack and stack[-1] == candidate:
+                    marker = candidate
+                    next_stack.pop()
+                elif text.find(candidate, index + len(candidate)) >= 0:
+                    if _utf16_len(opening(stack) + candidate + closing(stack + [candidate], candidate)) < chunk_size:
+                        marker = candidate
+                        next_stack.append(marker)
+        token = marker or text[index]
+        token_len = _utf16_len(token)
+        if token_len > chunk_size:
+            raise ValueError("chunk_size is too small for a character")
+        trial = current + token
+        if current_len + token_len + _utf16_len(closing(next_stack, trial)) > chunk_size:
+            if current and current != opening(stack):
+                chunks.append(current + closing(stack, current))
+                current = opening(stack)
+                current_len = _utf16_len(current)
+                prefix_only = bool(current)
                 continue
-
-            if char == '`':
-                run_end = index
-                while run_end < len(line) and line[run_end] == '`':
-                    run_end += 1
-                run_length = run_end - index
-                if run_length >= 3:
-                    index = run_end
-                    continue
-                marker = char * run_length
-                index = run_end
-            elif index + 1 < len(line) and line[index + 1] == char:
-                marker = char * 2
-                index += 2
-            else:
-                marker = char
-                index += 1
-
-            if markdown_stack and markdown_stack[-1] == marker:
-                markdown_stack.pop()
-            else:
-                markdown_stack.append(marker)
-
-    # Используем предварительно обработанные строки
-    for line in processed_lines:
-        line_len = _utf16_len(line)
-        separator_len = 1 if current_chunk else 0  # '\n'
-        closing_overhead = (
-            _utf16_len(close_markdown_markers(current_chunk)) - _utf16_len(current_chunk)
-        )
-
-        # Если текущая строка с переносом превысит размер чанка
-        if current_len + separator_len + line_len + closing_overhead > chunk_size:
-            # Закрываем все открытые Markdown-элементы
-            current_chunk = close_markdown_markers(current_chunk)
-
-            chunks.append(current_chunk.strip())
-
-            # Открываем Markdown-элементы для нового чанка
-            current_chunk = opening_markdown_prefix()
-            current_len = _utf16_len(current_chunk)
-
-        # Добавляем строку к текущему чанку
-        if current_chunk:
-            current_chunk += '\n'
-            current_len += 1
-        current_chunk += line
-        current_len += line_len
-
-        # Отслеживаем Markdown-элементы в строке
-        update_markdown_stack(line)
-
-    # Добавляем последний чанк
-    if current_chunk:
-        # Закрываем все открытые Markdown-элементы
-        current_chunk = close_markdown_markers(current_chunk)
-        chunks.append(current_chunk.strip())
-
+            # A very small limit cannot accommodate formatting wrappers.
+            if current and not prefix_only:
+                chunks.append(current)
+            stack.clear()
+            current = ""
+            current_len = 0
+            prefix_only = False
+            continue
+        current = trial
+        current_len += token_len
+        prefix_only = False
+        stack = next_stack
+        index += len(token)
+    if current:
+        chunks.append(current + closing(stack, current))
     return chunks
-
 
 def render_markdown_message_entities(markdown_text: str, max_utf16_len: int = 4096) -> list[tuple[str, list[MessageEntity]]]:
     """
@@ -931,11 +873,11 @@ def _budget_user_and_name(update: Update, is_inline: bool):
         user = update.effective_user
     return (user.id if user else None), (user.name if user else "unknown")
 
-async def get_remaining_budget_async(config, usage, update: Update, is_inline=False) -> float:
+async def get_remaining_budget_async(config, usage, update: Update, is_inline=False, current_cost=None) -> float:
     user_id, name = _budget_user_and_name(update, is_inline)
-    return await get_remaining_budget_for_user_async(config, usage, user_id, name)
+    return await get_remaining_budget_for_user_async(config, usage, user_id, name, current_cost=current_cost)
 
-async def get_remaining_budget_for_user_async(config, usage, user_id, name="unknown") -> float:
+async def get_remaining_budget_for_user_async(config, usage, user_id, name="unknown", current_cost=None) -> float:
     if user_id is None:
         return 0.0
     user_tracker = usage.get(user_id)
@@ -949,7 +891,8 @@ async def get_remaining_budget_for_user_async(config, usage, user_id, name="unkn
     user_budget = get_user_budget(config, user_id)
     budget_period = config['budget_period']
     if user_budget is not None:
-        current_cost = await user_tracker.get_current_cost_async()
+        if current_cost is None:
+            current_cost = await user_tracker.get_current_cost_async()
         return user_budget - current_cost[_BUDGET_COST_MAP.get(budget_period, "cost_month")]
 
     guest_tracker = usage.get('guests')

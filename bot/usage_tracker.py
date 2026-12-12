@@ -691,20 +691,22 @@ class UsageTracker:
         today = date.today()
         self._record_usage_event("chat_tokens", int(tokens), cost, metadata=metadata, event_date=str(today))
 
-    def get_current_token_usage(self):
+    def get_current_token_usage(self, *, usage=None):
         """Get token amounts used for today and this month
 
         :return: total number of tokens used per day and per month
         """
-        self._refresh_usage()
+        if usage is None:
+            self._refresh_usage()
+            usage = self.usage
         today = date.today()
-        if str(today) in self.usage["usage_history"]["chat_tokens"]:
-            usage_day = self.usage["usage_history"]["chat_tokens"][str(today)]
+        if str(today) in usage["usage_history"]["chat_tokens"]:
+            usage_day = usage["usage_history"]["chat_tokens"][str(today)]
         else:
             usage_day = 0
         month = str(today)[:7]  # year-month as string
         usage_month = 0
-        for today, tokens in self.usage["usage_history"]["chat_tokens"].items():
+        for today, tokens in usage["usage_history"]["chat_tokens"].items():
             if today.startswith(month):
                 usage_month += tokens
         return usage_day, usage_month
@@ -738,20 +740,22 @@ class UsageTracker:
             event_date=str(today),
         )
 
-    def get_current_image_count(self):
+    def get_current_image_count(self, *, usage=None):
         """Get number of images requested for today and this month.
 
         :return: total number of images requested per day and per month
         """
-        self._refresh_usage()
+        if usage is None:
+            self._refresh_usage()
+            usage = self.usage
         today = date.today()
-        if str(today) in self.usage["usage_history"]["number_images"]:
-            usage_day = sum(self.usage["usage_history"]["number_images"][str(today)])
+        if str(today) in usage["usage_history"]["number_images"]:
+            usage_day = sum(usage["usage_history"]["number_images"][str(today)])
         else:
             usage_day = 0
         month = str(today)[:7]  # year-month as string
         usage_month = 0
-        for today, images in self.usage["usage_history"]["number_images"].items():
+        for today, images in usage["usage_history"]["number_images"].items():
             if today.startswith(month):
                 usage_month += sum(images)
         return usage_day, usage_month
@@ -771,20 +775,22 @@ class UsageTracker:
         token_price = round(tokens * vision_token_price / 1000, 6)
         self._record_usage_event("vision_tokens", int(tokens), token_price, event_date=str(today))
 
-    def get_current_vision_tokens(self):
+    def get_current_vision_tokens(self, *, usage=None):
         """Get vision tokens for today and this month.
 
         :return: total amount of vision tokens per day and per month
         """
-        self._refresh_usage()
+        if usage is None:
+            self._refresh_usage()
+            usage = self.usage
         today = date.today()
-        if str(today) in self.usage["usage_history"]["vision_tokens"]:
-            tokens_day = self.usage["usage_history"]["vision_tokens"][str(today)]
+        if str(today) in usage["usage_history"]["vision_tokens"]:
+            tokens_day = usage["usage_history"]["vision_tokens"][str(today)]
         else:
             tokens_day = 0
         month = str(today)[:7]  # year-month as string
         tokens_month = 0
-        for today, tokens in self.usage["usage_history"]["vision_tokens"].items():
+        for today, tokens in usage["usage_history"]["vision_tokens"].items():
             if today.startswith(month):
                 tokens_month += tokens
         return tokens_day, tokens_month
@@ -814,25 +820,27 @@ class UsageTracker:
             event_date=str(today),
         )
 
-    def get_current_tts_usage(self):
+    def get_current_tts_usage(self, *, usage=None):
         """Get length of speech generated for today and this month.
 
         :return: total amount of characters converted to speech per day and per month
         """
 
-        self._refresh_usage()
+        if usage is None:
+            self._refresh_usage()
+            usage = self.usage
         today = date.today()
         characters_day = 0
-        for tts_model in self.usage["usage_history"]["tts_characters"]:
-            if tts_model in self.usage["usage_history"]["tts_characters"] and \
-                str(today) in self.usage["usage_history"]["tts_characters"][tts_model]:
-                characters_day += self.usage["usage_history"]["tts_characters"][tts_model][str(today)]
+        for tts_model in usage["usage_history"]["tts_characters"]:
+            if tts_model in usage["usage_history"]["tts_characters"] and \
+                str(today) in usage["usage_history"]["tts_characters"][tts_model]:
+                characters_day += usage["usage_history"]["tts_characters"][tts_model][str(today)]
 
         month = str(today)[:7]  # year-month as string
         characters_month = 0
-        for tts_model in self.usage["usage_history"]["tts_characters"]:
-            if tts_model in self.usage["usage_history"]["tts_characters"]: 
-                for today, characters in self.usage["usage_history"]["tts_characters"][tts_model].items():
+        for tts_model in usage["usage_history"]["tts_characters"]:
+            if tts_model in usage["usage_history"]["tts_characters"]:
+                for today, characters in usage["usage_history"]["tts_characters"][tts_model].items():
                     if today.startswith(month):
                         characters_month += characters
         return int(characters_day), int(characters_month)
@@ -863,20 +871,22 @@ class UsageTracker:
         """
         self._record_usage_event("cost_adjustment", 0, float(request_cost), event_date=str(date.today()))
 
-    def get_current_transcription_duration(self):
+    def get_current_transcription_duration(self, *, usage=None):
         """Get minutes and seconds of audio transcribed for today and this month.
 
         :return: total amount of time transcribed per day and per month (4 values)
         """
-        self._refresh_usage()
+        if usage is None:
+            self._refresh_usage()
+            usage = self.usage
         today = date.today()
-        if str(today) in self.usage["usage_history"]["transcription_seconds"]:
-            seconds_day = self.usage["usage_history"]["transcription_seconds"][str(today)]
+        if str(today) in usage["usage_history"]["transcription_seconds"]:
+            seconds_day = usage["usage_history"]["transcription_seconds"][str(today)]
         else:
             seconds_day = 0
         month = str(today)[:7]  # year-month as string
         seconds_month = 0
-        for today, seconds in self.usage["usage_history"]["transcription_seconds"].items():
+        for today, seconds in usage["usage_history"]["transcription_seconds"].items():
             if today.startswith(month):
                 seconds_month += seconds
         minutes_day, seconds_day = divmod(seconds_day, 60)
@@ -884,17 +894,19 @@ class UsageTracker:
         return int(minutes_day), round(seconds_day, 2), int(minutes_month), round(seconds_month, 2)
 
     # general functions
-    def get_current_cost(self):
+    def get_current_cost(self, *, usage=None):
         """Get total USD amount of all requests of the current day, week and month
 
         :return: cost of current day, week and month
         """
-        self._refresh_usage()
-        cost_day = self.usage["current_cost"]["day"]
-        cost_week = self.usage["current_cost"].get("week", cost_day)
-        cost_month = self.usage["current_cost"]["month"]
-        if "all_time" in self.usage["current_cost"]:
-            cost_all_time = self.usage["current_cost"]["all_time"]
+        if usage is None:
+            self._refresh_usage()
+            usage = self.usage
+        cost_day = usage["current_cost"]["day"]
+        cost_week = usage["current_cost"].get("week", cost_day)
+        cost_month = usage["current_cost"]["month"]
+        if "all_time" in usage["current_cost"]:
+            cost_all_time = usage["current_cost"]["all_time"]
         else:
             cost_all_time = self.initialize_all_time_cost()
         return {"cost_today": cost_day, "cost_week": cost_week, "cost_month": cost_month, "cost_all_time": cost_all_time}
@@ -956,6 +968,18 @@ class UsageTracker:
 
     async def get_current_cost_async(self):
         return await asyncio.to_thread(self.get_current_cost)
+
+    def get_current_stats(self):
+        with self._file_lock:
+            usage = self._snapshot_usage(self.usage.get("user_name", ""))
+        return (
+            self.get_current_token_usage(usage=usage), self.get_current_image_count(usage=usage),
+            self.get_current_transcription_duration(usage=usage), self.get_current_vision_tokens(usage=usage),
+            self.get_current_tts_usage(usage=usage), self.get_current_cost(usage=usage),
+        )
+
+    async def get_current_stats_async(self):
+        return await asyncio.to_thread(self.get_current_stats)
 
     async def get_current_token_usage_async(self):
         return await asyncio.to_thread(self.get_current_token_usage)

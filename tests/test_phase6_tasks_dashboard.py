@@ -604,3 +604,26 @@ def test_running_count_on_all_tasks_button():
     assert markup.inline_keyboard[0][0].text.endswith(" 1")
     _, empty_markup = bot._render_tasks_dashboard([], bot_language="en")
     assert empty_markup.inline_keyboard[0][0].text.endswith(" 0")
+
+@pytest.mark.asyncio
+async def test_dashboard_collects_only_own_active_turn_and_queue():
+    bot = _DummyBot(_build_plugin_manager_with({}))
+    bot._active_turn_tasks = {
+        "own": {"chat_id": 100, "user_id": 42, "session_id": "s", "original_prompt": "my request"},
+        "other": {"chat_id": 100, "user_id": 43, "session_id": "x", "original_prompt": "private"},
+    }
+    bot._queued_messages = lambda chat, session, user: ["waiting message"] if (chat, session, user) == (100, "s", 42) else []
+    items = await bot._collect_dashboard_items(user_id=42, chat_id=100, bot_language="en")
+    assert [(item.title, item.status) for item in items] == [("my request", "running"), ("waiting message", "queued")]
+    for tab, expected in (("running", "my request"), ("queued", "waiting message")):
+        text, markup = bot._render_tasks_dashboard(items, active_tab=tab)
+        assert expected in text
+        assert f"tasks_ui:refresh:{tab}:0" in _flatten_callbacks(markup)
+
+@pytest.mark.asyncio
+async def test_dashboard_collects_queue_from_inactive_protected_session_and_none():
+    bot = _DummyBot(_build_plugin_manager_with({}))
+    bot._protected_session_ids = lambda chat: {"old"}
+    bot._queued_messages = lambda chat, session, user: {"old": ["old session"], None: ["no session"]}.get(session, [])
+    items = await bot._collect_dashboard_items(user_id=42, chat_id=100, bot_language="en")
+    assert {item.title for item in items} == {"old session", "no session"}

@@ -102,6 +102,22 @@ class SteeringQueue:
             return [item for item in self._queues.get(chat_id, ())
                     if item.mode == "queue" and item.session_id == session_id and item.user_id == user_id]
 
+    def remove_queued(self, chat_id: Any, *, session_id: str | None, user_id: int, message_id: int) -> bool:
+        with session_activity_lock, self._lock:
+            queue = self._queues.get(chat_id)
+            if not queue:
+                return False
+            for item in queue:
+                if (item.mode == "queue" and item.session_id == session_id
+                        and item.user_id == user_id and item.message_id == message_id):
+                    queue.remove(item)
+                    if item.update is not None:
+                        forget_session(get_conversation_key(item.update), item.session_id)
+                    if not queue:
+                        self._queues.pop(chat_id, None)
+                    return True
+            return False
+
     def count(self, chat_id: Any) -> int:
         with self._lock:
             return len(self._queues.get(chat_id, ()))

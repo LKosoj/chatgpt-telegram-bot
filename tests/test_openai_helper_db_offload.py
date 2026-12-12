@@ -158,3 +158,30 @@ async def test_close_drain_called_before_http_client_close():
     await OpenAIHelper.close(helper)
 
     assert call_order.index("drain") < call_order.index("http_close")
+
+@pytest.mark.asyncio
+async def test_parallel_saves_only_generate_one_name_and_allow_retry():
+    import asyncio
+    helper = _make_helper_for_save()
+    helper.db = SimpleNamespace(save_conversation_context_async=AsyncMock(return_value='s'))
+    started, release = asyncio.Event(), asyncio.Event()
+    async def naming(*args):
+        started.set()
+        await release.wait()
+        raise RuntimeError('failure')
+    helper._ensure_session_name_with_llm = AsyncMock(side_effect=naming)
+    args = (1, {'messages': []}, None, None, None, 's')
+    await helper._save_conversation_context(*args)
+    await started.wait()
+    await helper._save_conversation_context(*args)
+    assert helper._ensure_session_name_with_llm.await_count == 1
+    task = next(iter(helper._background_tasks))
+    release.set()
+    with pytest.raises(RuntimeError):
+        await task
+    await asyncio.sleep(0)
+    await helper._save_conversation_context(*args)
+    assert len(helper._background_tasks) == 1
+    task = next(iter(helper._background_tasks))
+    with pytest.raises(RuntimeError):
+        await task

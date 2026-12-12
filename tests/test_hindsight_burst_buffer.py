@@ -56,23 +56,23 @@ def _make_plugin(*, auto_save: bool = True, burst_enabled: bool = True, **overri
     return plugin
 
 
-def _user_payload(user_id=1, chat_id=1, text="hi"):
+def _user_payload(user_id=1, chat_id=1, text="hi", session_id="sess-active"):
     return UserMessagePayload(
         chat_id=chat_id, user_id=user_id, request_id="r1", text=text,
-        has_image=False, has_voice=False, is_command=False, ts=0.0,
+        has_image=False, has_voice=False, is_command=False, ts=0.0, session_id=session_id,
     )
 
 
-def _assistant_payload(user_id=1, chat_id=1, text="hello"):
+def _assistant_payload(user_id=1, chat_id=1, text="hello", session_id="sess-active"):
     return AssistantResponsePayload(
         chat_id=chat_id, user_id=user_id, request_id="r1", text=text,
-        tokens=10, model="m", ts=0.0,
+        tokens=10, model="m", ts=0.0, session_id=session_id,
     )
 
 
-async def _full_turn(plugin, user_id=1, chat_id=1, utext="hi", atext="hello"):
-    await plugin.on_user_message(_user_payload(user_id, chat_id, utext))
-    await plugin.on_assistant_response(_assistant_payload(user_id, chat_id, atext))
+async def _full_turn(plugin, user_id=1, chat_id=1, utext="hi", atext="hello", session_id="sess-active"):
+    await plugin.on_user_message(_user_payload(user_id, chat_id, utext, session_id))
+    await plugin.on_assistant_response(_assistant_payload(user_id, chat_id, atext, session_id))
 
 
 # --- Accumulation without reaching the threshold ---------------------------
@@ -83,7 +83,7 @@ async def test_accumulates_without_flush_below_max_turns():
     await _full_turn(plugin)
     await _full_turn(plugin)
 
-    key = (1, 1, False)
+    key = (1, 1, False, "sess-active")
     buf = plugin._turn_buffers[key]
     assert buf.turn_count == 2
     assert [m["role"] for m in buf.messages] == ["user", "assistant", "user", "assistant"]
@@ -99,7 +99,7 @@ async def test_flushes_immediately_on_max_turns():
     await _full_turn(plugin)
     await _full_turn(plugin)
 
-    key = (1, 1, False)
+    key = (1, 1, False, "sess-active")
     assert key not in plugin._turn_buffers
     plugin._db_run_sync.assert_awaited_once()
     call = plugin._db_run_sync.call_args
@@ -107,7 +107,7 @@ async def test_flushes_immediately_on_max_turns():
     assert call.args[1] == 1  # user_id
     assert call.args[2] == "sess-active"  # active session_id
     assert len(call.args[3]) == 6  # 3 turns * (user + assistant)
-    assert call.kwargs == {"kind": "burst"}
+    assert call.kwargs == {"kind": "burst", "session_owner_id": 1}
 
 
 # --- Quiet-timeout flush via sweep, not earlier -----------------------------
@@ -124,12 +124,12 @@ async def test_sweep_flushes_only_after_quiet_seconds(monkeypatch):
     clock["now"] = 50.0
     await plugin._burst_sweep_tick(application=None)
     plugin._db_run_sync.assert_not_awaited()
-    assert (1, 1, False) in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") in plugin._turn_buffers
 
     clock["now"] = 150.0
     await plugin._burst_sweep_tick(application=None)
     plugin._db_run_sync.assert_awaited_once()
-    assert (1, 1, False) not in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") not in plugin._turn_buffers
 
 
 # --- auto_save_enabled=False disables buffering entirely --------------------
@@ -155,7 +155,7 @@ async def test_concurrent_turns_same_key_no_lost_messages_no_double_flush():
     plugin._db_run_sync.assert_awaited_once()
     call = plugin._db_run_sync.call_args
     assert len(call.args[3]) == 10  # 5 turns * (user + assistant), nothing lost
-    assert (1, 1, False) not in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") not in plugin._turn_buffers
 
 
 # --- close_async drains every key -------------------------------------------
@@ -188,7 +188,7 @@ async def test_on_session_before_delete_discards_live_buffer_without_duplicate_b
     )
     await plugin.on_session_before_delete(payload)
 
-    assert (42, 7, False) not in plugin._turn_buffers
+    assert (42, 7, False, "sess-active") not in plugin._turn_buffers
     # Only the session_close job is enqueued — no duplicate burst job.
     assert plugin._db_run_sync.await_count == 1
     assert plugin._db_run_sync.call_args.kwargs.get("kind") is None
@@ -206,12 +206,12 @@ def _delete_payload(session_id, *, is_deletion=True):
 async def test_on_session_before_delete_keeps_buffer_when_deleted_session_is_not_active():
     plugin = _make_plugin(hindsight_burst_max_turns=100)
     await _full_turn(plugin, user_id=42, chat_id=7)
-    before = plugin._turn_buffers[(42, 7, False)]
+    before = plugin._turn_buffers[(42, 7, False, "sess-active")]
     turn_count, messages = before.turn_count, list(before.messages)
 
     await plugin.on_session_before_delete(_delete_payload("s-old"))
 
-    after = plugin._turn_buffers[(42, 7, False)]
+    after = plugin._turn_buffers[(42, 7, False, "sess-active")]
     assert after.turn_count == turn_count
     assert after.messages == messages
     assert plugin._db_run_sync.await_count == 1
@@ -226,8 +226,8 @@ async def test_on_session_before_delete_keeps_autonomous_buffer_when_active_sess
 
     await plugin.on_session_before_delete(_delete_payload("sess-active"))
 
-    assert (42, 7, False) not in plugin._turn_buffers
-    assert (42, 7, True) in plugin._turn_buffers
+    assert (42, 7, False, "sess-active") not in plugin._turn_buffers
+    assert (42, 7, True, "sess-active") in plugin._turn_buffers
 
 
 @pytest.mark.asyncio
@@ -238,7 +238,7 @@ async def test_on_session_before_delete_keeps_buffer_when_active_session_lookup_
 
     await plugin.on_session_before_delete(_delete_payload("sess-active"))
 
-    assert (42, 7, False) in plugin._turn_buffers
+    assert (42, 7, False, "sess-active") not in plugin._turn_buffers
     assert plugin._db_run_sync.await_count == 1
 
 
@@ -249,7 +249,7 @@ async def test_on_session_before_delete_summarise_reset_of_active_session_discar
 
     await plugin.on_session_before_delete(_delete_payload("sess-active", is_deletion=False))
 
-    assert (42, 7, False) not in plugin._turn_buffers
+    assert (42, 7, False, "sess-active") not in plugin._turn_buffers
 
 
 # --- Regression: on_session_reset must not touch the buffer ----------------
@@ -258,7 +258,7 @@ async def test_on_session_before_delete_summarise_reset_of_active_session_discar
 async def test_on_session_reset_does_not_touch_buffer():
     plugin = _make_plugin(hindsight_burst_max_turns=100)
     await _full_turn(plugin)
-    before = plugin._turn_buffers[(1, 1, False)]
+    before = plugin._turn_buffers[(1, 1, False, "sess-active")]
     snapshot_messages = list(before.messages)
     snapshot_turn_count = before.turn_count
 
@@ -269,7 +269,7 @@ async def test_on_session_reset_does_not_touch_buffer():
         SessionResetPayload(chat_id=1, user_id=1, reason="final_delivery", terminal_only=False)
     )
 
-    after = plugin._turn_buffers[(1, 1, False)]
+    after = plugin._turn_buffers[(1, 1, False, "sess-active")]
     assert after.messages == snapshot_messages
     assert after.turn_count == snapshot_turn_count
     plugin._db_run_sync.assert_not_awaited()
@@ -278,29 +278,13 @@ async def test_on_session_reset_does_not_touch_buffer():
 # --- No active session: flush retains the buffer instead of losing it ------
 
 @pytest.mark.asyncio
-async def test_flush_retains_buffer_when_no_active_session_and_retries_next_turn():
+async def test_flush_uses_pinned_session_without_active_lookup():
     plugin = _make_plugin(hindsight_burst_max_turns=3)
     plugin.db_handle = FakeDbHandle(active_session_id=None)
-
     await _full_turn(plugin)
     await _full_turn(plugin)
     await _full_turn(plugin)
-
-    key = (1, 1, False)
-    assert key in plugin._turn_buffers
-    assert plugin._turn_buffers[key].turn_count == 3
-    assert len(plugin._turn_buffers[key].messages) == 6
-    plugin._db_run_sync.assert_not_awaited()
-
-    # A session becomes active later; the next turn's flush attempt sends the
-    # whole retained buffer — nothing lost.
-    plugin.db_handle.active_session_id = "sess-active"
-    await _full_turn(plugin)
-
-    assert key not in plugin._turn_buffers
-    plugin._db_run_sync.assert_awaited_once()
-    call = plugin._db_run_sync.call_args
-    assert len(call.args[3]) == 8  # 4 turns * (user + assistant), nothing lost
+    assert plugin._db_run_sync.call_args.args[2] == "sess-active"
 
 
 # --- Flush failure (DB exception): buffer retained and retried later -------
@@ -318,7 +302,7 @@ async def test_sweep_retains_buffer_on_db_exception_and_retries_next_sweep(monke
     clock["now"] = 150.0
     await plugin._burst_sweep_tick(application=None)
     assert plugin._db_run_sync.await_count == 1
-    key = (1, 1, False)
+    key = (1, 1, False, "sess-active")
     assert key in plugin._turn_buffers
     assert plugin._turn_buffers[key].turn_count == 1  # nothing lost
 
@@ -340,8 +324,8 @@ async def test_clear_memory_discards_buffered_turns_prevents_stale_burst_job(mon
 
     await _full_turn(plugin, user_id=1, chat_id=1)
     await _full_turn(plugin, user_id=1, chat_id=2)
-    assert (1, 1, False) in plugin._turn_buffers
-    assert (1, 2, False) in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") in plugin._turn_buffers
+    assert (1, 2, False, "sess-active") in plugin._turn_buffers
 
     plugin.client = SimpleNamespace(clear_bank=AsyncMock(), enabled=True)
     await plugin._clear_memory(helper=None, user_id=1)
@@ -366,7 +350,7 @@ async def test_buffer_messages_trimmed_at_max_buffer_messages():
     await _full_turn(plugin, utext="t2a", atext="t2b")
     await _full_turn(plugin, utext="t3a", atext="t3b")
 
-    buf = plugin._turn_buffers[(1, 1, False)]
+    buf = plugin._turn_buffers[(1, 1, False, "sess-active")]
     assert len(buf.messages) == 4
     assert [m["content"] for m in buf.messages] == ["t2a", "t2b", "t3a", "t3b"]
     assert buf.turn_count == 3  # turn_count itself is not trimmed
@@ -392,9 +376,9 @@ async def test_dict_size_capped_at_max_buffers_evicts_oldest(monkeypatch):
     await _full_turn(plugin, user_id=3, chat_id=1)  # dict full -> evicts oldest (user 1)
 
     assert len(plugin._turn_buffers) == 2
-    assert (1, 1, False) not in plugin._turn_buffers
-    assert (2, 1, False) in plugin._turn_buffers
-    assert (3, 1, False) in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") not in plugin._turn_buffers
+    assert (2, 1, False, "sess-active") in plugin._turn_buffers
+    assert (3, 1, False, "sess-active") in plugin._turn_buffers
 
 
 # --- Autonomous capture: on_assistant_response(autonomous=True) uses a buffer key
@@ -404,7 +388,7 @@ async def test_dict_size_capped_at_max_buffers_evicts_oldest(monkeypatch):
 def _autonomous_assistant_payload(user_id=1, chat_id=1, text="auto-hello"):
     return AssistantResponsePayload(
         chat_id=chat_id, user_id=user_id, request_id="r1", text=text,
-        tokens=10, model="m", ts=0.0, autonomous=True,
+        tokens=10, model="m", ts=0.0, session_id="sess-active", autonomous=True,
     )
 
 
@@ -416,8 +400,8 @@ async def test_autonomous_response_uses_separate_buffer_key_from_live_turns():
     # exercise the hook directly the way it is actually fired in production.
     await plugin.on_assistant_response(_autonomous_assistant_payload(user_id=1, chat_id=1))
 
-    live_key = (1, 1, False)
-    autonomous_key = (1, 1, True)
+    live_key = (1, 1, False, "sess-active")
+    autonomous_key = (1, 1, True, "sess-active")
     assert live_key in plugin._turn_buffers
     assert autonomous_key in plugin._turn_buffers
     assert plugin._turn_buffers[live_key].messages == [
@@ -433,10 +417,10 @@ async def test_autonomous_buffer_flush_enqueues_job_with_autonomous_flag():
     plugin = _make_plugin(hindsight_burst_max_turns=1)
     await plugin.on_assistant_response(_autonomous_assistant_payload(user_id=1, chat_id=1))
 
-    assert (1, 1, True) not in plugin._turn_buffers  # flushed immediately, max_turns=1
+    assert (1, 1, True, "sess-active") not in plugin._turn_buffers  # flushed immediately, max_turns=1
     plugin._db_run_sync.assert_awaited_once()
     call = plugin._db_run_sync.call_args
-    assert call.kwargs == {"kind": "burst", "autonomous": True}
+    assert call.kwargs == {"kind": "burst", "session_owner_id": 1, "autonomous": True}
 
 
 # --- Integration: an autonomous burst flush reaches _finalize_tick, which passes
@@ -484,7 +468,7 @@ async def test_autonomous_burst_flush_extraction_includes_addendum(tmp_path, mon
 
     await plugin.on_assistant_response(AssistantResponsePayload(
         chat_id=9, user_id=9, request_id="r1", text="did the scheduled thing",
-        tokens=1, model="m", ts=0.0, autonomous=True,
+        tokens=1, model="m", ts=0.0, autonomous=True, session_id=session_id,
     ))
 
     with database.get_connection() as conn:
@@ -533,8 +517,8 @@ async def test_burst_flush_writes_kind_burst_row_and_finalize_tick_claims_it(tmp
     plugin.db_handle = DbHandle(database)
     session_id = database.create_session(7)
 
-    await _full_turn(plugin, user_id=7, chat_id=7, utext="hi", atext="hello")
-    await _full_turn(plugin, user_id=7, chat_id=7, utext="bye", atext="see ya")
+    await _full_turn(plugin, user_id=7, chat_id=7, utext="hi", atext="hello", session_id=session_id)
+    await _full_turn(plugin, user_id=7, chat_id=7, utext="bye", atext="see ya", session_id=session_id)
 
     with database.get_connection() as conn:
         row = conn.execute(
@@ -578,7 +562,7 @@ async def test_sweep_waits_for_assistant_reply_when_turn_count_zero(monkeypatch)
     clock["now"] = 150.0
     await plugin._burst_sweep_tick(application=None)
     plugin._db_run_sync.assert_not_awaited()
-    assert (1, 1, False) in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") in plugin._turn_buffers
 
     # Once assistant replies and quiet_seconds passes, flush the complete pair
     clock["now"] = 160.0
@@ -601,15 +585,15 @@ async def test_on_user_message_skips_commands_and_blank_text_for_burst():
     ))
     await plugin.on_user_message(UserMessagePayload(
         chat_id=1, user_id=1, request_id="r2", text="   \n\t  ",
-        has_image=False, has_voice=False, is_command=False, ts=0.0,
+        has_image=False, has_voice=False, is_command=False, ts=0.0, session_id="sess-active",
     ))
 
     assert plugin._turn_buffers == {}
     assert plugin._append_memory_event.await_count == 2
 
     await plugin.on_user_message(_user_payload(1, 1, "hello"))
-    assert (1, 1, False) in plugin._turn_buffers
-    assert plugin._turn_buffers[(1, 1, False)].messages == [{"role": "user", "content": "hello"}]
+    assert (1, 1, False, "sess-active") in plugin._turn_buffers
+    assert plugin._turn_buffers[(1, 1, False, "sess-active")].messages == [{"role": "user", "content": "hello"}]
     assert plugin._append_memory_event.await_count == 3
 
 
@@ -619,7 +603,7 @@ async def test_flush_drops_non_autonomous_assistant_only_buffer_without_db_inser
 
     await plugin.on_assistant_response(_assistant_payload(1, 1, "unprompted reply"))
 
-    assert (1, 1, False) not in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") not in plugin._turn_buffers
     plugin._db_run_sync.assert_not_awaited()
 
 
@@ -631,7 +615,7 @@ async def test_sweep_waits_for_trailing_user_even_when_turn_count_positive(monke
     )
     plugin = _make_plugin(hindsight_burst_quiet_seconds=100, hindsight_burst_max_turns=100)
     await _full_turn(plugin, 1, 1, utext="turn 1", atext="reply 1")
-    assert plugin._turn_buffers[(1, 1, False)].turn_count == 1
+    assert plugin._turn_buffers[(1, 1, False, "sess-active")].turn_count == 1
 
     clock["now"] = 10.0
     await plugin.on_user_message(_user_payload(1, 1, "turn 2 long task"))
@@ -640,7 +624,7 @@ async def test_sweep_waits_for_trailing_user_even_when_turn_count_positive(monke
     clock["now"] = 150.0
     await plugin._burst_sweep_tick(application=None)
     plugin._db_run_sync.assert_not_awaited()
-    assert (1, 1, False) in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") in plugin._turn_buffers
 
     # Once assistant replies and quiet_seconds passes, flush all 4 messages together
     clock["now"] = 160.0
@@ -665,13 +649,13 @@ async def test_sweep_flushes_trailing_user_after_fallback_window(monkeypatch):
     clock["now"] = 350.0
     await plugin._burst_sweep_tick(application=None)
     plugin._db_run_sync.assert_not_awaited()
-    assert (1, 1, False) in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") in plugin._turn_buffers
 
     # Past 4x quiet_seconds without assistant reply: fallback flushes the buffer
     clock["now"] = 405.0
     await plugin._burst_sweep_tick(application=None)
     plugin._db_run_sync.assert_awaited_once()
-    assert (1, 1, False) not in plugin._turn_buffers
+    assert (1, 1, False, "sess-active") not in plugin._turn_buffers
     flushed_messages = plugin._db_run_sync.call_args.args[3]
     assert flushed_messages == [{"role": "user", "content": "orphaned user message"}]
 
@@ -690,10 +674,10 @@ async def test_replacement_uses_saved_active_status_without_touching_other_buffe
         messages=({"role": "user", "content": "remember"},),
     )
     await plugin.on_session_before_delete(payload)
-    assert ((42, 7, False) in plugin._turn_buffers) is (not was_active)
-    assert (42, 7, True) in plugin._turn_buffers
-    assert (42, 8, False) in plugin._turn_buffers
-    assert (43, 7, False) in plugin._turn_buffers
+    assert (42, 7, False, "sess-active") in plugin._turn_buffers
+    assert (42, 7, True, "sess-active") in plugin._turn_buffers
+    assert (42, 8, False, "sess-active") in plugin._turn_buffers
+    assert (43, 7, False, "sess-active") in plugin._turn_buffers
     plugin.db_handle.fetch_one.assert_not_awaited()
 
 
@@ -709,6 +693,79 @@ async def test_rejected_replacement_discards_only_known_active_buffer(was_active
         user_id=42, session_id="old", chat_id=7, was_active=was_active,
         messages=({"role": "user", "content": "remember"},),
     ))
-    assert ((42, 7, False) not in plugin._turn_buffers) is cleared
-    assert (42, 7, True) in plugin._turn_buffers
-    assert (42, 8, False) in plugin._turn_buffers
+    assert (42, 7, False, "sess-active") in plugin._turn_buffers
+    assert (42, 7, True, "sess-active") in plugin._turn_buffers
+    assert (42, 8, False, "sess-active") in plugin._turn_buffers
+
+@pytest.mark.asyncio
+async def test_group_author_buffers_keep_their_pinned_sessions():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=-7, session_id="group-old")
+    await _full_turn(plugin, user_id=42, chat_id=-7, session_id="group-new")
+    await _full_turn(plugin, user_id=42, chat_id=42, session_id="private")
+    await plugin._drain_user_turn_buffers(42)
+    assert [(call.args[1], call.args[2]) for call in plugin._db_run_sync.await_args_list] == [
+        (42, "group-old"), (42, "group-new"), (42, "private")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_deleting_one_session_preserves_other_session_buffer():
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7, session_id="old")
+    await _full_turn(plugin, user_id=42, chat_id=7, session_id="new")
+    await plugin.on_session_before_delete(_delete_payload("old"))
+    assert (42, 7, False, "old") not in plugin._turn_buffers
+    assert (42, 7, False, "new") in plugin._turn_buffers
+
+@pytest.mark.asyncio
+async def test_group_session_created_after_author_clear_is_saved(tmp_path, monkeypatch):
+    from bot.database import Database
+    from bot.plugins.db_handle import DbHandle
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "group.db"))
+    Database._reset_singleton()
+    db = Database()
+    plugin = HindsightMemoryPlugin()
+    with db.get_connection() as conn:
+        for statement in plugin.register_schema():
+            conn.execute(statement)
+        conn.execute("INSERT INTO hindsight_memory_clear_state (user_id, clear_generation, cleared_at) VALUES (?, 1, '2000-01-01')", (42,))
+    plugin.initialize(plugin_config={"hindsight_base_url": "http://x", "hindsight_api_token": "t", "hindsight_burst_max_turns": 1})
+    plugin.client = SimpleNamespace(enabled=True)
+    plugin.db_handle = DbHandle(db)
+    session_id = db.create_session(-7)
+    await _full_turn(plugin, user_id=42, chat_id=-7, session_id=session_id)
+    with db.get_connection() as conn:
+        row = conn.execute("SELECT user_id, session_id FROM hindsight_finalize_jobs").fetchone()
+    assert (row["user_id"], row["session_id"]) == (42, session_id)
+    Database._reset_singleton()
+
+@pytest.mark.asyncio
+async def test_deleted_group_session_flushes_author_with_snapshot_date(tmp_path, monkeypatch):
+    from bot.database import Database
+    from bot.plugins.db_handle import DbHandle
+
+    monkeypatch.setenv("DB_PATH", str(tmp_path / "deleted-group.db"))
+    Database._reset_singleton()
+    db = Database()
+    plugin = HindsightMemoryPlugin()
+    with db.get_connection() as conn:
+        for statement in plugin.register_schema():
+            conn.execute(statement)
+        conn.execute("INSERT INTO hindsight_memory_clear_state (user_id, clear_generation, cleared_at) VALUES (?, 1, '2000-01-01')", (42,))
+    plugin.initialize(plugin_config={"hindsight_base_url": "http://x", "hindsight_api_token": "t", "hindsight_burst_max_turns": 10})
+    plugin.client = SimpleNamespace(enabled=True)
+    plugin.db_handle = DbHandle(db)
+    session_id = db.create_session(-7)
+    created_at = db.get_session_details(-7, session_id)["created_at"]
+    await _full_turn(plugin, user_id=42, chat_id=-7, session_id=session_id)
+    db.delete_session(-7, session_id)
+    await plugin.on_session_before_delete(SessionBeforeDeletePayload(
+        user_id=-7, chat_id=-7, session_id=session_id, was_active=True,
+        session_created_at=created_at, messages=({"role": "user", "content": "group"},),
+    ))
+    with db.get_connection() as conn:
+        rows = conn.execute("SELECT user_id, session_id FROM hindsight_finalize_jobs ORDER BY user_id").fetchall()
+    assert [(row["user_id"], row["session_id"]) for row in rows] == [(-7, session_id), (42, session_id)]
+    Database._reset_singleton()

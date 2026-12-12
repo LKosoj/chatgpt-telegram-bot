@@ -17,7 +17,8 @@ logger = logging.getLogger(__name__)
 
 _CATEGORY_ORDER: tuple[str, ...] = ("reminders", "cron", "background", "goal_runs")
 
-_FILTER_TABS = ("all", *_CATEGORY_ORDER)
+_STATE_TABS = ("running", "queued", "scheduled", "needs_input")
+_FILTER_TABS = ("all", *_CATEGORY_ORDER, *_STATE_TABS)
 _VALID_TABS = frozenset(_FILTER_TABS)
 _MAX_ITEMS_SINGLE_TAB = 10
 _MAX_TITLE_CHARS = 64
@@ -139,6 +140,24 @@ class TasksDashboardMixin:
                 for entry in contribution:
                     if isinstance(entry, DashboardTaskItem):
                         items.append(entry)
+        sessions = set()
+        for turn_id, entry in (getattr(self, "_active_turn_tasks", None) or {}).items():
+            task = entry.get("task")
+            if entry.get("chat_id") != chat_id or entry.get("user_id") != user_id or entry.get("cancelled") or (task is not None and task.done()):
+                continue
+            sessions.add(entry.get("session_id"))
+            items.append(DashboardTaskItem(source="chat", category="chat", item_id=turn_id,
+                                           title=entry.get("original_prompt") or "", status="running"))
+        queued_messages = getattr(self, "_queued_messages", None)
+        if callable(queued_messages):
+            protected_sessions = getattr(self, "_protected_session_ids", None)
+            if callable(protected_sessions):
+                sessions.update(protected_sessions(chat_id))
+            sessions.add(None)
+            for session_id in sessions:
+                for index, message in enumerate(queued_messages(chat_id, session_id, user_id)):
+                    items.append(DashboardTaskItem(source="chat", category="chat", item_id=f"{session_id}:{index}",
+                                                   title=message, status="queued"))
         return items
 
     @staticmethod
@@ -163,8 +182,18 @@ class TasksDashboardMixin:
         grouped = {category: [] for category in _CATEGORY_ORDER}
         for item in items:
             grouped.setdefault(item.category, []).append(item)
-        ordered = [item for category, group in grouped.items()
-                   if tab == "all" or category == tab for item in group]
+        def matches(item: DashboardTaskItem) -> bool:
+            if tab == "running":
+                return item.status in {"running", "processing", "sending"}
+            if tab == "queued":
+                return item.status in {"queued", "waiting", "pending"} and item.category not in {"cron", "reminders"}
+            if tab == "scheduled":
+                return item.category in {"cron", "reminders"}
+            if tab == "needs_input":
+                return item.status in {"waiting_for_input", "blocked"}
+            return tab == "all" or item.category == tab
+        ordered = [item for group in grouped.values() for item in group if matches(item)]
+        filtered_counts = {category: sum(matches(item) for item in group) for category, group in grouped.items()}
         page_size = _MAX_ITEMS_SINGLE_TAB
         page = min(max(0, page), max(0, (len(ordered) - 1) // page_size))
         selected = ordered[page * page_size:(page + 1) * page_size]
@@ -174,11 +203,12 @@ class TasksDashboardMixin:
         keyboard: list[list[InlineKeyboardButton]] = []
         running_count = sum(item.status in {"running", "processing", "sending"} for item in items)
         tab_buttons = [InlineKeyboardButton(
-            ("✓ " if key == tab else "") + translate('tasks_tab_' + key) + f" ({len(items) if key == 'all' else len(grouped[key])})"
+            ("✓ " if key == tab else "") + translate('tasks_tab_' + key) + f" ({len(items) if key == 'all' else len(grouped.get(key, []))})"
             + (f" · {translate('tasks_tab_running')} {running_count}" if key == "all" else ""),
             callback_data=f"tasks_ui:tab:{key}",
-        ) for key in _FILTER_TABS]
+        ) for key in ("all", *_CATEGORY_ORDER)]
         keyboard.extend([tab_buttons[:1], tab_buttons[1:3], tab_buttons[3:]])
+        keyboard.extend([[InlineKeyboardButton(("✓ " if key == tab else "") + translate("tasks_tab_" + key), callback_data=f"tasks_ui:tab:{key}") for key in _STATE_TABS[i:i + 2]] for i in (0, 2)])
         previous_category = None
         statuses = {"queued", "running", "waiting", "waiting_for_input", "completed", "failed",
                     "cancelled", "cancelling", "interrupted", "paused", "active", "delivery_failed",
@@ -189,8 +219,8 @@ class TasksDashboardMixin:
                  "queued": "⏳", "waiting": "⏳", "pending": "⏳", "processing": "🟢", "sending": "📤", "cancelling": "⏳", "skipped_budget": "⚠️"}
         for index, item in enumerate(selected, start=page * page_size + 1):
             if item.category != previous_category:
-                header = translate("tasks_tab_" + item.category) if item.category in _VALID_TABS else item.category.replace("_", " ").title()
-                lines.extend(["", f"{header} ({len(grouped[item.category])})"])
+                header = translate("tasks_tab_" + item.category) if item.category in _VALID_TABS or item.category == "chat" else item.category.replace("_", " ").title()
+                lines.extend(["", f"{header} ({filtered_counts[item.category]})"])
                 previous_category = item.category
             status = translate("tasks_status_" + item.status) if item.status in statuses else item.status
             icon = icons.get(item.status, "")

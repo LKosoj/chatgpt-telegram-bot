@@ -325,34 +325,34 @@ async def test_session_before_delete_discards_only_matching_live_buffer():
     # Populate live chat 7, live chat 8, and autonomous chat 7 for user 42
     await plugin.on_user_message(UserMessagePayload(
         chat_id=7, user_id=42, request_id="r1", text="hi",
-        has_image=False, has_voice=False, is_command=False, ts=0.0,
+        has_image=False, has_voice=False, is_command=False, ts=0.0, session_id="s-1",
     ))
     await plugin.on_assistant_response(AssistantResponsePayload(
         chat_id=7, user_id=42, request_id="r1", text="hello",
-        tokens=1, model="m", ts=0.0, autonomous=False,
+        tokens=1, model="m", ts=0.0, autonomous=False, session_id="s-1",
     ))
     await plugin.on_assistant_response(AssistantResponsePayload(
         chat_id=7, user_id=42, request_id="r2", text="cron",
-        tokens=1, model="m", ts=0.0, autonomous=True,
+        tokens=1, model="m", ts=0.0, autonomous=True, session_id="s-1",
     ))
     await plugin.on_assistant_response(AssistantResponsePayload(
         chat_id=8, user_id=42, request_id="r3", text="other chat",
-        tokens=1, model="m", ts=0.0, autonomous=False,
+        tokens=1, model="m", ts=0.0, autonomous=False, session_id="s-2",
     ))
 
-    # Delete session for chat_id=7 -> only (42, 7, False) is discarded
+    # Delete session for chat_id=7 -> only (42, 7, False, "s-1") is discarded
     await plugin.on_session_before_delete(SessionBeforeDeletePayload(
         user_id=42,
         session_id="s-1",
         messages=({"role": "user", "content": "hi"},),
         chat_id=7,
     ))
-    assert (42, 7, False) not in plugin._turn_buffers
-    assert (42, 7, True) in plugin._turn_buffers
-    assert (42, 8, False) in plugin._turn_buffers
+    assert (42, 7, False, "s-1") not in plugin._turn_buffers
+    assert (42, 7, True, "s-1") in plugin._turn_buffers
+    assert (42, 8, False, "s-2") in plugin._turn_buffers
     assert plugin._db_run_sync.await_count == 1
 
-    # Delete active session with chat_id=None -> discards remaining live (42, 8, False), keeps autonomous
+    # Delete active session with chat_id=None -> discards remaining live (42, 8, False, "s-2"), keeps autonomous
     plugin.db_handle.fetch_one.return_value = {"session_id": "s-2"}
     await plugin.on_session_before_delete(SessionBeforeDeletePayload(
         user_id=42,
@@ -360,23 +360,9 @@ async def test_session_before_delete_discards_only_matching_live_buffer():
         messages=({"role": "user", "content": "other"},),
         chat_id=None,
     ))
-    assert (42, 8, False) not in plugin._turn_buffers
-    assert (42, 7, True) in plugin._turn_buffers
+    assert (42, 8, False, "s-2") not in plugin._turn_buffers
+    assert (42, 7, True, "s-1") in plugin._turn_buffers
     assert plugin._db_run_sync.await_count == 2
-
-
-@pytest.mark.asyncio
-async def test_active_session_id_for_burst_uses_limit_1():
-    plugin = HindsightMemoryPlugin()
-    plugin.initialize(plugin_config={})
-    fetch_one = AsyncMock(return_value={"session_id": "sess-1"})
-    plugin.db_handle = SimpleNamespace(fetch_one=fetch_one)
-
-    result = await plugin._active_session_id_for_burst(42)
-
-    assert result == "sess-1"
-    sql = fetch_one.call_args.args[0]
-    assert "LIMIT 1" in sql.upper()
 
 
 @pytest.mark.asyncio

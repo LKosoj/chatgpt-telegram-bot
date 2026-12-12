@@ -558,9 +558,9 @@ controlled by `Bot.set_my_commands()`.
 |---|---|---|
 | `/start`, `/help` | private + groups | Show the help menu. |
 | `/sessions`, `/reset` | private + groups | Open the session menu. If the history changes after the deletion prompt, the bot asks for confirmation again. |
-| `/tasks` | private + groups | View your tasks and reminders in this chat. The All button shows how many tasks are running. |
+| `/tasks` | private + groups | View your tasks and reminders in this chat. Filter by running, queued, scheduled, or waiting for your input. |
 | `/stats` | private + groups | In private, show a spending summary with buttons for details and session parameters. In groups, show only the current group session. |
-| `/resend` | private + groups | Repeat your last prompt in the current session. |
+| `/resend` | private + groups | Repeat your last prompt in the current session with a new model request. If delivery failed, **Send again** retries the saved text without a new generation while the bot still has it in memory. |
 | `/plugins` | private + groups | Open the paginated plugin menu (commands + button actions). |
 | `/settings` | private + groups | Open user settings: language, TTS model/voice, plugin toggles, skill toggles. |
 | `/image <prompt>` | private + groups | Generate an image (only when `ENABLE_IMAGE_GENERATION=true`). |
@@ -834,7 +834,7 @@ Telegram UX:
 The separate `agent_cron` plugin owns scheduled agent tasks:
 `/cron add daily at 09:00 | send me a morning brief`, `/cron list`,
 `/cron pause <job_id>`, `/cron resume <job_id>`, `/cron run <job_id>`, and
-`/cron remove <job_id>`.
+`/cron remove <job_id>`. Removing a job also cancels its current run.
 When scheduling from the menu, reply directly to the prompt or use the cancel button. Other messages do not create jobs. The spending limit applies to both manual and scheduled runs.
 
 Every plugin tool call is also recorded in SQLite `tool_call_events` with the
@@ -934,6 +934,7 @@ When configured, Hindsight is used twice by default:
    session, returns control to Telegram, and runs fact extraction + retain
    in the background (subject to `HINDSIGHT_MAX_AUTO_SAVE_ITEMS`).
 
+The bot buffers turns separately for each author, chat, and original session.
 While a session is still running, a background `burst_sweep` task also flushes
 accumulated turns into a retain job once `HINDSIGHT_BURST_MAX_TURNS` turns pile up
 or the chat has been quiet for `HINDSIGHT_BURST_QUIET_SECONDS`

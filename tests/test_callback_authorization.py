@@ -1215,12 +1215,10 @@ async def test_stats_navigation_preserves_details_and_returns(monkeypatch):
     bot._db_call = AsyncMock(return_value=[session])
     bot._session_mode_display_name = MagicMock(return_value='')
     tracker = SimpleNamespace(
-        get_current_token_usage_async=AsyncMock(return_value=(4, 8)),
-        get_current_image_count_async=AsyncMock(return_value=(0, 0)),
-        get_current_transcription_duration_async=AsyncMock(return_value=(0, 0, 0, 0)),
-        get_current_vision_tokens_async=AsyncMock(return_value=(0, 0)),
-        get_current_tts_usage_async=AsyncMock(return_value=(0, 0)),
-        get_current_cost_async=AsyncMock(return_value={'cost_today': 1.0, 'cost_month': 2.0}),
+        get_current_stats_async=AsyncMock(return_value=(
+            (4, 8), (0, 0), (0, 0, 0, 0), (0, 0), (0, 0),
+            {'cost_today': 1.0, 'cost_month': 2.0},
+        )),
     )
     bot._ensure_usage_tracker = AsyncMock(return_value=tracker)
     bot.config.update(budget_period='monthly', openai_base='example')

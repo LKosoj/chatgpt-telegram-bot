@@ -849,3 +849,30 @@ async def test_cron_timeout_uses_same_safe_reason_in_notification_and_list(tmp_p
     text = await plugin._format_jobs(100, 42)
     assert "timed out" not in text.lower()
     assert "Error time" not in text
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_button", [False, True])
+async def test_removing_running_job_cancels_it_and_notifies(tmp_path, cron_db, via_button):
+    import asyncio
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FakeHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="daily at 09:30", prompt="p", parsed=plugin._parse_schedule("daily at 09:30"))
+    started = asyncio.Event()
+    async def running():
+        started.set()
+        await asyncio.Event().wait()
+    task = asyncio.create_task(running())
+    plugin._track_running_task(job["id"], task)
+    await started.wait()
+    if via_button:
+        query = SimpleNamespace(message=SimpleNamespace(chat_id=100, reply_to_message=None, reply_markup=None), data=f"cron_ui:delete:{job['id']}", answer=AsyncMock(), edit_message_text=AsyncMock())
+        await plugin.handle_cron_callback(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42)), SimpleNamespace(bot=FakeBot()))
+        notice = query.answer.await_args.args[0]
+    else:
+        message = SimpleNamespace(reply_text=AsyncMock())
+        await plugin._handle_job_action("remove", job["id"], 100, 42, FakeBot(), message)
+        notice = message.reply_text.await_args.args[0]
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()
+    assert "cancelled" in notice
+    assert await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],)) is None

@@ -466,3 +466,44 @@ async def test_multiple_closed_chunks_are_sent_formatted_once():
         last_published_chunk=0, sent_message=None, edit=edit, send=send, message_ids=[])
     assert [call.args[1] for call in send.await_args_list] == [True, True, False]
     edit.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_failed_final_tail_reports_only_undelivered_part():
+    counter = 0
+    async def send(text, markdown):
+        nonlocal counter
+        counter += 1
+        if text == 'bbb':
+            raise RuntimeError('tail failed')
+        return SimpleNamespace(message_id=counter)
+    async def edit(message_id, text, markdown):
+        if text == 'bbb':
+            raise RuntimeError('tail failed')
+    outcome = await stream_to_telegram(
+        _achunks([('aaaaa', 'not_finished'), ('aaaaabbb', '7')]),
+        edit=edit, send=send, cutoff_for=lambda _: 0, chunk_size=5,
+        max_final_attempts=1, retry_backoff_seconds=0,
+    )
+    assert not outcome.delivered
+    assert outcome.undelivered == ['bbb']
+
+@pytest.mark.asyncio
+async def test_closed_chunk_failure_retains_original_message_id():
+    send = AsyncMock(side_effect=[_msg(1), _msg(2)])
+    edit = AsyncMock(side_effect=[RuntimeError('failed'), None])
+    outcome = await stream_to_telegram(
+        _achunks([('aaaa', 'not_finished'), ('aaaa\nbbbb', '3')]),
+        edit=edit, send=send, cutoff_for=lambda _: 0, chunk_size=6,
+    )
+    assert outcome.undelivered == [('aaaa', 1)]
+
+@pytest.mark.asyncio
+async def test_final_edit_failure_retains_original_message_id():
+    send = AsyncMock(side_effect=[_msg(1), RuntimeError('fallback failed')])
+    edit = AsyncMock(side_effect=RuntimeError('edit failed'))
+    outcome = await stream_to_telegram(
+        _achunks([('draft', 'not_finished'), ('final', '7')]),
+        edit=edit, send=send, cutoff_for=lambda _: 0, max_final_attempts=1,
+        retry_backoff_seconds=0,
+    )
+    assert outcome.undelivered == [('final', 1)]

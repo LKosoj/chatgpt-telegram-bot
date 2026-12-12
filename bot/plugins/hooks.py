@@ -42,6 +42,7 @@ class UserMessagePayload:
     has_voice: bool
     is_command: bool
     ts: float
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +57,7 @@ class AssistantResponsePayload:
     # True only for turns dispatched from an autonomous trigger (e.g. agent_cron),
     # never auto-detected. Mirrors RequestContext.autonomous (bot/request_context.py).
     autonomous: bool = False
+    session_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

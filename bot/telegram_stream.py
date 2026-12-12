@@ -57,6 +57,7 @@ class StreamOutcome:
     message_ids: list = field(default_factory=list)
     direct_result: Any = None   # сырой content, если стрим завершился direct_result'ом
     delivered: bool = True      # False, если любая закрытая часть или финальный текст не доставлены
+    undelivered: list = field(default_factory=list)
 
 
 async def _swallow_send(
@@ -100,7 +101,7 @@ async def advance_overflow_chunk(
         return tail, last_published_chunk, sent_message, False
 
     for index in range(last_published_chunk, len(chunks) - 1):
-        previous_chunk = chunks[index]
+        previous_chunk = chunks[index].removesuffix("\n")
         try:
             if index == last_published_chunk and sent_message is not None:
                 await edit(sent_message.message_id, previous_chunk, True)
@@ -110,7 +111,7 @@ async def advance_overflow_chunk(
         except Exception as exc:
             logger.warning("stream_to_telegram: chunk delivery failed error=%s", log_exception_shape(exc))
             if delivery_errors is not None:
-                delivery_errors.append(True)
+                delivery_errors.append((previous_chunk, sent_message.message_id) if index == last_published_chunk and sent_message is not None else previous_chunk)
     last_published_chunk = len(chunks) - 1
     sent_message = await _swallow_send(send, tail or "...", False, message_ids, None)
     return tail, last_published_chunk, sent_message, True
@@ -268,6 +269,7 @@ async def stream_to_telegram(
     return StreamOutcome(
         final_text=final_text, total_tokens=total_tokens,
         message_ids=message_ids, direct_result=None, delivered=final_delivered and not delivery_errors,
+        undelivered=delivery_errors + ([(pending_content, sent_message.message_id) if sent_message is not None else pending_content] if final_text and not final_delivered else []),
     )
 
 

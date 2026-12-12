@@ -163,6 +163,7 @@ class MessageBufferMixin:
             message_id=item.message_id, session_id=item.session_id,
         )
         payload["message_timestamp"] = item.message_timestamp
+        payload["mode"] = item.mode
         if is_group_chat(item.update):
             # The group trigger was checked before this request entered the queue.
             payload["text"] = item.text
@@ -430,10 +431,16 @@ class MessageBufferMixin:
                 combined_messages.append([msg])
 
             for msg_group in combined_messages:
-                combined_text = " ".join(msg["text"] for msg in msg_group)
-                first_msg = msg_group[0]
+                msg_group = [msg for msg in msg_group if not msg.get("_cancelled")]
+                if not msg_group:
+                    continue
                 try:
-                    await self._wait_until_conversation_idle(first_msg["update"])
+                    await self._wait_until_conversation_idle(msg_group[0]["update"])
+                    msg_group = [msg for msg in msg_group if not msg.get("_cancelled")]
+                    if not msg_group:
+                        continue
+                    combined_text = " ".join(msg["text"] for msg in msg_group)
+                    first_msg = msg_group[0]
                     buffer_data["pending_count"] -= len(msg_group)
                     for msg in msg_group:
                         buffer_data["pending_messages"].remove(msg)
@@ -444,6 +451,7 @@ class MessageBufferMixin:
                         request_started_at=first_msg["message_timestamp"],
                         session_id=first_msg.get("session_id"),
                         skip_group_trigger_check=first_msg.get("skip_group_trigger_check", False),
+                        deferred=True,
                     )
                 except Exception as e:
                     logger.error("Error processing buffered message error=%s", log_exception_shape(e))

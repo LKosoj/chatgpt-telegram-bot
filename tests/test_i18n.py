@@ -48,6 +48,20 @@ def test_new_agent_tool_strings_are_localized():
     assert localized_text("agent_tools_answer_received", "es") == "Respuesta recibida."
 
 
+def test_cron_menu_has_localized_actions_and_notices():
+    keys = {
+        "cron_ui_add", "cron_ui_add_choose_schedule", "cron_ui_already_running",
+        "cron_ui_deleted", "cron_ui_invalid_schedule", "cron_ui_paused",
+        "cron_ui_resumed", "cron_ui_run_queued", "cron_ui_deleted_cancelled",
+        "cron_action_removed_cancelled",
+    }
+    for language, messages in translations.items():
+        assert keys <= messages.keys(), language
+        assert all(messages[key].strip() for key in keys), language
+    assert translations["ru"]["cron_ui_add"] == "➕ Добавить"
+    assert translations["ru"]["cron_ui_deleted"] == "Задание удалено"
+
+
 def test_configured_language_preserves_auto_mode():
     assert configured_language(None) == "auto"
     assert configured_language("") == "auto"

@@ -201,6 +201,12 @@ class HindsightWorkersMixin:
         messages = [dict(message) for message in payload.messages if isinstance(message, dict)]
         user_id = int(payload.user_id)
         chat_id = getattr(payload, "chat_id", None)
+        if getattr(payload, "was_active", None) is not None and getattr(payload, "is_deletion", True) and chat_id is not None:
+            keys = [key for key in list(self._turn_buffers)
+                    if key[0] != user_id and key[1] == int(chat_id) and key[3] == payload.session_id]
+            for key in keys:
+                async with self._memory_user_lock(key[0]):
+                    await self._flush_turn_buffer(key, session_created_at=payload.session_created_at)
         async with self._memory_user_lock(user_id):
             inserted = await self._db_run_sync(
                 self._enqueue_finalize_job_sync,
@@ -210,22 +216,9 @@ class HindsightWorkersMixin:
                 **({"session_created_at": payload.session_created_at}
                    if getattr(payload, "session_created_at", None) is not None else {}),
             )
+            self._discard_session_turn_buffers_locked(user_id, chat_id, payload.session_id)
             if not inserted:
-                if getattr(payload, "was_active", None) is True:
-                    self._discard_session_turn_buffers_locked(user_id, chat_id)
                 return
-            # Buffers belong to the active session: drop them only when that session is
-            # the one being deleted (query the DB only when there is something to drop).
-            if any(
-                key[0] == user_id and key[2] is False
-                and (chat_id is None or key[1] == int(chat_id))
-                for key in self._turn_buffers
-            ):
-                was_active = getattr(payload, "was_active", None)
-                if was_active is None:
-                    was_active = await self._deleted_session_is_active(user_id, payload.session_id)
-                if was_active:
-                    self._discard_session_turn_buffers_locked(user_id, chat_id)
         await self._append_memory_event(
             "session_before_delete",
             user_id=payload.user_id,
@@ -330,7 +323,7 @@ class HindsightWorkersMixin:
             },
         )
         if not payload.is_command and (payload.text or "").strip():
-            await self._record_turn_message(payload.user_id, payload.chat_id, "user", payload.text)
+            await self._record_turn_message(payload.user_id, payload.chat_id, "user", payload.text, session_id=getattr(payload, "session_id", None))
 
     async def on_assistant_response(self, payload: AssistantResponsePayload) -> None:
         await self._append_memory_event(
@@ -348,7 +341,7 @@ class HindsightWorkersMixin:
         )
         await self._record_turn_message(
             payload.user_id, payload.chat_id, "assistant", payload.text, is_turn_end=True,
-            autonomous=getattr(payload, "autonomous", False),
+            autonomous=getattr(payload, "autonomous", False), session_id=getattr(payload, "session_id", None),
         )
 
     async def on_session_reset(self, payload: SessionResetPayload) -> None:
@@ -382,10 +375,11 @@ class HindsightWorkersMixin:
         *,
         is_turn_end: bool = False,
         autonomous: bool = False,
+        session_id: str | None = None,
     ) -> None:
-        if user_id is None or not self._burst_active():
+        if user_id is None or not session_id or not self._burst_active():
             return
-        key = (int(user_id), int(chat_id), bool(autonomous))
+        key = (int(user_id), int(chat_id), bool(autonomous), session_id)
         async with self._memory_user_lock(int(user_id)):
             buf = self._turn_buffers.get(key)
             if buf is None:
@@ -400,7 +394,7 @@ class HindsightWorkersMixin:
                 if buf.turn_count >= max_turns:
                     await self._flush_turn_buffer(key)
 
-    def _trim_turn_buffer_messages(self, key: tuple[int, int, bool], buf: "_TurnBuffer") -> None:
+    def _trim_turn_buffer_messages(self, key: tuple[int, int, bool, str], buf: "_TurnBuffer") -> None:
         """Cap a single buffer's message list at ``hindsight_burst_max_buffer_messages``,
         dropping the oldest messages once exceeded. Guards against a single
         (user, chat) pair growing unbounded if flushes keep failing."""
@@ -436,34 +430,27 @@ class HindsightWorkersMixin:
             )
             return
 
-    async def _flush_turn_buffer(self, key: tuple[int, int, bool]) -> None:
+    async def _flush_turn_buffer(self, key: tuple[int, int, bool, str], *, session_created_at: str | None = None) -> None:
         """Flush the buffer for ``key`` into a burst finalize job. Caller must
         already hold ``_memory_user_lock(key[0])`` — this method does not take it
         (the lock is not reentrant).
 
         The key is popped only *after* the finalize job attempt completes
-        (successfully or with a legitimate no-op, e.g. stale session). If
-        there is no active session yet, or the DB call raises, the buffer is
-        left in place so a later attempt (sweep or next turn) can retry it
-        instead of silently losing the accumulated turns."""
+        (successfully or with a legitimate no-op). If the DB call raises, the
+        buffer is left in place for a later retry."""
         buf = self._turn_buffers.get(key)
         if buf is None or not buf.messages:
             return
-        user_id, chat_id, autonomous = key
+        user_id, chat_id, autonomous, session_id = key
         if not autonomous and not any(
             m.get("role") == "user" and str(m.get("content") or "").strip()
             for m in buf.messages
         ):
             self._turn_buffers.pop(key, None)
             return
-        session_id = await self._active_session_id_for_burst(user_id)
-        if not session_id:
-            logger.info(
-                "Hindsight burst flush deferred: no active session for user_id=%s chat_id=%s",
-                user_id, chat_id,
-            )
-            return
-        enqueue_kwargs: Dict[str, Any] = {"kind": "burst"}
+        enqueue_kwargs: Dict[str, Any] = {"kind": "burst", "session_owner_id": chat_id}
+        if session_created_at is not None:
+            enqueue_kwargs["session_created_at"] = session_created_at
         if autonomous:
             enqueue_kwargs["autonomous"] = True
         try:
@@ -554,21 +541,8 @@ class HindsightWorkersMixin:
         for key in [key for key in list(self._turn_buffers.keys()) if key[0] == int(user_id)]:
             self._turn_buffers.pop(key, None)
 
-    async def _deleted_session_is_active(self, user_id: int, session_id: str) -> bool:
-        """Whether ``session_id`` is the user's active session. Returns False on error
-        or when there is no active session: a duplicate extraction beats lost turns."""
-        try:
-            active = await self._active_session_id_for_burst(int(user_id))
-        except Exception:
-            logger.exception(
-                "Hindsight could not resolve active session for user_id=%s; burst buffer kept",
-                user_id,
-            )
-            return False
-        return active is not None and active == session_id
-
     def _discard_session_turn_buffers_locked(
-        self, user_id: int, chat_id: int | None = None,
+        self, user_id: int, chat_id: int | None, session_id: str,
     ) -> None:
         """Drop non-autonomous turn buffers for a session that was just enqueued
         as a ``session_close`` finalize job. Autonomous buffers are preserved
@@ -576,8 +550,8 @@ class HindsightWorkersMixin:
         target_uid = int(user_id)
         target_cid = int(chat_id) if chat_id is not None else None
         for key in list(self._turn_buffers.keys()):
-            uid, cid, autonomous = key
-            if uid == target_uid and autonomous is False and (target_cid is None or cid == target_cid):
+            uid, cid, autonomous, buffered_session_id = key
+            if uid == target_uid and autonomous is False and buffered_session_id == session_id and (target_cid is None or cid == target_cid):
                 self._turn_buffers.pop(key, None)
 
     async def _dream_tick(self, *, application=None) -> None:

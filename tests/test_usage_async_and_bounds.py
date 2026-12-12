@@ -226,15 +226,7 @@ async def test_stats_uses_async_usage_queries(tmp_path, monkeypatch):
 
     await bot.stats(update, SimpleNamespace())
 
-    for expected in (
-        "get_current_token_usage",
-        "get_current_image_count",
-        "get_current_transcription_duration",
-        "get_current_vision_tokens",
-        "get_current_tts_usage",
-        "get_current_cost",
-    ):
-        assert expected in calls
+    assert calls.count("get_current_stats") == 1
     message.reply_text.assert_awaited_once()
 
 
@@ -270,3 +262,42 @@ def test_no_direct_sync_make_usage_tracker_calls_in_async_defs():
 
     _Visitor().visit(tree)
     assert offenders == [], f"Direct sync make_usage_tracker calls in async def: {offenders}"
+
+
+def test_stats_uses_one_snapshot_without_changing_tracker(tmp_path, monkeypatch):
+    tracker = UsageTracker(77, 'alice', logs_dir=str(tmp_path))
+    tracker.add_chat_tokens(100)
+    original_usage = tracker.usage
+    snapshot = tracker._snapshot_usage
+    calls = []
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return snapshot(*args, **kwargs)
+    monkeypatch.setattr(tracker, '_snapshot_usage', counted)
+    tokens, _, _, _, _, cost = tracker.get_current_stats()
+    assert len(calls) == 1
+    assert tracker.usage is original_usage
+    assert tokens == (100, 100)
+    assert cost['cost_today'] > 0
+
+
+def test_stats_keeps_writers_out_between_cost_and_history(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+
+    tracker = UsageTracker(77, 'alice', logs_dir=str(tmp_path))
+    load_history = tracker.store.load_usage_history
+
+    def writer_can_start():
+        if not tracker._file_lock.acquire(blocking=False):
+            return False
+        tracker._file_lock.release()
+        return True
+
+    with ThreadPoolExecutor(max_workers=1) as writer:
+        def read_history(*args, **kwargs):
+            assert not writer.submit(writer_can_start).result()
+            return load_history(*args, **kwargs)
+
+        monkeypatch.setattr(tracker.store, 'load_usage_history', read_history)
+        tracker.get_current_stats()
+        assert writer.submit(writer_can_start).result()

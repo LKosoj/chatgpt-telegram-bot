@@ -138,11 +138,11 @@ class _RealDbBurstSetup:
         for i in range(self.n_turns):
             await self.plugin.on_user_message(UserMessagePayload(
                 chat_id=7, user_id=7, request_id=f"r{i}", text=f"question-{i}",
-                has_image=False, has_voice=False, is_command=False, ts=0.0,
+                has_image=False, has_voice=False, is_command=False, ts=0.0, session_id=self.session_id,
             ))
             await self.plugin.on_assistant_response(AssistantResponsePayload(
                 chat_id=7, user_id=7, request_id=f"r{i}", text=f"answer-{i}",
-                tokens=1, model="m", ts=0.0,
+                tokens=1, model="m", ts=0.0, session_id=self.session_id,
             ))
 
 

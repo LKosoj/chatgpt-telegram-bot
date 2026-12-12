@@ -513,6 +513,8 @@ def _make_bot(chunks, conversation_context, agent_tools=None, text_document_qa=N
     bot.db = FakeDB(conversation_context)
     bot.openai = FakeOpenAI(chunks, agent_tools, text_document_qa)
     bot.openai.plugin_manager.set_db(bot.db)
+    bot._user_language_cache = {}
+    bot._retry_deliveries = {}
     bot.last_message = {}
     bot.usage = {}
     bot.message_buffer = {}
@@ -2468,7 +2470,10 @@ async def test_rich_fallback_overflow_failure_reports_delivery_error(monkeypatch
     bot.config['telegram_rich_drafts'] = True
     update = FakeUpdate(FakeMessage())
     await bot.process_message('hello', update, _make_context(bot=FakeContextBot(error_after=1)))
-    assert localized_text('stream_delivery_failed', bot.config['bot_language']) in update.effective_message.reply_text_calls[-1]['text']
+    assert localized_text('retry_delivery_hint', bot.config['bot_language']) in update.effective_message.reply_text_calls[-1]['text']
+    parts = next(iter(bot._retry_deliveries.values()))['parts']
+    assert [part[0] for part in parts] == telegram_bot.split_into_chunks('x' * 8000)
+    assert all(part[1] for part in parts)
 
 @pytest.mark.asyncio
 async def test_formatted_send_does_not_drop_later_rendered_parts(monkeypatch):

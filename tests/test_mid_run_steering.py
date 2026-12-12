@@ -149,6 +149,7 @@ def _make_bot(openai=None):
     bot._conversation_locks_guard = asyncio.Lock()
     bot._inflight_session_ids = {}
     bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
+    bot._get_user_language_async = AsyncMock(return_value="en")
     return bot
 
 
@@ -2660,3 +2661,107 @@ async def test_resend_keeps_original_session_if_switched_during_budget_check():
     bot._release_buffered_session(item)
     assert item["session_id"] == "session-1"
     assert item["text"] == "Покажи погоду"
+
+@pytest.mark.asyncio
+async def test_deferred_queue_checks_each_author_budget_and_restores_language():
+    from bot.i18n import get_current_language, set_current_language, reset_current_language
+
+    bot = _make_bot()
+    bot._pinned_session_id = AsyncMock(return_value="shared")
+    bot._get_user_language_async = AsyncMock(side_effect=lambda update: {42: "en", 43: "ru"}[update.effective_user.id])
+    bot.check_allowed_and_within_budget = AsyncMock(side_effect=lambda update, context: update.effective_user.id != 43)
+    calls = []
+
+    async def run(prompt, update, context, **kwargs):
+        calls.append((prompt, update.effective_user.id, get_current_language()))
+        if prompt == "start":
+            for index, author in enumerate((42, 43, 42)):
+                message = FakeMessage(chat_id=-100, user_id=author, message_id=index + 1,
+                                      text=f"task {index}", chat_type="group")
+                bot.openai.enqueue_steering_message(-100, f"task {index}", session_id="shared",
+                    mode="queue", user_id=author, update=FakeUpdate(message), context=_make_context())
+
+    bot._process_message_locked = AsyncMock(side_effect=run)
+    start = FakeUpdate(FakeMessage(chat_id=-100, user_id=42, text="start", chat_type="group"))
+    token = set_current_language("ru")
+    try:
+        await bot.process_message("start", start, _make_context())
+        assert get_current_language() == "ru"
+    finally:
+        reset_current_language(token)
+    assert calls == [("start", 42, "ru"), ("task 0", 42, "en"), ("task 2", 42, "en")]
+    assert bot.check_allowed_and_within_budget.await_count == 3
+
+@pytest.mark.asyncio
+async def test_queue_cancel_rejects_stale_or_other_author_and_removes_last():
+    bot = _make_bot()
+    chat_id = -100
+    ctx = _make_context()
+    for number in (10, 11):
+        message = FakeMessage(chat_id=chat_id, user_id=42, message_id=number, text=f"task {number}", chat_type="group")
+        bot.openai.enqueue_steering_message(chat_id, message.text, raw_text=message.text,
+            session_id="shared", mode="queue", user_id=42, message_id=number,
+            update=FakeUpdate(message), context=ctx, message_timestamp=float(number))
+
+    def callback(author, number):
+        query = SimpleNamespace(data=f"queue_cancel:shared:{number}", answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
+        return SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=chat_id), effective_user=SimpleNamespace(id=author))
+
+    stale = callback(42, 10)
+    await bot.handle_queue_cancel(stale, ctx)
+    assert len(bot._queued_messages(chat_id, "shared", 42)) == 2
+    foreign = callback(43, 11)
+    await bot.handle_queue_cancel(foreign, ctx)
+    assert len(bot._queued_messages(chat_id, "shared", 42)) == 2
+    current = callback(42, 11)
+    await bot.handle_queue_cancel(current, ctx)
+    assert bot._queued_messages(chat_id, "shared", 42) == ["task 10"]
+    await bot.handle_queue_cancel(current, ctx)
+    assert bot._queued_messages(chat_id, "shared", 42) == ["task 10"]
+
+@pytest.mark.asyncio
+async def test_queue_cancel_pending_buffer_releases_session_and_skips_processing():
+    bot = _make_bot()
+    chat_id = -100
+    ctx = _make_context()
+    message = FakeMessage(chat_id=chat_id, user_id=42, message_id=15, text="later", chat_type="group")
+    update = FakeUpdate(message)
+    payload = bot._buffer_message_payload(prompt="later", update=update, context=ctx, message_id=15, session_id="shared")
+    data = bot._ensure_message_buffer(chat_id)
+    data["pending_messages"] = [payload]
+    data["pending_count"] = 1
+    query = SimpleNamespace(data="queue_cancel:shared:15", answer=AsyncMock(), edit_message_reply_markup=AsyncMock())
+    callback = SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=chat_id), effective_user=SimpleNamespace(id=42))
+    await bot.handle_queue_cancel(callback, ctx)
+    assert payload["_cancelled"]
+    assert "_session_protected" not in payload
+    assert data["pending_messages"] == []
+    assert data["pending_count"] == 0
+
+@pytest.mark.asyncio
+async def test_queue_preview_shows_last_fifteen_and_keeps_final_emoji():
+    bot = _make_bot()
+    chat_id = -100
+    ctx = _make_context()
+    for number in range(1, 18):
+        message = FakeMessage(chat_id=chat_id, user_id=42, message_id=number, text="😀" * 110, chat_type="group")
+        bot.openai.enqueue_steering_message(chat_id, message.text, session_id="shared", mode="queue",
+            user_id=42, message_id=number, update=FakeUpdate(message), context=ctx, message_timestamp=float(number))
+    query = SimpleNamespace(data="steering_queue:shared", answer=AsyncMock(), message=SimpleNamespace(reply_text=AsyncMock()))
+    await bot.handle_queue_callback(SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=chat_id),
+                                                     effective_user=SimpleNamespace(id=42)), ctx)
+    text = query.message.reply_text.await_args.kwargs["text"]
+    assert "3. " + "😀" * 110 in text
+    assert "17. " + "😀" * 110 in text
+    assert len(text.encode("utf-16-le")) // 2 < 4096
+
+
+def test_steering_buffer_preserves_mode():
+    bot = _make_bot()
+    message = FakeMessage(chat_id=-100, user_id=42, message_id=1, text="followup", chat_type="group")
+    item = SteeringMessage(text="followup", raw_text="followup", chat_id=-100, user_id=42,
+                           session_id="shared", update=FakeUpdate(message), context=_make_context(),
+                           message_id=1, mode="steer")
+    payload = bot._steering_buffer_payload(item)
+    assert payload["mode"] == "steer"
+    bot._release_buffered_session(payload)

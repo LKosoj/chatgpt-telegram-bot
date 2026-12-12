@@ -566,7 +566,12 @@ class AgentCronPlugin(Plugin):
                 await self.db_handle.execute(
                     "DELETE FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
                 )
-                notice = self._t("cron_ui_deleted", "Job deleted.")
+                task = self._running_tasks.get(job_id)
+                if task is not None and not task.done():
+                    task.cancel()
+                    notice = self._t("cron_ui_deleted_cancelled", "Job deleted and its running execution cancelled.")
+                else:
+                    notice = self._t("cron_ui_deleted", "Job deleted.")
             elif action == "run":
                 async with self._claim_lock:
                     existing = self._running_tasks.get(job_id)
@@ -637,7 +642,13 @@ class AgentCronPlugin(Plugin):
             await self.db_handle.execute(
                 "DELETE FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
             )
-            await message.reply_text(self._t("cron_action_removed", "Cron job `{job_id}` removed.", job_id=job_id), parse_mode="Markdown")
+            task = self._running_tasks.get(job_id)
+            if task is not None and not task.done():
+                task.cancel()
+                notice = self._t("cron_action_removed_cancelled", "Cron job `{job_id}` removed and its running execution cancelled.", job_id=job_id)
+            else:
+                notice = self._t("cron_action_removed", "Cron job `{job_id}` removed.", job_id=job_id)
+            await message.reply_text(notice, parse_mode="Markdown")
             return
         async with self._claim_lock:
             existing = self._running_tasks.get(job_id)
@@ -798,7 +809,7 @@ class AgentCronPlugin(Plugin):
             if not manual:
                 self._advance_job(job)
             await self._finish_job(job)
-            await self._maybe_dispatch_autonomous_response_hook(helper, job, job_id, response, total_tokens)
+            await self._maybe_dispatch_autonomous_response_hook(helper, job, job_id, response, total_tokens, session_id)
             try:
                 delivery_outcomes = []
                 await send_agent_response(
@@ -874,7 +885,7 @@ class AgentCronPlugin(Plugin):
         return os.environ.get("HINDSIGHT_AUTONOMOUS_CAPTURE_ENABLED", "false").strip().lower() == "true"
 
     async def _maybe_dispatch_autonomous_response_hook(
-        self, helper, job: Dict[str, Any], job_id: str, response: Any, total_tokens: int,
+        self, helper, job: Dict[str, Any], job_id: str, response: Any, total_tokens: int, session_id: str | None = None,
     ) -> None:
         """Fire the standard on_assistant_response observer hook for this cron turn,
         marked autonomous=True. Cron calls helper.get_chat_response() directly and
@@ -905,6 +916,7 @@ class AgentCronPlugin(Plugin):
                     model=str(getattr(helper, "config", {}).get("model", "")),
                     ts=time.time(),
                     autonomous=True,
+                    session_id=session_id,
                 ),
                 user_id=user_id,
             )

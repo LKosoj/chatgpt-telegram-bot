@@ -1321,7 +1321,11 @@ class OpenAIHelper:
             session_id,
             self,
         )
-        if saved and not getattr(self, "_closed", False):
+        naming = getattr(self, "_session_naming_tasks", None)
+        if naming is None:
+            naming = self._session_naming_tasks = {}
+        name_key = (chat_id, saved)
+        if saved and not getattr(self, "_closed", False) and name_key not in naming:
             # Why: LLM-генерация имени не должна блокировать держателя conversation_lock;
             # сохраняем ссылку, чтобы task не был GC до завершения.
             task = asyncio.create_task(
@@ -1334,6 +1338,8 @@ class OpenAIHelper:
                 self._background_tasks = bg
             bg.add(task)
             task.add_done_callback(bg.discard)
+            naming[name_key] = task
+            task.add_done_callback(lambda done: naming.pop(name_key, None))
         return saved
 
     async def persist_conversation_for_direct_result(
@@ -4472,6 +4478,9 @@ class OpenAIHelper:
 
     def snapshot_steering_messages(self, chat_id: int, *, session_id: str | None, user_id: int) -> list[SteeringMessage]:
         return self._get_steering_queue().snapshot(chat_id, session_id=session_id, user_id=user_id)
+
+    def remove_queued_steering_message(self, chat_id: int, *, session_id: str | None, user_id: int, message_id: int) -> bool:
+        return self._get_steering_queue().remove_queued(chat_id, session_id=session_id, user_id=user_id, message_id=message_id)
 
     def count_steering_messages(self, chat_id: int) -> int:
         return self._get_steering_queue().count(chat_id)

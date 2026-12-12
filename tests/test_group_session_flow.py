@@ -117,7 +117,7 @@ def _make_db(active_sessions=None):
         delete_sessions_by_ids=MagicMock(return_value=True),
         save_conversation_context=MagicMock(),
         get_active_session_id=MagicMock(return_value="session-active"),
-        get_session_details=MagicMock(return_value={"version": 0, "created_at": "2026-01-01 10:00:00", "context": {"messages": [{"role": "user", "content": "group history"}]}}),
+        get_session_details=MagicMock(return_value={"version": 0, "is_active": False, "created_at": "2026-01-01 10:00:00", "context": {"messages": [{"role": "user", "content": "group history"}]}}),
         get_conversation_context=MagicMock(return_value=(
             {"messages": [{"role": "user", "content": "group history"}]},
             "HTML",
@@ -376,7 +376,8 @@ async def test_group_session_delete_uses_group_conversation_key():
 
     await bot.handle_session_callback(update, _make_context())
 
-    bot._dispatch_session_before_delete.assert_awaited_once_with(-100123, "session-2")
+    assert bot._dispatch_session_before_delete.await_args.args == (-100123, "session-2")
+    assert bot._dispatch_session_before_delete.await_args.kwargs["snapshot"].messages[0]["content"] == "group history"
     bot.db.delete_session.assert_called_once_with(
         -100123,
         "session-2",
@@ -391,16 +392,16 @@ async def test_group_session_delete_uses_group_conversation_key():
 
 
 @pytest.mark.asyncio
-async def test_group_session_delete_enqueues_hindsight_before_db_delete():
+async def test_group_session_delete_enqueues_hindsight_after_db_delete():
     order = []
     bot = _make_bot()
-    bot._dispatch_session_before_delete = AsyncMock(side_effect=lambda *_: order.append("enqueue") or 10)
+    bot._dispatch_session_before_delete = AsyncMock(side_effect=lambda *_, **_kw: order.append("enqueue") or 10)
     bot.db.delete_session.side_effect = lambda *_args, **_kwargs: order.append("delete")
     update = _group_update("session:delok:session-2:5feceb66ffc8")
 
     await bot.handle_session_callback(update, _make_context())
 
-    assert order == ["enqueue", "delete"]
+    assert order == ["delete", "enqueue"]
 
 
 @pytest.mark.asyncio
@@ -765,8 +766,8 @@ async def test_failed_session_replacement_does_not_notify_plugins(stale):
 
 
 @pytest.mark.parametrize("language,menu_label,preview_label", [
-    ("en", "User messages: 1", "Total messages: 2 (user and bot)"),
-    ("ru", "Сообщений пользователей: 1", "Всего сообщений: 2 (пользователи и бот)"),
+    ("en", "User requests: 1", "Total messages: 2 (user and bot)"),
+    ("ru", "Запросов пользователей: 1", "Всего сообщений: 2 (пользователи и бот)"),
 ])
 @pytest.mark.asyncio
 async def test_session_menu_and_preview_distinguish_message_counts(language, menu_label, preview_label):
@@ -957,3 +958,29 @@ async def test_mode_selection_waits_for_model_history():
     model_lock.release()
     await task
     bot.db.get_conversation_context.assert_called()
+
+@pytest.mark.asyncio
+async def test_delete_conflict_does_not_notify_plugins():
+    from bot.db.sessions_repo import SessionCandidateChanged
+    bot = _make_bot()
+    bot.db.delete_session.side_effect = SessionCandidateChanged()
+    await bot.handle_session_callback(_group_update('session:delok:session-2:5feceb66ffc8'), _make_context())
+    bot._dispatch_session_before_delete.assert_not_awaited()
+
+@pytest.mark.asyncio
+async def test_session_buttons_show_activity_and_request_count():
+    from bot.i18n import localized_text
+    sessions = [{'session_id': 's1', 'session_name': 'One', 'is_active': True, 'message_count': 3},
+                {'session_id': 's2', 'session_name': 'Two', 'is_active': False, 'message_count': 4}]
+    bot = _make_bot(active_sessions=sessions)
+    bot.openai.config = {'model': 'model'}
+    bot.openai.get_current_model_async = AsyncMock(return_value='model')
+    bot._protected_session_ids = lambda _: {'s2'}
+    update = _group_update('session:back')
+    await ChatGPTTelegramBot.reset(bot, update, _make_context())
+    rows = update.callback_query.edit_message_text.await_args.kwargs['reply_markup'].inline_keyboard
+    buttons = {button.callback_data: button.text for row in rows for button in row}
+    assert buttons['session:switch:s1'].startswith('✓ One')
+    assert '3' in buttons['session:switch:s1']
+    assert buttons['session:switch:s2'].startswith(localized_text('session_busy', bot.config['bot_language']))
+    assert '4' in buttons['session:switch:s2']

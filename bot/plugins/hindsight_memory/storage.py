@@ -360,6 +360,7 @@ class HindsightStorageMixin:
         self, db, user_id: int, session_id: str, messages: list[dict[str, Any]],
         kind: str = "session_close", autonomous: bool = False,
         session_created_at: str | None = None,
+        session_owner_id: int | None = None,
     ) -> bool:
         # autonomous defaults False and stays False for every session_close call
         # (on_session_before_delete never passes it): a session mixes live and
@@ -374,7 +375,7 @@ class HindsightStorageMixin:
                 FROM conversation_context
                 WHERE user_id = ? AND session_id = ?
                 ''',
-                (user_id, session_id),
+                (user_id if session_owner_id is None else session_owner_id, session_id),
             ).fetchone()
             clear_generation = self._clear_generation_from_conn(cursor, user_id)
             cleared_jd = self._cleared_julianday_from_conn(cursor, user_id)
@@ -571,21 +572,6 @@ class HindsightStorageMixin:
                 (user_id,),
             ).fetchone()
             return int(row["clear_generation"]) if row else 0
-
-    async def _active_session_id_for_burst(self, user_id: int) -> str | None:
-        if self.db_handle is None:
-            return None
-        row = await self.db_handle.fetch_one(
-            '''
-            SELECT session_id
-            FROM conversation_context
-            WHERE user_id = ? AND is_active = 1
-            ORDER BY updated_at DESC, created_at DESC
-            LIMIT 1
-            ''',
-            (user_id,),
-        )
-        return row["session_id"] if row else None
 
     async def _append_memory_event(
         self,

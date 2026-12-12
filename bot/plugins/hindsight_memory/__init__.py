@@ -232,12 +232,12 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
         # юзеры остаются, давно не активные вытесняются.
         self._memory_user_locks: "OrderedDict[int, asyncio.Lock]" = OrderedDict()
         self._memory_user_locks_max = 2048
-        # Mid-conversation burst buffers, keyed by (user_id, chat_id, autonomous).
+        # Mid-conversation burst buffers, keyed by (user_id, chat_id, autonomous, session_id).
         # The autonomous flag is part of the key so autonomous (cron-triggered)
         # turns never share a buffer/finalize job with live chat turns for the
         # same (user, chat). Mutated only while holding ``_memory_user_lock(user_id)``
         # (see ``_record_turn_message``, ``_burst_sweep_tick``, ``_flush_turn_buffer``).
-        self._turn_buffers: Dict[tuple[int, int, bool], _TurnBuffer] = {}
+        self._turn_buffers: Dict[tuple[int, int, bool, str], _TurnBuffer] = {}
         self._ensure_memory_document_columns()
         self._ensure_dream_state_columns()
         self._ensure_finalize_job_columns()

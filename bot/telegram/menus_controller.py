@@ -1001,6 +1001,7 @@ class TelegramMenusMixin:
                     session_name = session["session_name"]
                     if len(session_name) > 24:
                         session_name = session_name[:23] + "…"
+                    session_name += f" · {localized_text('session_requests_short', bot_language).format(message_count=session['message_count'])}"
                     session_name += f"\n{localized_text('session_last_used_label', bot_language).format(updated_at=str(session.get('updated_at') or '—')[:16])}"
 
                     current_mode = self._localized_session_mode_display_name(session, bot_language)
@@ -1011,7 +1012,7 @@ class TelegramMenusMixin:
                     else:
                         session_name = f"{session_name}"
                     if session["session_id"] in busy_sessions:
-                        session_name += f" {localized_text('session_busy', bot_language)}"
+                        session_name = f"{localized_text('session_busy', bot_language)} {session_name}"
                     if current_mode:
                         session_name = f"{session_name}\n💫 {current_mode}"
 
@@ -2033,7 +2034,9 @@ class TelegramMenusMixin:
                     return
                 if session_id in self._protected_session_ids(conversation_key):
                     raise SessionInUseError("The session is in use")
-                await self._dispatch_session_before_delete(conversation_key, session_id)
+                snapshot = await self._snapshot_session_before_delete(
+                    conversation_key, session_id, was_active=bool(session['is_active']),
+                )
                 try:
                     await self._db_call("delete_session", conversation_key, session_id, default_model=self._default_model(), expected_version=session["version"])
                 except SessionCandidateChanged:
@@ -2043,6 +2046,8 @@ class TelegramMenusMixin:
                         return
                     await show_delete_confirmation(session, stale=True)
                     return
+                if snapshot is not None:
+                    await self._dispatch_session_before_delete(conversation_key, session_id, snapshot=snapshot)
                 # Получаем контекст активной сессии
                 session_id = await self._db_call("get_active_session_id", conversation_key)
                 current_context, _, _, _, _ = await self._db_call(

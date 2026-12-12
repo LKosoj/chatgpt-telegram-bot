@@ -191,3 +191,30 @@ async def test_edit_message_with_retry_over_limit_truncates():
     kwargs = bot.edit_message_text.await_args.kwargs
     # The sent text must be within 4096 UTF-16 units
     assert _utf16_len(kwargs["text"]) <= 4096
+
+
+def test_split_into_chunks_keeps_plain_text_and_counts_utf16():
+    for text, limit in [("A" * 3800 + "\n_" + "B" * 294 + "\nmore", 4096),
+                        ("foo_bar " * 20, 12), ("😀abc " * 20, 7)]:
+        chunks = split_into_chunks(text, limit)
+        assert "".join(chunks) == text
+        assert all(_utf16_len(chunk) <= limit for chunk in chunks)
+
+
+def test_split_into_chunks_keeps_closed_parts_as_code_stream_grows():
+    start = "```python\n" + "x" * 100
+    before = split_into_chunks(start, 30)
+    after = split_into_chunks(start + "y" * 100 + "\n```", 30)
+    assert before[:-1] == after[:len(before) - 1]
+    assert all(_utf16_len(part) <= 30 for part in after)
+
+
+def test_split_into_chunks_handles_one_unit_limit():
+    assert split_into_chunks("abc", 1) == ["a", "b", "c"]
+
+
+def test_small_chunk_does_not_drop_code_fence_or_content():
+    text = "```\n" + "a" * 50
+    chunks = split_into_chunks(text, 8)
+    assert "".join(chunks) == text
+    assert all(_utf16_len(chunk) <= 8 for chunk in chunks)
