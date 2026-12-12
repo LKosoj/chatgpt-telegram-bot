@@ -46,13 +46,13 @@ async def test_reminders_list_uses_command_user(callback):
 @pytest.mark.parametrize("callback", [True, False])
 async def test_background_opens_list_without_starting_job(callback):
     plugin = AgentToolsPlugin()
-    plugin._format_background_jobs = Mock(return_value="jobs")
+    plugin._format_background_jobs = AsyncMock(return_value="jobs")
     plugin._create_background_job = Mock()
     update = make_update("Плагин: agent_tools" if callback else "/background list", callback=callback)
 
     await plugin.handle_background_command(update, SimpleNamespace())
 
-    plugin._format_background_jobs.assert_called_once_with(123, 42)
+    plugin._format_background_jobs.assert_awaited_once_with(123, 42)
     plugin._create_background_job.assert_not_called()
     update.message.reply_text.assert_awaited_once_with("jobs", reply_markup=ANY)
 

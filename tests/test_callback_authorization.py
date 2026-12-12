@@ -451,7 +451,7 @@ async def test_session_change_mode_builds_mode_group_keyboard():
 
 
 @pytest.mark.asyncio
-async def test_session_set_model_saves_selected_openai_model_choice():
+async def test_legacy_session_set_model_refreshes_menu():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.config = {
         "model": "model-a",
@@ -463,8 +463,9 @@ async def test_session_set_model_saves_selected_openai_model_choice():
 
     await bot.handle_session_callback(update, context)
 
-    bot.db.save_user_model.assert_called_once_with(999, "model-b")
-    bot.reset.assert_awaited_once_with(update, context)
+    bot.db.save_user_model.assert_not_called()
+    bot.reset.assert_not_awaited()
+    update.callback_query.edit_message_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -987,3 +988,22 @@ async def test_new_model_button_stays_bound_to_model_when_choices_reordered():
     bot.reset = AsyncMock()
     await bot.handle_session_callback(FakeCallbackUpdate(callback, user_id=999), _make_context())
     bot.db.save_user_model.assert_called_once_with(999, "model-b")
+
+
+@pytest.mark.asyncio
+async def test_model_menu_rejects_button_from_previous_session():
+    bot = _make_bot(allowed_user_ids="*")
+    bot.openai.config = {"model": "model-a", "model_choices": ["model-a", "model-b"]}
+    bot.openai.get_current_model_async.return_value = "model-a"
+    bot.db.get_session_details.return_value = {"session_name": "<A & B>"}
+    show = FakeCallbackUpdate("session:change_model", user_id=999)
+    await bot.handle_session_callback(show, _make_context())
+    kwargs = show.callback_query.edit_message_text.await_args.kwargs
+    assert "<A & B>" in kwargs["text"] and "model-a" in kwargs["text"]
+    callback = kwargs["reply_markup"].inline_keyboard[1][0].callback_data
+    assert len(callback.encode()) <= 64
+    bot.db.get_active_session_id.return_value = "session-2"
+    old = FakeCallbackUpdate(callback, user_id=999)
+    await bot.handle_session_callback(old, _make_context())
+    bot.db.save_user_model.assert_not_called()
+    old.callback_query.edit_message_text.assert_awaited_once()

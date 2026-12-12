@@ -337,3 +337,40 @@ async def test_monthly_next_repeat_time_handles_none_repeat_day(plugin, clock):
     next_time = plugin._next_repeat_time(reminder)
     assert next_time == datetime(2030, 2, 15, 10, 0)
 
+
+async def test_delete_waiting_reminder_during_another_send(plugin, clock):
+    import asyncio
+    await create(plugin, clock)
+    await create(plugin, clock, repeat_frequency="daily", repeat_count=2)
+    reminders = await rows(plugin)
+    started, release = asyncio.Event(), asyncio.Event()
+    sent = []
+    async def send(**kwargs):
+        sent.append(kwargs)
+        started.set()
+        await release.wait()
+    task = asyncio.create_task(plugin.check_reminders(SimpleNamespace(send_message=send)))
+    await started.wait()
+    assert not await plugin._delete_for_chat("42", 42, reminders[0]["id"])
+    assert await plugin._delete_for_chat("42", 42, reminders[1]["id"])
+    release.set()
+    await task
+    assert len(sent) == 1
+    assert not await rows(plugin)
+
+async def test_delete_future_repeats_during_current_send(plugin, clock):
+    import asyncio
+    await create(plugin, clock, repeat_frequency="daily", repeat_count=2)
+    reminder = (await rows(plugin))[0]
+    started, release = asyncio.Event(), asyncio.Event()
+    async def send(**kwargs):
+        started.set()
+        await release.wait()
+    task = asyncio.create_task(plugin.check_reminders(SimpleNamespace(send_message=send)))
+    await started.wait()
+    assert not await plugin._delete_for_chat("42", 42, reminder["id"])
+    assert await plugin._delete_error("42", 42, reminder["id"]) == plugin.t("reminders_sending_retry")
+    release.set()
+    await task
+    assert await plugin._delete_for_chat("42", 42, reminder["id"])
+    assert not await rows(plugin)

@@ -284,19 +284,23 @@ class MessageBufferMixin:
             return queue.drain(chat_id, session_id=session_id, mode=mode, exact_session=exact_session)
         return []
 
-    async def _flush_steering_to_buffer(self, chat_id: int) -> None:
+    async def _flush_steering_to_buffer(
+        self, chat_id: int, *, earlier: list[SteeringMessage] | None = None,
+    ) -> None:
         openai = getattr(self, "openai", None)
         drain = getattr(openai, "drain_steering_messages", None)
         count = getattr(openai, "count_steering_messages", None)
         fallback = getattr(self, "_fallback_steering_queue", None)
-        if fallback is None and (not callable(drain) or (callable(count) and count(chat_id) == 0)):
+        if not earlier and fallback is None and (not callable(drain) or (callable(count) and count(chat_id) == 0)):
             return
         async with self.buffer_lock:
             with session_activity_lock:
                 items = self._drain_steering_messages(chat_id)
-                if not items:
+                if not items and not earlier:
                     return
                 buffer_data = self._ensure_message_buffer(chat_id)
+                if earlier:
+                    buffer_data["messages"][:0] = [self._steering_buffer_payload(item) for item in earlier]
                 for item in items:
                     buffer_data["messages"].append(self._steering_buffer_payload(item))
             if not buffer_data["processing"] and self._buffer_timer_idle(buffer_data["timer"]):
@@ -390,59 +394,41 @@ class MessageBufferMixin:
             if not messages:
                 return
 
-            # Group messages by user_id and sort by timestamp
-            user_messages: dict[int, list] = {}
+            # Only adjacent messages from the same author and session can be combined.
+            combined_messages = []
             for msg in messages:
-                user_id = msg["update"].message.from_user.id
-                if user_id not in user_messages:
-                    user_messages[user_id] = []
-                user_messages[user_id].append(msg)
-
-            for user_msg_list in user_messages.values():
-                if not user_msg_list:
-                    continue
-
-                # Sort messages by timestamp
-                user_msg_list.sort(key=lambda x: x["message_timestamp"])
-                combined_messages = []
-                current_group = [user_msg_list[0]]
-
-                for msg in user_msg_list[1:]:
-                    time_diff = msg["message_timestamp"] - current_group[-1]["message_timestamp"]
-                    if time_diff <= self.buffer_timeout and msg.get("session_id") == current_group[-1].get("session_id"):
-                        current_group.append(msg)
-                    else:
-                        combined_messages.append(current_group)
-                        current_group = [msg]
-
-                if current_group:
-                    combined_messages.append(current_group)
-
-                # Process each group
-                for msg_group in combined_messages:
-                    combined_text = " ".join(msg["text"] for msg in msg_group)
-                    first_msg = msg_group[0]
-
-                    try:
-                        await self._wait_until_conversation_idle(first_msg["update"])
-                        buffer_data["pending_count"] -= len(msg_group)
-                        for msg in msg_group:
-                            buffer_data["pending_messages"].remove(msg)
-                        await self.process_message(
-                            combined_text,
-                            first_msg["update"],
-                            first_msg["context"],
-                            request_started_at=first_msg["message_timestamp"],
-                            session_id=first_msg.get("session_id"),
-                        )
-                    except Exception as e:
-                        logger.error("Error processing buffered message error=%s", log_exception_shape(e))
+                if combined_messages:
+                    previous = combined_messages[-1][-1]
+                    same_author = msg["update"].message.from_user.id == previous["update"].message.from_user.id
+                    time_diff = msg["message_timestamp"] - previous["message_timestamp"]
+                    if same_author and 0 <= time_diff <= self.buffer_timeout and msg.get("session_id") == previous.get("session_id"):
+                        combined_messages[-1].append(msg)
                         continue
-                    finally:
-                        for msg in msg_group:
-                            self._release_buffered_session(msg)
+                combined_messages.append([msg])
 
-                    await asyncio.sleep(0.1)  # Prevent flooding
+            for msg_group in combined_messages:
+                combined_text = " ".join(msg["text"] for msg in msg_group)
+                first_msg = msg_group[0]
+                try:
+                    await self._wait_until_conversation_idle(first_msg["update"])
+                    buffer_data["pending_count"] -= len(msg_group)
+                    for msg in msg_group:
+                        buffer_data["pending_messages"].remove(msg)
+                    await self.process_message(
+                        combined_text,
+                        first_msg["update"],
+                        first_msg["context"],
+                        request_started_at=first_msg["message_timestamp"],
+                        session_id=first_msg.get("session_id"),
+                    )
+                except Exception as e:
+                    logger.error("Error processing buffered message error=%s", log_exception_shape(e))
+                    continue
+                finally:
+                    for msg in msg_group:
+                        self._release_buffered_session(msg)
+
+                await asyncio.sleep(0.1)  # Prevent flooding
 
         except Exception as e:
             logger.error("Error in process_buffer error=%s", log_exception_shape(e))

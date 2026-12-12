@@ -2370,3 +2370,69 @@ async def test_interrupt_does_not_cancel_unrelated_session_side_task():
         main.cancel()
         side.cancel()
         await asyncio.gather(main, side, return_exceptions=True)
+
+@pytest.mark.asyncio
+async def test_interrupt_reports_when_busy_turn_has_no_cancellable_task():
+    from bot.steering_router import SteeringDecision
+    bot = _make_router_bot(SteeringDecision(action='interrupt', follow_up=False))
+    bot.message_buffer[1234] = {'messages': [], 'processing': True, 'timer': None}
+    _, entry = bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234,
+                                          session_id='session-1', original_prompt='work')
+    entry['task'] = None
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=150, text='stop'))
+    await bot.prompt(update, _make_context())
+    assert not entry['cancelled']
+    assert update.message.reply_text_calls[0]['text'] == localized_text('steering_nothing_to_stop', 'en')
+
+
+@pytest.mark.asyncio
+async def test_group_queue_keeps_each_authors_update_and_context_in_order():
+    bot = _make_bot()
+    bot._pinned_session_id = AsyncMock(return_value="shared")
+    calls = []
+
+    async def run(prompt, update, context, **kwargs):
+        calls.append((prompt, update.effective_user.id, context.bot.id))
+        if prompt == "start":
+            for index, author in enumerate((42, 43, 42), start=1):
+                text = f"task {index}"
+                message = FakeMessage(chat_id=-100, user_id=author, message_id=index,
+                                      text=text, chat_type="group")
+                bot.openai.enqueue_steering_message(
+                    -100, text, session_id="shared", mode="queue", user_id=author,
+                    update=FakeUpdate(message), context=_make_context(bot_id=100 + index),
+                )
+
+    bot._process_message_locked = AsyncMock(side_effect=run)
+    start = FakeUpdate(FakeMessage(chat_id=-100, user_id=42, text="start", chat_type="group"))
+    await bot.process_message("start", start, _make_context(bot_id=100))
+    assert calls == [("start", 42, 100), ("task 1", 42, 101), ("task 2", 43, 102), ("task 3", 42, 103)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_group_followup_keeps_earlier_queue_ahead_of_new_messages(error):
+    bot = _make_bot()
+    bot._pinned_session_id = AsyncMock(return_value="shared")
+    buffer = bot._ensure_message_buffer(-100)
+    buffer["processing"] = True
+
+    async def run(prompt, update, context, **kwargs):
+        if prompt == "start":
+            for text, author in (("first", 42), ("second", 43), ("third", 42)):
+                message = FakeMessage(chat_id=-100, user_id=author, text=text, chat_type="group")
+                bot.openai.enqueue_steering_message(
+                    -100, text, session_id="shared", mode="queue", user_id=author,
+                    update=FakeUpdate(message), context=context,
+                )
+        elif prompt == "first":
+            buffer["messages"].append({"text": "latest"})
+            raise error("follow-up failed")
+
+    bot._process_message_locked = AsyncMock(side_effect=run)
+    start = FakeUpdate(FakeMessage(chat_id=-100, user_id=42, text="start", chat_type="group"))
+    with pytest.raises(error, match="follow-up failed"):
+        await bot.process_message("start", start, _make_context())
+    assert [item["text"] for item in buffer["messages"]] == ["second", "third", "latest"]
+    for item in buffer["messages"][:2]:
+        bot._release_buffered_session(item)

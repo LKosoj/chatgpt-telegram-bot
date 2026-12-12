@@ -541,3 +541,55 @@ def test_dashboard_keeps_all_items_in_unknown_category():
     assert "Other (12)" in text and "Item 9" in text and "Page 1 of 2" in text
     text, _ = bot._render_tasks_dashboard(items, page=1, bot_language="en")
     assert "Item 10" in text and "Item 11" in text
+
+@pytest.mark.asyncio
+async def test_dashboard_cron_pause_keeps_second_page(tmp_path, dashboard_db):
+    from bot.telegram_bot import ChatGPTTelegramBot
+    cron = AgentCronPlugin()
+    cron.initialize(db=DbHandle(dashboard_db), storage_root=str(tmp_path))
+    for i in range(11):
+        await cron._create_job(chat_id=100, user_id=42, schedule="daily 09:00", prompt=f"task {i}", parsed=cron._parse_schedule("daily 09:00"))
+    pm = _build_plugin_manager_with({"agent_cron": cron})
+    pm.is_plugin_disabled_for_user = lambda *args: False
+    bot = _DummyBot(pm)
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    items = await bot._collect_dashboard_items(user_id=42, chat_id=100, bot_language="en")
+    _, markup = bot._render_tasks_dashboard(items, active_tab="cron", page=1)
+    callback = next(x for x in _flatten_callbacks(markup) if x.startswith("cron_ui:pause:"))
+    update = _make_callback_update(callback)
+    update.callback_query.message.reply_markup = markup
+    await ChatGPTTelegramBot.handle_plugin_callback_query(bot, update, SimpleNamespace(bot=SimpleNamespace()), {"plugin_name": "agent_cron", "callback_query_handler": cron.handle_cron_callback})
+    edited = update.callback_query.edit_message_text.await_args
+    assert "tasks_ui:refresh:cron:1" in _flatten_callbacks(edited.kwargs["reply_markup"])
+    assert "Paused" in edited.args[0]
+
+
+@pytest.mark.asyncio
+async def test_dashboard_delete_last_item_moves_to_previous_page(tmp_path, dashboard_db):
+    from bot.telegram_bot import ChatGPTTelegramBot
+    reminders = RemindersPlugin()
+    reminders.initialize(db=DbHandle(dashboard_db), storage_root=str(tmp_path))
+    for i in range(11):
+        await reminders.execute("set_reminder", None, user_id=42, chat_id=100, time="2099-01-01 10:00", message=f"reminder {i}", integration="telegram")
+    pm = _build_plugin_manager_with({"reminders": reminders})
+    pm.is_plugin_disabled_for_user = lambda *args: False
+    bot = _DummyBot(pm)
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    items = await bot._collect_dashboard_items(user_id=42, chat_id=100, bot_language="en")
+    _, markup = bot._render_tasks_dashboard(items, active_tab="reminders", page=1)
+    callback = next(x for x in _flatten_callbacks(markup) if x.startswith("rem_ui:delete:"))
+    update = _make_callback_update(callback)
+    update.callback_query.message.reply_markup = markup
+    await ChatGPTTelegramBot.handle_plugin_callback_query(bot, update, SimpleNamespace(), {"plugin_name": "reminders", "callback_query_handler": reminders.handle_rem_ui_callback})
+    edited = update.callback_query.edit_message_text.await_args
+    assert "tasks_ui:refresh:reminders:0" in _flatten_callbacks(edited.kwargs["reply_markup"])
+
+
+def test_dashboard_status_symbols_counts_and_callback_lengths():
+    bot = _DummyBot(_build_plugin_manager_with({}))
+    items = [DashboardTaskItem(source="test", category="background", item_id=str(i), title="task", status=status, actions=(("Stop", f"bg_ui:cancel:{i}"),)) for i, status in enumerate(["running", "waiting_for_input", "completed", "failed", "delivery_partial", "delivery_failed"])]
+    text, markup = bot._render_tasks_dashboard(items, bot_language="en")
+    for icon in ("🟢", "🟡", "✅", "❌", "⚠️", "📭"):
+        assert icon in text
+    assert any("(0)" in button.text for row in markup.inline_keyboard for button in row)
+    assert all(len(callback.encode()) <= 64 for callback in _flatten_callbacks(markup))

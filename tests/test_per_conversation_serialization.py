@@ -168,6 +168,7 @@ class DelayedOpenAI:
         self.plugin_manager = FakePluginManager()
         self.active_calls = 0
         self.max_parallel_calls = 0
+        self.parallel_start = None
         self.started = asyncio.Event()
         self.requests = []
         self.model_calls = []
@@ -193,7 +194,10 @@ class DelayedOpenAI:
         self.started.set()
         self.db.get_conversation_context(chat_id)
         try:
-            await asyncio.sleep(0.05)
+            if self.parallel_start is not None:
+                await asyncio.wait_for(self.parallel_start.wait(), timeout=5)
+            else:
+                await asyncio.sleep(0.05)
             return f"response for {query}", 1
         finally:
             self.db.save_conversation_context(chat_id)
@@ -358,6 +362,7 @@ async def test_same_conversation_key_updates_are_serialized(monkeypatch):
 async def test_different_conversation_keys_can_process_independently(monkeypatch):
     monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _run_without_indicator)
     bot, db, openai = _make_bot()
+    openai.parallel_start = asyncio.Barrier(2)
     first = FakeUpdate(FakeMessage(chat_id=1001, user_id=101, message_id=1, text="first"))
     second = FakeUpdate(FakeMessage(chat_id=2002, user_id=202, message_id=1, text="second"))
 

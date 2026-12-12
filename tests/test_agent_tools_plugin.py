@@ -5002,14 +5002,14 @@ async def test_background_dashboard_waits_only_for_its_unanswered_question(tmp_p
     job = plugin._create_background_job(chat_id=100, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
     job["status"] = "completed"
     job["question_id"] = "q1"
-    plugin._pq_get = AsyncMock(return_value={"status": "waiting", "chat_id": 100, "user_id": 42})
+    plugin._mem_pending_questions["q1"] = {"question_id": "q1", "status": "waiting", "chat_id": 100, "user_id": 42}
     payload = TasksDashboardPayload(user_id=42, chat_id=100)
     items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
     assert items[0].status == "waiting_for_input"
-    plugin._pq_get.return_value["status"] = "answered"
+    plugin._mem_pending_questions["q1"]["status"] = "answered"
     items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
     assert items[0].status == "completed"
-    plugin._pq_get.return_value.update(status="waiting", user_id=43)
+    plugin._mem_pending_questions["q1"].update(status="waiting", user_id=43)
     items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
     assert items[0].status == "completed"
 
@@ -5024,3 +5024,141 @@ async def test_background_records_actual_question_id(tmp_path, monkeypatch):
     job = plugin._create_background_job(chat_id=100, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
     await plugin._run_background_job(FakeBot(), job["scope"], job["id"])
     assert plugin.background_jobs[job["scope"]][job["id"]]["question_id"] == "q-actual"
+
+@pytest.mark.asyncio
+async def test_background_group_owner_cannot_view_cancel_or_clear_other_jobs(tmp_path):
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    first = plugin._create_background_job(chat_id=-100, user_id=1, prompt="private one", reply_to_message_id=1, message_thread_id=None)
+    second = plugin._create_background_job(chat_id=-100, user_id=2, prompt="private two", reply_to_message_id=2, message_thread_id=None)
+    second["status"] = "completed"
+    listing = await plugin._format_background_jobs(-100, 1)
+    assert "private one" in listing and "private two" not in listing
+    assert "not found" in await plugin._format_background_job_status(-100, 1, second["id"])
+    assert "not found" in await plugin._cancel_background_job(-100, 1, second["id"])
+    plugin._clear_background_jobs(-100, 1)
+    assert second["id"] in plugin.background_jobs[second["scope"]]
+
+@pytest.mark.asyncio
+async def test_background_card_displays_only_open_owned_question(tmp_path):
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    job = plugin._create_background_job(chat_id=-100, user_id=1, prompt="work", reply_to_message_id=1, message_thread_id=None)
+    job.update(status="completed", question_id="q")
+    plugin._pq_get = AsyncMock(return_value={"status": "waiting", "chat_id": -100, "user_id": 1})
+    assert "Waiting for reply" in await plugin._format_background_job_status(-100, 1, job["id"])
+    assert "Waiting for reply" in await plugin._format_background_jobs(-100, 1)
+    plugin._pq_get.return_value["status"] = "answered"
+    assert "Completed" in await plugin._format_background_job_status(-100, 1, job["id"])
+
+@pytest.mark.asyncio
+async def test_goal_group_owner_cannot_manage_other_users_runs(tmp_path, agent_db):
+    plugin, helper = _db_backed_agent_plugin(tmp_path, agent_db)
+    contract = {"goal": "G", "success_criteria": ["done"], "verification": ["check"]}
+    first = await plugin._manage_goal_runs(helper, chat_id=-100, user_id=1, action="start", prompt="one", definition_of_done=contract)
+    second = await plugin._manage_goal_runs(helper, chat_id=-100, user_id=2, action="start", prompt="two", definition_of_done=contract)
+    first_id, second_id = first["goal_run"]["run_id"], second["goal_run"]["run_id"]
+    rows = await plugin._manage_goal_runs(helper, chat_id=-100, user_id=1, action="list")
+    assert [row["run_id"] for row in rows["goal_runs"]] == [first_id]
+    for action in ("status", "cancel"):
+        result = await plugin._manage_goal_runs(helper, chat_id=-100, user_id=1, action=action, run_id=second_id)
+        assert not result["success"]
+    await plugin._finish_goal_run(second_id, "completed")
+    result = await plugin._manage_goal_runs(helper, chat_id=-100, user_id=1, action="clear")
+    assert result["cleared"] == 0
+    assert await plugin._get_goal_run(plugin._background_scope(-100, 2), second_id, user_id=2)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcomes, failure, expected", [([True, True], None, "completed"), ([True, False], None, "delivery_partial"), ([False], None, "delivery_failed"), ([], TimeoutError("delivery timed out"), "delivery_failed"), ([True], RuntimeError("delivery failed"), "delivery_partial"), ([], asyncio.CancelledError(), "cancelled")])
+async def test_goal_delivery_records_result_and_cost(tmp_path, agent_db, monkeypatch, outcomes, failure, expected):
+    import bot.plugins.agent_tools as agent_module
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    helper = FakeGoalRunHelper(agent_db, "goal done")
+    helper.db = SimpleNamespace(get_active_session_id_async=AsyncMock(return_value="session"))
+    plugin.openai = helper
+    async def deliver(*args, **kwargs):
+        kwargs["delivery_outcomes"].extend(outcomes)
+        if failure:
+            raise failure
+        return [object()]
+    monkeypatch.setattr(agent_module, "send_agent_response", deliver)
+    started = await plugin._manage_goal_runs(helper, chat_id=10, user_id=42, action="start", prompt="work", definition_of_done={"goal": "G", "success_criteria": ["done"], "verification": ["check"]})
+    run_id = started["goal_run"]["run_id"]
+    run = plugin._run_goal_run(SimpleNamespace(bot=FakeBot()), run_id)
+    if expected == "cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await run
+    else:
+        await run
+    row = await plugin._get_goal_run(plugin._background_scope(10, 42), run_id, user_id=42)
+    assert row["status"] == expected
+    assert row["final_result"] is not None
+    assert row["tokens_used"] is not None
+
+@pytest.mark.asyncio
+async def test_goal_already_delivered_is_success_and_has_one_finish_event(tmp_path, agent_db, monkeypatch):
+    import bot.plugins.agent_tools as agent_module
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    helper = FakeGoalRunHelper(agent_db, {"direct_result": {"kind": "already_delivered"}})
+    helper.db = SimpleNamespace(get_active_session_id_async=AsyncMock(return_value="session"))
+    plugin.openai = helper
+    monkeypatch.setattr(agent_module, "send_agent_response", AsyncMock(return_value=[]))
+    started = await plugin._manage_goal_runs(helper, chat_id=10, user_id=42, action="start", prompt="work", definition_of_done={"goal": "G", "success_criteria": ["done"], "verification": ["check"]})
+    run_id = started["goal_run"]["run_id"]
+    await plugin._run_goal_run(SimpleNamespace(bot=FakeBot()), run_id)
+    row = await plugin._get_goal_run(plugin._background_scope(10, 42), run_id, user_id=42)
+    assert row["status"] == "completed"
+    events = await plugin.db_handle.fetch_all("SELECT event_type FROM agent_goal_run_events WHERE run_id = ?", (run_id,))
+    assert [event["event_type"] for event in events] == ["queued", "started", "completed"]
+
+@pytest.mark.asyncio
+async def test_goal_list_without_user_is_rejected(tmp_path, agent_db):
+    plugin, helper = _db_backed_agent_plugin(tmp_path, agent_db)
+    result = await plugin._manage_goal_runs(helper, chat_id=-100, action="list")
+    assert not result["success"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("language,expected", [("en", "Waiting for reply"), ("ru", "Ожидает ответа")])
+async def test_background_open_question_status_in_both_languages(tmp_path, language, expected):
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    plugin.get_bot_language = lambda: language
+    job = plugin._create_background_job(chat_id=10, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
+    job.update(status="completed", question_id="q")
+    plugin._pq_get = AsyncMock(return_value={"status": "waiting", "chat_id": 10, "user_id": 42})
+    assert expected in await plugin._format_background_job_status(10, 42, job["id"])
+    plugin._pq_get.return_value["status"] = "answered"
+    assert expected not in await plugin._format_background_job_status(10, 42, job["id"])
+
+@pytest.mark.asyncio
+async def test_background_dashboard_details_and_cancel_return_to_page(tmp_path):
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    job = plugin._create_background_job(chat_id=10, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
+    marker = "tasks_ui:refresh:background:1"
+    message = SimpleNamespace(chat_id=10, reply_to_message=None, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("refresh", callback_data=marker)]]))
+    query = SimpleNamespace(message=message, data=f"bg_ui:status:{job['id']}", answer=AsyncMock(), edit_message_text=AsyncMock())
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42))
+    await plugin.handle_background_callback(update, None)
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert markup.inline_keyboard[-1][0].callback_data == marker
+    message.reply_markup = markup
+    query.data = f"bg_ui:cancel:{job['id']}"
+    query.edit_message_text.reset_mock()
+    assert await plugin.handle_background_callback(update, None) is True
+    query.edit_message_text.assert_not_awaited()
+    assert job["status"] == "cancelled"
+    # A second tap from a stale card must also return to the dashboard.
+    assert await plugin.handle_background_callback(update, None) is True
+    query.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_goal_dashboard_cancel_reports_change(tmp_path, agent_db):
+    plugin, helper = _db_backed_agent_plugin(tmp_path, agent_db)
+    started = await plugin._manage_goal_runs(helper, chat_id=10, user_id=42, action="start", prompt="work", definition_of_done={"goal": "G", "success_criteria": ["done"], "verification": ["check"]})
+    query = SimpleNamespace(message=SimpleNamespace(chat_id=10, reply_to_message=None), data=f"goal_ui:cancel:{started['goal_run']['run_id']}", answer=AsyncMock())
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42))
+    assert await plugin.handle_background_callback(update, None) is True
+    assert await plugin.handle_background_callback(update, None) is None

@@ -2387,3 +2387,43 @@ async def test_help_splits_long_output():
     await bot.help(FakeUpdate(message), None)
     assert len(message.reply_text_calls) > 1
     assert all(len(call["text"].encode("utf-16-le")) // 2 <= 4096 for call in message.reply_text_calls)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stream', [False, True])
+async def test_chat_usage_recorded_once_when_direct_result_delivery_fails(monkeypatch, stream):
+    async def immediate_wrap(update, context, coroutine, chat_action='', is_inline=False):
+        return await coroutine()
+    monkeypatch.setattr(telegram_bot, 'wrap_with_indicator', immediate_wrap)
+    payload = {'direct_result': {'kind': 'text', 'format': 'markdown', 'value': 'answer'}}
+    bot = _make_bot(chunks=[(payload, '9')], conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    bot.config['stream'] = stream
+    if not stream:
+        bot.openai = FakeOpenAINonStream(payload)
+        bot.openai.plugin_manager.set_db(bot.db)
+    bot._handle_direct_result = AsyncMock(side_effect=RuntimeError('delivery failed'))
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(telegram_bot, 'record_chat_tokens_async', recorded)
+    await bot.process_message('hello', FakeUpdate(FakeMessage()), _make_context())
+    recorded.assert_awaited_once()
+    if stream:
+        assert recorded.await_args.args[3] == 9
+
+@pytest.mark.asyncio
+async def test_chat_usage_recorded_once_when_both_text_sends_fail(monkeypatch):
+    async def immediate_wrap(update, context, coroutine, chat_action='', is_inline=False):
+        return await coroutine()
+    monkeypatch.setattr(telegram_bot, 'wrap_with_indicator', immediate_wrap)
+    bot = _make_bot(chunks=[], conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    bot.config['stream'] = False
+    bot.openai = FakeOpenAINonStream('answer')
+    bot.openai.plugin_manager.set_db(bot.db)
+    message = FakeMessage()
+    async def fail(**kwargs):
+        raise RuntimeError('delivery failed')
+    message.reply_text = AsyncMock(side_effect=fail)
+    recorded = AsyncMock(return_value=True)
+    monkeypatch.setattr(telegram_bot, 'record_chat_tokens_async', recorded)
+    with pytest.raises(RuntimeError, match='delivery failed'):
+        await bot.process_message('hello', FakeUpdate(message), _make_context())
+    assert message.reply_text.await_count >= 2
+    recorded.assert_awaited_once()

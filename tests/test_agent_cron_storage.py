@@ -310,6 +310,9 @@ class _FakeHelper:
     async def get_chat_response(self, **kwargs):
         return "cron result", 5
 
+    async def get_user_remaining_budget(self, user_id):
+        return float("inf")
+
 
 class _FakeBot:
     async def send_message(self, **kwargs):

@@ -933,6 +933,9 @@ def _budget_user_and_name(update: Update, is_inline: bool):
 
 async def get_remaining_budget_async(config, usage, update: Update, is_inline=False) -> float:
     user_id, name = _budget_user_and_name(update, is_inline)
+    return await get_remaining_budget_for_user_async(config, usage, user_id, name)
+
+async def get_remaining_budget_for_user_async(config, usage, user_id, name="unknown") -> float:
     if user_id is None:
         return 0.0
     user_tracker = usage.get(user_id)

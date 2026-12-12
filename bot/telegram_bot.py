@@ -30,7 +30,7 @@ from PIL import Image
 from .utils import is_group_chat, get_thread_id, message_text, wrap_with_indicator, split_into_chunks, \
     escape_markdown, \
     edit_message_with_retry, get_stream_cutoff_values, is_allowed as is_allowed, is_admin, \
-    get_remaining_budget_async, is_within_budget_async as is_within_budget_async, \
+    get_remaining_budget_async, get_remaining_budget_for_user_async, is_within_budget_async as is_within_budget_async, \
     get_reply_to_message_id, record_chat_tokens_async, record_image_request_async, \
     record_vision_tokens_async, record_tts_request_async, record_transcription_seconds_async, \
     make_usage_tracker, error_handler, \
@@ -225,6 +225,9 @@ class ChatGPTTelegramBot(
             command='chat', description=localized_text('chat_description', bot_language)
         )] + self.commands
         self.usage = _BoundedLRU(4096)
+        self.openai.get_user_remaining_budget = lambda user_id: get_remaining_budget_for_user_async(
+            self.config, self.usage, user_id
+        )
         if hasattr(self.openai, "set_usage_recorder"):
             self.openai.set_usage_recorder(self._record_background_usage)
         self.last_message = _BoundedLRU(1024)
@@ -642,6 +645,9 @@ class ChatGPTTelegramBot(
         if found is None:
             return None
         _, entry = found
+        task = entry.get("task")
+        if task is None or task.done():
+            return None
         return self._cancel_turn_entry(entry, clear_steering=clear_steering)
 
     def _clear_pending_steering_for_chat(self, chat_id: int, session_id: str | None) -> None:
@@ -3178,11 +3184,17 @@ class ChatGPTTelegramBot(
                             message_timestamp=self._message_timestamp(update),
                             mode="steer",
                         )
-                        self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
-                        steering_reply_text = localized_text('steering_redirect_accepted', self.config['bot_language'])
+                        cancelled = self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
+                        steering_reply_text = localized_text(
+                            'steering_redirect_accepted' if cancelled else 'steering_queue_accepted',
+                            self.config['bot_language'],
+                        )
                     else:
-                        self._cancel_active_turn_for_chat(chat_id, clear_steering=True)
-                        steering_reply_text = localized_text('steering_stopped', self.config['bot_language'])
+                        cancelled = self._cancel_active_turn_for_chat(chat_id, clear_steering=True)
+                        steering_reply_text = localized_text(
+                            'steering_stopped' if cancelled else 'steering_nothing_to_stop',
+                            self.config['bot_language'],
+                        )
                     if current_turn is not None:
                         self._cancel_side_tasks_for_session(chat_id, active_session_id)
                 else:
@@ -3200,8 +3212,11 @@ class ChatGPTTelegramBot(
                             message_timestamp=self._message_timestamp(update),
                             mode="steer",
                         )
-                        self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
-                        steering_reply_text = localized_text('steering_redirect_accepted', self.config['bot_language'])
+                        cancelled = self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
+                        steering_reply_text = localized_text(
+                            'steering_redirect_accepted' if cancelled else 'steering_queue_accepted',
+                            self.config['bot_language'],
+                        )
                     else:
                         self._enqueue_steering_message(
                             chat_id=chat_id,
@@ -3341,36 +3356,43 @@ class ChatGPTTelegramBot(
                 await _post_turn_cleanup(chat_id)
                 while True:
                     pending_steering = self._drain_steering_messages(
-                        chat_id,
-                        session_id=pinned_session_id,
-                        mode="steer",
-                        exact_session=True,
+                        chat_id, session_id=pinned_session_id, mode="steer", exact_session=True,
                     )
                     if not pending_steering:
                         pending_steering = self._drain_steering_messages(
-                            chat_id,
-                            session_id=pinned_session_id,
-                            mode="queue",
-                            exact_session=True,
+                            chat_id, session_id=pinned_session_id, mode="queue", exact_session=True,
                         )
                     if not pending_steering:
                         break
-                    latest = pending_steering[-1]
-                    followup_prompt = "\n".join(
-                        item.text.strip()
-                        for item in pending_steering
-                        if isinstance(item.text, str) and item.text.strip()
-                    )
-                    if not followup_prompt:
-                        continue
-                    result = await _run_locked(
-                        followup_prompt,
-                        latest.update or update,
-                        latest.context or context,
-                        latest.message_timestamp,
-                        skip_group_trigger_check=True,
-                    )
-                    await _post_turn_cleanup(chat_id)
+                    # Keep each author's follow-up separate and retain arrival order.
+                    groups = []
+                    for item in pending_steering:
+                        if groups and groups[-1][-1].user_id == item.user_id:
+                            groups[-1].append(item)
+                        else:
+                            groups.append([item])
+                    for index, group in enumerate(groups):
+                        latest = group[-1]
+                        followup_prompt = "\n".join(
+                            item.text.strip() for item in group
+                            if isinstance(item.text, str) and item.text.strip()
+                        )
+                        if not followup_prompt:
+                            continue
+                        try:
+                            result = await _run_locked(
+                                followup_prompt,
+                                latest.update or update,
+                                latest.context or context,
+                                latest.message_timestamp,
+                                skip_group_trigger_check=True,
+                            )
+                            await _post_turn_cleanup(chat_id)
+                        except (Exception, asyncio.CancelledError):
+                            remaining = [item for group in groups[index + 1:] for item in group]
+                            if remaining:
+                                await self._flush_steering_to_buffer(chat_id, earlier=remaining)
+                            raise
                 return result
 
             completed = False
@@ -3406,8 +3428,7 @@ class ChatGPTTelegramBot(
                                 log_exception_shape(e),
                             )
                         if not completed:
-                            # Why: исключение в _run_locked обрывает цикл drain, а принятый steering
-                            # нельзя терять — переносим его в буфер, не подавляя исходную ошибку.
+                            # Preserve pending requests after an error.
                             try:
                                 await self._flush_steering_to_buffer(flush_chat_id)
                             except Exception as e:
@@ -3532,6 +3553,14 @@ class ChatGPTTelegramBot(
         )
         try:
             total_tokens = 0
+            usage_recorded = False
+
+            async def record_usage_once(tokens):
+                nonlocal usage_recorded
+                if not usage_recorded:
+                    await self._record_chat_usage(chat_id, user_id, tokens)
+                    usage_recorded = True
+
             replied_file_context = await self._resolve_replied_file_for_model(
                 update,
                 context,
@@ -3596,6 +3625,8 @@ class ChatGPTTelegramBot(
                                     item = await it.__anext__()
                                 except StopAsyncIteration:
                                     return
+                            if item[1] != "not_finished":
+                                await record_usage_once(int(item[1]))
                             yield item
                     finally:
                         aclose = getattr(it, "aclose", None)
@@ -3618,7 +3649,6 @@ class ChatGPTTelegramBot(
                         model=model_to_use,
                         ts=request_started_at,
                     )
-                    await self._record_chat_usage(chat_id, user_id, total_tokens)
 
                 if not rich_stream_active and not rich_stream_final_only:
                     # T12: rich-режим не активен с самого начала стрима — ниже
@@ -3901,6 +3931,7 @@ class ChatGPTTelegramBot(
                                 conversation_state_key=conversation_state_key,
                                 mode_prepared=True,
                             )
+                        await record_usage_once(total_tokens)
                         await busy_status.stop()
 
                         if is_direct_result(response):
@@ -3966,7 +3997,7 @@ class ChatGPTTelegramBot(
                 ts=request_started_at,
             )
 
-            await self._record_chat_usage(chat_id, user_id, total_tokens)
+            await record_usage_once(total_tokens)
             #if not result:
             #    await self.reset(update, context, True)
 
@@ -4540,7 +4571,15 @@ class ChatGPTTelegramBot(
                     )
                 )
             return
-        return await cmd['callback_query_handler'](update, context)
+        from .telegram.tasks_controller import tasks_dashboard_refresh_callback
+        refresh_callback = tasks_dashboard_refresh_callback(query)
+        if refresh_callback and not self._is_tasks_callback_owner(query, int(user_id)):
+            await query.answer(localized_text('tasks_not_owner', await self._resolve_tasks_language(update)), show_alert=True)
+            return
+        result = await cmd['callback_query_handler'](update, context)
+        if refresh_callback and result is True:
+            await self._refresh_tasks_dashboard_after_action(update, refresh_callback)
+        return result
 
     async def handle_plugin_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: Dict):
         """Обработчик команд плагинов"""

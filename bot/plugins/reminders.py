@@ -278,10 +278,19 @@ class RemindersPlugin(Plugin):
     async def _delete_for_chat(self, owner_id, chat_id, reminder_id) -> bool:
         row = await self.db_handle.fetch_one(
             "DELETE FROM reminders WHERE owner_id = ? AND id = ? "
+            "AND status != 'sending' "
             "AND (? NOT LIKE '-%' OR target_chat_id = ?) RETURNING id",
             (owner_id, reminder_id, str(chat_id), str(chat_id)),
         )
         return row is not None
+
+    async def _delete_error(self, owner_id, chat_id, reminder_id) -> str:
+        row = await self.db_handle.fetch_one(
+            "SELECT id FROM reminders WHERE owner_id = ? AND id = ? AND status = 'sending' "
+            "AND (? NOT LIKE '-%' OR target_chat_id = ?)",
+            (owner_id, reminder_id, str(chat_id), str(chat_id)),
+        )
+        return self.t("reminders_sending_retry") if row else self.t("reminders_not_found")
 
     async def handle_prompt_constructor(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Обработчик для конструктора промптов"""
@@ -512,7 +521,7 @@ class RemindersPlugin(Plugin):
                 '''
                 SELECT id FROM reminders
                 WHERE status != 'sent'
-                  AND (status != 'processing' OR locked_at IS NULL OR locked_at <= ?)
+                  AND (status NOT IN ('processing', 'sending') OR locked_at IS NULL OR locked_at <= ?)
                   AND (
                         (fire_at_utc IS NOT NULL AND fire_at_utc <= ?)
                      OR (fire_at_utc IS NULL AND time <= ?)
@@ -563,6 +572,12 @@ class RemindersPlugin(Plugin):
 
         for reminder in reminders:
             reminder_id = reminder["id"]
+            reminder = await self.db_handle.fetch_one(
+                "UPDATE reminders SET status = 'sending' WHERE id = ? AND status = 'processing' AND locked_at = ? AND locked_by = ? RETURNING *",
+                (reminder_id, now_local_iso, worker_id),
+            )
+            if reminder is None:
+                continue
             if reminder.get("repeat_until") and self._reminder_local_now(reminder).date().isoformat() > reminder["repeat_until"]:
                 await self.db_handle.execute("DELETE FROM reminders WHERE id = ?", (reminder_id,))
                 continue
@@ -764,7 +779,7 @@ class RemindersPlugin(Plugin):
                 "direct_result": {
                     "kind": "text",
                     "format": "markdown",
-                    "value": self.t("reminders_not_found")
+                    "value": await self._delete_error(owner_id, raw_chat_id or owner_id, reminder_id_to_delete)
                 }
             }
 
@@ -819,9 +834,8 @@ class RemindersPlugin(Plugin):
 
             if action == "reminder" and command == "delete":
                 user_id = str(query.from_user.id)
-                await query.answer()  # Отвечаем на callback запрос для удаления
-
                 if await self._delete_for_chat(user_id, update.effective_chat.id, reminder_id):
+                    await query.answer()
                     # Обновляем сообщение со списком напоминаний
                     rows = await self._list_for_chat(user_id, update.effective_chat.id)
                     if rows:
@@ -837,6 +851,8 @@ class RemindersPlugin(Plugin):
                         )
 
                     return
+                await query.answer(await self._delete_error(user_id, update.effective_chat.id, reminder_id), show_alert=True)
+                return
 
         except Exception as e:
             logging.error(f"Ошибка при обработке callback запроса: {e}")
@@ -887,7 +903,7 @@ class RemindersPlugin(Plugin):
             )
         return items
 
-    async def handle_rem_ui_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_rem_ui_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool | None:
         """Handle lightweight reminder callbacks triggered from the unified /tasks dashboard."""
         query = update.callback_query
         if query is None:
@@ -911,7 +927,7 @@ class RemindersPlugin(Plugin):
         owner_id = str(user.id)
         if not await self._delete_for_chat(owner_id, update.effective_chat.id, reminder_id):
             try:
-                await query.answer(self.t("reminders_not_found"), show_alert=True)
+                await query.answer(await self._delete_error(owner_id, update.effective_chat.id, reminder_id), show_alert=True)
             except TelegramError:
                 pass
             return
@@ -921,3 +937,4 @@ class RemindersPlugin(Plugin):
             await query.answer(deleted_text)
         except TelegramError:
             pass
+        return True

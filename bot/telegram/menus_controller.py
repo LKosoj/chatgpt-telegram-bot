@@ -1768,12 +1768,15 @@ class TelegramMenusMixin:
             await query.edit_message_text(text="No models configured in OPENAI_MODEL.")
             return
 
-        current_model = await self.openai.get_current_model_async(conversation_key)
+        session_id = await self._db_call("get_active_session_id", conversation_key)
+        session = await self._db_call("get_session_details", conversation_key, session_id) if session_id else None
+        current_model = await self.openai.get_current_model_async(conversation_key, session_id=session_id)
+        session_token = hashlib.sha256(str(session_id).encode()).hexdigest()[:16]
         keyboard = [
             [
                 InlineKeyboardButton(
                     text=f"{'✓ ' if model == current_model else ''}{model}",
-                    callback_data=f"session:set_model_id:{hashlib.sha256(model.encode()).hexdigest()[:16]}",
+                    callback_data=f"session:set_model_id:{session_token}:{hashlib.sha256(model.encode()).hexdigest()[:16]}",
                 )
             ]
             for model in models
@@ -1788,7 +1791,10 @@ class TelegramMenusMixin:
         )
 
         await query.edit_message_text(
-            text=localized_text("model_choose_from_group", self.config["bot_language"]).format(group="OPENAI_MODEL"),
+            text=localized_text("session_model_selection", self.config["bot_language"]).format(
+                session_name=(session or {}).get("session_name") or localized_text("session_model_unnamed", self.config["bot_language"]),
+                model=current_model,
+            ),
             reply_markup=InlineKeyboardMarkup(keyboard),
         )
 
@@ -1966,27 +1972,19 @@ class TelegramMenusMixin:
                 await self._show_session_model_selection(query, conversation_key)
 
             elif action == "set_model_id":
+                session_id = await self._db_call("get_active_session_id", conversation_key)
+                session_token = hashlib.sha256(str(session_id).encode()).hexdigest()[:16]
                 models = self._configured_openai_models()
-                matches = [model for model in models if len(data) > 2 and
-                           hashlib.sha256(model.encode()).hexdigest()[:16] == data[2]]
-                if len(matches) != 1:
+                matches = [model for model in models if len(data) == 4 and data[2] == session_token
+                           and hashlib.sha256(model.encode()).hexdigest()[:16] == data[3]]
+                if not session_id or len(matches) != 1:
                     await self._show_session_model_selection(query, conversation_key)
                     return
                 await self._db_call("save_user_model", conversation_key, matches[0])
                 await self.reset(update, context)
 
             elif action == "set_model":
-                models = self._configured_openai_models()
-                try:
-                    index = int(data[2])
-                except (IndexError, ValueError):
-                    await self._show_session_model_selection(query, conversation_key)
-                    return
-                if index < 0 or index >= len(models):
-                    await self._show_session_model_selection(query, conversation_key)
-                    return
-                await self._db_call("save_user_model", conversation_key, models[index])
-                await self.reset(update, context)
+                await self._show_session_model_selection(query, conversation_key)
 
             elif action in {"back", "page"}:
                 # Возвращаемся к списку сессий

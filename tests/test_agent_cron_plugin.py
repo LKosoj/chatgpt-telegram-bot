@@ -54,6 +54,9 @@ class FakeHelper:
         self.requests.append(kwargs)
         return "cron result", 5
 
+    async def get_user_remaining_budget(self, user_id):
+        return float("inf")
+
 
 def test_agent_cron_parses_supported_natural_schedules(tmp_path):
     plugin = AgentCronPlugin()
@@ -624,7 +627,7 @@ async def test_once_delivery_failure_is_visible_and_never_repeats(tmp_path, cron
     assert len(helper.requests) == 1
     assert 'Completed, reply not delivered' in await plugin._format_jobs(100, 42)
     items = await plugin.contribute_prompt_fragment('tasks_dashboard', TasksDashboardPayload(user_id=42, chat_id=100))
-    assert 'Completed, reply not delivered' in items[0].status
+    assert items[0].status == 'delivery_failed'
 
 
 @pytest.mark.asyncio
@@ -684,7 +687,7 @@ async def test_slow_delivery_shows_sending_and_preserves_pause(tmp_path, cron_db
         assert stored['next_run_at'] is None if not manual else stored['next_run_at'] == '2020-01-01T00:00:00'
         assert localized_text('tasks_status_sending', 'en') in await plugin._format_jobs(100, 42)
         items = await plugin.contribute_prompt_fragment('tasks_dashboard', TasksDashboardPayload(user_id=42, chat_id=100))
-        assert localized_text('tasks_status_sending', 'en') in items[0].status
+        assert items[0].status == 'sending'
         await plugin.db_handle.execute('UPDATE agent_cron_jobs SET paused = 1 WHERE id = ?', (job['id'],))
     finally:
         release.set()
@@ -694,3 +697,78 @@ async def test_slow_delivery_shows_sending_and_preserves_pause(tmp_path, cron_db
     assert stored['paused'] == 1
     assert stored['locked_at'] is None
     assert plugin._status_text(stored, 'en') != localized_text('tasks_status_sending', 'en')
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remaining", [0, 1, float("inf")])
+async def test_automatic_job_checks_owner_budget(tmp_path, cron_db, remaining):
+    plugin = AgentCronPlugin()
+    helper = FakeHelper()
+    helper.get_user_remaining_budget = AsyncMock(return_value=remaining)
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="every 1 hour", prompt="check", parsed=plugin._parse_schedule("every 1 hour"))
+    await plugin.db_handle.execute("UPDATE agent_cron_jobs SET next_run_at = ? WHERE id = ?", ("2020-01-01T00:00:00", job["id"]))
+    await plugin._run_job(FakeBot(), job["scope"], job["id"])
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    helper.get_user_remaining_budget.assert_awaited_once_with(42)
+    assert stored["next_run_at"] > "2020-01-01T00:00:00"
+    assert bool(helper.requests) == (remaining > 0)
+    if remaining == 0:
+        assert stored["status"] == "skipped_budget"
+        assert "budget" in stored["last_error"]
+        await plugin._check_due_jobs(FakeBot())
+        assert not plugin._running_tasks
+
+
+@pytest.mark.asyncio
+async def test_completed_once_cannot_resume_but_manual_run_works(tmp_path, cron_db):
+    plugin = AgentCronPlugin()
+    helper = FakeHelper()
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="in 10 minutes", prompt="check", parsed=plugin._parse_schedule("in 10 minutes"))
+    await plugin._run_job(FakeBot(), job["scope"], job["id"])
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert plugin._is_completed_once(stored)
+    assert plugin._build_cron_keyboard([stored]).inline_keyboard[0][0].text.startswith("1. ")
+    assert all("resume" not in button.callback_data for row in plugin._build_cron_keyboard([stored]).inline_keyboard for button in row)
+    message = SimpleNamespace(reply_text=AsyncMock())
+    await plugin._handle_job_action("resume", job["id"], 100, 42, FakeBot(), message)
+    assert "complete" in message.reply_text.await_args.args[0]
+    await plugin._run_job(FakeBot(), job["scope"], job["id"], manual=True)
+    assert len(helper.requests) == 2
+
+@pytest.mark.asyncio
+async def test_old_resume_button_and_dashboard_for_completed_once(tmp_path, cron_db):
+    from bot.plugins.hooks import TasksDashboardPayload
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FakeHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="in 10 minutes", prompt="check", parsed=plugin._parse_schedule("in 10 minutes"))
+    await plugin._run_job(FakeBot(), job["scope"], job["id"])
+    query = SimpleNamespace(message=SimpleNamespace(chat_id=100, reply_to_message=None), data=f"cron_ui:resume:{job['id']}", answer=AsyncMock())
+    await plugin.handle_cron_callback(SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42)), SimpleNamespace(bot=FakeBot()))
+    assert query.answer.await_args.kwargs["show_alert"]
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["paused"] and stored["next_run_at"] is None
+    items = await plugin.contribute_prompt_fragment("tasks_dashboard", TasksDashboardPayload(user_id=42, chat_id=100))
+    assert all("resume" not in action[1] for action in items[0].actions)
+
+
+@pytest.mark.asyncio
+async def test_budget_calculation_for_admin_and_unlimited_users(tmp_path, monkeypatch):
+    from bot.utils import get_remaining_budget_for_user_async
+    monkeypatch.chdir(tmp_path)
+    config = {"allowed_user_ids": "42", "admin_user_ids": "7", "user_budgets": "0", "budget_period": "monthly", "guest_budget": 0}
+    assert await get_remaining_budget_for_user_async(config, {}, 42) == 0
+    assert await get_remaining_budget_for_user_async(config, {}, 7) == float("inf")
+    config["user_budgets"] = "*"
+    assert await get_remaining_budget_for_user_async(config, {}, 42) == float("inf")
+
+
+@pytest.mark.asyncio
+async def test_paused_future_once_can_resume(tmp_path, cron_db):
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FakeHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="in 10 minutes", prompt="check", parsed=plugin._parse_schedule("in 10 minutes"))
+    await plugin.db_handle.execute("UPDATE agent_cron_jobs SET paused = 1 WHERE id = ?", (job["id"],))
+    await plugin._handle_job_action("resume", job["id"], 100, 42, FakeBot(), SimpleNamespace(reply_text=AsyncMock()))
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert not stored["paused"] and stored["next_run_at"] == job["next_run_at"]
