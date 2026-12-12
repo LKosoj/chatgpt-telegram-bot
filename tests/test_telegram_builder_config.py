@@ -170,6 +170,9 @@ class PostInitAppBot:
     def __init__(self):
         self.set_my_commands_calls = []
 
+    async def get_my_commands(self, **kwargs):
+        return ()
+
     async def set_my_commands(self, *args, **kwargs):
         self.set_my_commands_calls.append((args, kwargs))
 
@@ -963,6 +966,38 @@ async def test_post_init_registers_unique_localized_commands_for_groups_and_priv
         for task in bot._background_tasks:
             task.cancel()
         await asyncio.gather(*bot._background_tasks, return_exceptions=True)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["timeout", "retry_after"])
+async def test_post_init_skips_unchanged_menus_and_starts_after_menu_failure(failure, caplog):
+    from telegram import BotCommand
+    from telegram.error import RetryAfter, TimedOut
+    from unittest.mock import AsyncMock
+
+    bot = _make_bot({"retention_cleanup_interval_seconds": 0})
+    bot.openai.plugin_manager = PostInitPluginManager()
+    bot.commands = [BotCommand("help", "Help")]
+    bot.group_commands = [BotCommand("chat", "Chat"), *bot.commands]
+    bot.buffer_data_checker = AsyncMock()
+    application = FakeApplication()
+    application.bot = PostInitAppBot()
+    application.bot.get_my_commands = AsyncMock(side_effect=[
+        tuple(bot.commands), tuple(bot.group_commands), (BotCommand("help", "Old description"),),
+    ])
+    application.bot.set_my_commands = AsyncMock(
+        side_effect=TimedOut() if failure == "timeout" else RetryAfter(10)
+    )
+    try:
+        await bot.post_init(application)
+        application.bot.set_my_commands.assert_awaited_once()
+        assert application.bot.set_my_commands.await_args.kwargs["language_code"] == "en"
+        assert bot.openai.plugin_manager.start_calls == 1
+        assert "Telegram command menu" in caplog.text
+    finally:
+        for task in bot._background_tasks:
+            task.cancel()
+        await asyncio.gather(*bot._background_tasks, return_exceptions=True)
+
 
 @pytest.mark.asyncio
 async def test_post_init_skips_retention_cleanup_task_when_disabled():

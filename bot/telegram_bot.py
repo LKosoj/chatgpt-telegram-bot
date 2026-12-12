@@ -4694,12 +4694,13 @@ class ChatGPTTelegramBot(
         application.add_error_handler(error_handler)
         self._message_tail_handlers_registered = True
 
-    async def post_init(self, application: Application):
-        """
-        Post initialization hook for the bot.
-        """
-        await application.bot.set_my_commands(self.commands)
-        await application.bot.set_my_commands(self.group_commands, scope=BotCommandScopeAllGroupChats())
+    async def _update_command_menus(self, bot):
+        async def update_commands(commands, **kwargs):
+            if await bot.get_my_commands(**kwargs) != tuple(commands):
+                await bot.set_my_commands(commands, read_timeout=30, **kwargs)
+
+        await update_commands(self.commands)
+        await update_commands(self.group_commands, scope=BotCommandScopeAllGroupChats())
         languages = {}
         for language in supported_languages():
             code = language.split('-', 1)[0]
@@ -4712,8 +4713,17 @@ class ChatGPTTelegramBot(
                 group_commands = [BotCommand(command='chat', description=localized_text('chat_description', language))] + commands
             finally:
                 reset_current_language(token)
-            await application.bot.set_my_commands(commands, language_code=code)
-            await application.bot.set_my_commands(group_commands, scope=BotCommandScopeAllGroupChats(), language_code=code)
+            await update_commands(commands, language_code=code)
+            await update_commands(group_commands, scope=BotCommandScopeAllGroupChats(), language_code=code)
+
+    async def post_init(self, application: Application):
+        """
+        Post initialization hook for the bot.
+        """
+        try:
+            await self._update_command_menus(application.bot)
+        except (TimedOut, RetryAfter) as exc:
+            logger.warning("Telegram command menu update interrupted: %s", log_exception_shape(exc))
         if not self._background_tasks:
             self._background_tasks = [
                 asyncio.create_task(self.buffer_data_checker(), name="buffer_data_checker"),

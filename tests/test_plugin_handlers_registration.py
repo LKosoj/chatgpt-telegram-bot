@@ -73,6 +73,9 @@ class FakeTelegramBot:
     def __init__(self):
         self.set_my_commands_calls = []
 
+    async def get_my_commands(self, **kwargs):
+        return ()
+
     async def set_my_commands(self, *args, **kwargs):
         self.set_my_commands_calls.append((args, kwargs))
 
