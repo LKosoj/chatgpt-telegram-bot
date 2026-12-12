@@ -5,6 +5,7 @@ import hashlib
 import logging
 import os
 from contextlib import AsyncExitStack
+from datetime import datetime
 from typing import Any
 
 from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -25,6 +26,7 @@ from ..i18n import (
 )
 from ..plugins.hooks import SettingsMenuPayload
 from ..session_activity import SessionInUseError
+from ..session_transcript import render_session_transcript, transcript_download_name
 from ..user_settings import (
     USER_DISABLED_PLUGINS_SETTING,
     USER_DISABLED_SKILLS_SETTING,
@@ -37,6 +39,7 @@ from ..user_settings import (
 from ..utils import get_thread_id, log_exception_shape, parse_model_choices
 from . import (
     _read_file_bytes_for_telegram,
+    _write_text_file,
     require_accessible_message,
     require_message,
     require_query,
@@ -1747,6 +1750,75 @@ class TelegramMenusMixin:
             return per_user[user_id]
         return self.plugin_menu_entries
 
+    async def _export_session_markdown(self, query, conversation_key, session_id: str) -> None:
+        language = self.config["bot_language"]
+        filepath = None
+        error_key = None
+        try:
+            session = await self._db_call("get_session_details", conversation_key, session_id)
+            if not session:
+                error_key = "session_not_found"
+            else:
+                context_result = await self._db_call(
+                    "get_conversation_context",
+                    conversation_key,
+                    session_id=session_id,
+                    default_model=self._default_model(),
+                )
+                stored, _, _, _, _ = context_result
+                messages = stored.get("messages", []) if isinstance(stored, dict) else []
+                files = await self._session_files_for_transcript(session_id)
+                transcript = render_session_transcript(
+                    session_name=session.get("session_name"),
+                    created_at=str(session.get("created_at") or ""),
+                    messages=messages,
+                    files=files,
+                    user_label=localized_text("session_transcript_user", language),
+                    assistant_label=localized_text("session_transcript_assistant", language),
+                    files_label=localized_text("session_transcript_files", language),
+                    attachment_label=localized_text("session_preview_attachment", language),
+                    created_label=localized_text("session_transcript_created", language),
+                )
+                if transcript is None:
+                    error_key = "session_export_md_empty"
+                else:
+                    export_dir = os.path.join(os.getcwd(), "exports")
+                    safe_id = "".join(ch for ch in str(session_id) if ch.isalnum() or ch in "-_")[:36] or "session"
+                    stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                    filepath = os.path.join(export_dir, f"{safe_id}_{stamp}.md")
+                    await asyncio.to_thread(_write_text_file, filepath, transcript)
+                    file_bytes = await asyncio.to_thread(_read_file_bytes_for_telegram, filepath)
+                    await query.message.reply_document(
+                        document=file_bytes,
+                        filename=transcript_download_name(session.get("session_name")),
+                        caption=localized_text("session_export_md_done", language),
+                    )
+        except Exception as exc:
+            logger.error("Session markdown export failed error=%s", log_exception_shape(exc))
+            error_key = "session_export_md_failed"
+        finally:
+            if filepath:
+                try:
+                    await asyncio.to_thread(os.remove, filepath)
+                except OSError as exc:
+                    logger.warning("Failed to remove session markdown error=%s", log_exception_shape(exc))
+        if error_key:
+            await query.edit_message_text(
+                localized_text(error_key, language),
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                    localized_text("session_back_to_sessions", language),
+                    callback_data="session:back",
+                )]]),
+            )
+
+    async def _session_files_for_transcript(self, session_id: str) -> list:
+        try:
+            listed = await self._db_call("list_session_files", session_id, 10000)
+        except Exception as exc:
+            logger.warning("Session file list failed for markdown export error=%s", log_exception_shape(exc))
+            return []
+        return listed if isinstance(listed, list) else []
+
     async def handle_session_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
         Обработчик callback-запросов для управления сессиями.
@@ -1910,18 +1982,27 @@ class TelegramMenusMixin:
             ) + "\n") if hidden else ""
             preview_text = header + hidden_text + "".join(visible) + footer
 
-            # Добавляем inline-кнопки для возврата
             keyboard = [
+                [
+                    InlineKeyboardButton(
+                        localized_text("session_export_md", self.config["bot_language"]),
+                        callback_data=f"session:export_md:{session_id}",
+                    )
+                ],
                 [
                     InlineKeyboardButton(
                         localized_text("session_back_to_sessions_label", self.config["bot_language"]),
                         callback_data="session:back",
                     )
-                ]
+                ],
             ]
             reply_markup = InlineKeyboardMarkup(keyboard)
 
             await query.edit_message_text(preview_text, reply_markup=reply_markup)
+            return
+
+        if action == "export_md":
+            await self._export_session_markdown(query, conversation_key, data[2] if len(data) > 2 else "")
             return
 
         try:

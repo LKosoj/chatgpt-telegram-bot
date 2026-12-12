@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from typing import cast
 
@@ -12,6 +13,12 @@ logger = logging.getLogger(__name__)
 def _read_file_bytes_for_telegram(path: str) -> bytes:
     with open(path, "rb") as f:
         return f.read()
+
+
+def _write_text_file(path: str, text: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text)
 
 
 def require_message(update: Update) -> Message | None:
