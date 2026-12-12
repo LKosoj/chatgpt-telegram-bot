@@ -537,6 +537,7 @@ class ChatGPTTelegramBot(
         task: asyncio.Task | None = None,
         original_prompt: str = "",
         side_task: bool = False,
+        session_id: str | None = None,
     ) -> tuple[str, dict[str, Any]]:
         registry = getattr(self, "_active_turn_tasks", None)
         if registry is None:
@@ -562,6 +563,7 @@ class ChatGPTTelegramBot(
             "busy_status": None,
             "original_prompt": original_prompt,
             "side_task": side_task,
+            "session_id": session_id,
         }
         registry[turn_id] = entry
         return turn_id, entry
@@ -588,12 +590,14 @@ class ChatGPTTelegramBot(
             return turn_id, entry
         return None
 
-    def _cancel_side_tasks_for_chat(self, chat_id: int) -> int:
-        """Останавливает отдельные задачи чата: общая остановка работы касается и их."""
+    def _cancel_side_tasks_for_session(self, chat_id: int, session_id: str | None) -> int:
+        """Останавливает дополнительные задачи той же сессии."""
         registry = getattr(self, "_active_turn_tasks", None) or {}
         cancelled = 0
         for entry in list(registry.values()):
             if not entry.get("side_task") or entry.get("cancelled") or entry.get("chat_id") != chat_id:
+                continue
+            if entry.get("session_id") != session_id:
                 continue
             self._cancel_turn_entry(entry, clear_steering=False)
             cancelled += 1
@@ -614,7 +618,7 @@ class ChatGPTTelegramBot(
     ) -> dict[str, Any]:
         entry["cancelled"] = True
         if clear_steering:
-            self._clear_pending_steering_for_chat(entry["chat_id"])
+            self._clear_pending_steering_for_chat(entry["chat_id"], entry.get("session_id"))
 
         if detach_busy_status:
             busy_status = entry.get("busy_status")
@@ -640,14 +644,37 @@ class ChatGPTTelegramBot(
         _, entry = found
         return self._cancel_turn_entry(entry, clear_steering=clear_steering)
 
-    def _clear_pending_steering_for_chat(self, chat_id: int) -> None:
-        steering_queue = getattr(self, "_steering_queue", None)
-        clear_fn = getattr(steering_queue, "clear", None)
-        if callable(clear_fn):
-            clear_fn(chat_id)
-        drain_fn = getattr(self, "_drain_steering_messages", None)
-        if callable(drain_fn):
-            drain_fn(chat_id)
+    def _clear_pending_steering_for_chat(self, chat_id: int, session_id: str | None) -> None:
+        self._drain_steering_messages(chat_id, session_id=session_id, exact_session=True)
+
+    def _queued_messages(self, chat_id, session_id, user_id):
+        snapshot = getattr(self.openai, "snapshot_steering_messages", None)
+        queue = getattr(self, "_fallback_steering_queue", None)
+        queued = snapshot(chat_id, session_id=session_id, user_id=user_id) if callable(snapshot) else (
+            queue.snapshot(chat_id, session_id=session_id, user_id=user_id) if queue else [])
+        items = [(item.message_timestamp, item.raw_text) for item in queued]
+        buffer_data = self.message_buffer.get(chat_id, {})
+        for item in [*buffer_data.get("pending_messages", []), *buffer_data.get("messages", [])]:
+            author = getattr(getattr(item.get("update"), "effective_user", None), "id", None)
+            if item.get("session_id") == session_id and author == user_id:
+                items.append((item["message_timestamp"], item["text"]))
+        return [text for _, text in sorted(items, key=lambda item: item[0])]
+
+    async def handle_queue_callback(self, update, context):
+        query = update.callback_query
+        session_id = query.data.split(":", 1)[1] or None
+        chat_id = update.effective_chat.id
+        user_id = update.effective_user.id
+        async with self.buffer_lock:
+            items = self._queued_messages(chat_id, session_id, user_id)
+        language = self.config['bot_language']
+        if items:
+            lines = [f"{index}. {' '.join(text.split())[:150]}" for index, text in enumerate(items[:15], 1)]
+            text = localized_text('steering_queue_list', language).format(count=len(items)) + "\n" + "\n".join(lines)
+        else:
+            text = localized_text('steering_queue_empty', language)
+        await query.answer()
+        await query.message.reply_text(text=text)
 
     async def handle_stop_turn_callback(
         self,
@@ -698,9 +725,9 @@ class ChatGPTTelegramBot(
                 pass
             return
 
-        self._cancel_turn_entry(entry, clear_steering=True, detach_busy_status=True)
+        self._cancel_turn_entry(entry, clear_steering=not entry.get("side_task"), detach_busy_status=True)
         if not entry.get("side_task"):
-            self._cancel_side_tasks_for_chat(entry["chat_id"])
+            self._cancel_side_tasks_for_session(entry["chat_id"], entry.get("session_id"))
 
         try:
             await query.answer("⏹️ Останавливаю...")
@@ -2804,6 +2831,7 @@ class ChatGPTTelegramBot(
             user_id=user_id,
             conversation_key=conversation_key,
             original_prompt=task,
+            session_id=session_id,
             side_task=True,
         )
         # Пока отдельная задача работает, её сессию нельзя удалять — как и при основном запросе.
@@ -2977,10 +3005,12 @@ class ChatGPTTelegramBot(
 
         active_session_id = await self._db_call("get_active_session_id", conversation_key)
         steering_reply_text: str | None = None
+        queued_ack = False
         should_classify = False
         steering_text = ""
         original_prompt = ""
         in_tool_step = False
+        classified_turn = None
         side_question_args: dict[str, Any] | None = None
         side_task_args: dict[str, Any] | None = None
 
@@ -2988,7 +3018,17 @@ class ChatGPTTelegramBot(
             if self._is_message_processing_locked(chat_id, update):
                 accepted, steering_text = self._should_accept_group_steering(update, context, prompt)
                 if accepted:
-                    if not self._should_use_steering_router():
+                    active = self._find_active_turn_for_chat(chat_id)
+                    if active is not None and active[1].get("session_id") != active_session_id:
+                        self._enqueue_steering_message(
+                            chat_id=chat_id, text=steering_text, raw_text=prompt,
+                            user_id=user_id, session_id=active_session_id, update=update,
+                            context=context, message_id=message_id,
+                            message_timestamp=self._message_timestamp(update), mode="queue",
+                        )
+                        steering_reply_text = localized_text('steering_queue_accepted', self.config['bot_language'])
+                        queued_ack = True
+                    elif not self._should_use_steering_router():
                         self._enqueue_steering_message(
                             chat_id=chat_id,
                             text=steering_text,
@@ -3003,7 +3043,7 @@ class ChatGPTTelegramBot(
                         )
                         steering_reply_text = localized_text('steering_message_accepted', self.config['bot_language'])
                     else:
-                        active = self._find_active_turn_for_chat(chat_id)
+                        classified_turn = active
                         if active is not None:
                             original_prompt = str(active[1].get("original_prompt") or "")
                         else:
@@ -3049,7 +3089,26 @@ class ChatGPTTelegramBot(
             action = getattr(decision, "action", "steer") or "steer"
 
             async with self.buffer_lock:
-                if not self._is_message_processing_locked(chat_id, update):
+                current_turn = self._find_active_turn_for_chat(chat_id)
+                turn_changed = (classified_turn[0] if classified_turn else None) != (current_turn[0] if current_turn else None)
+                unauthorized_stop = (
+                    action in ("interrupt", "steer") and classified_turn is not None
+                    and user_id != classified_turn[1].get("user_id") and not is_admin(self.config, user_id)
+                    and (action == "interrupt" or not self._is_active_turn_in_tool_step(chat_id))
+                )
+                if unauthorized_stop:
+                    steering_reply_text = localized_text('steering_stop_forbidden', self.config['bot_language'])
+                elif turn_changed and action == "interrupt" and not bool(getattr(decision, "follow_up", False)):
+                    return
+                elif turn_changed and self._is_message_processing_locked(chat_id, update):
+                    self._enqueue_steering_message(
+                        chat_id=chat_id, text=steering_text, raw_text=prompt, user_id=user_id,
+                        session_id=active_session_id, update=update, context=context,
+                        message_id=message_id, message_timestamp=self._message_timestamp(update), mode="queue",
+                    )
+                    steering_reply_text = localized_text('steering_queue_accepted', self.config['bot_language'])
+                    queued_ack = True
+                elif not self._is_message_processing_locked(chat_id, update):
                     if action == "interrupt" and not bool(getattr(decision, "follow_up", False)):
                         return
                     buffer_data = self._ensure_message_buffer(chat_id)
@@ -3104,6 +3163,7 @@ class ChatGPTTelegramBot(
                         mode="queue",
                     )
                     steering_reply_text = localized_text('steering_queue_accepted', self.config['bot_language'])
+                    queued_ack = True
                 elif action == "interrupt":
                     if bool(getattr(decision, "follow_up", False)):
                         self._enqueue_steering_message(
@@ -3119,13 +3179,12 @@ class ChatGPTTelegramBot(
                             mode="steer",
                         )
                         self._cancel_active_turn_for_chat(chat_id, clear_steering=False)
-                        self._cancel_side_tasks_for_chat(chat_id)
                         steering_reply_text = localized_text('steering_redirect_accepted', self.config['bot_language'])
                     else:
                         self._cancel_active_turn_for_chat(chat_id, clear_steering=True)
-                        self._cancel_side_tasks_for_chat(chat_id)
-                        self._clear_pending_steering_for_chat(chat_id)
                         steering_reply_text = localized_text('steering_stopped', self.config['bot_language'])
+                    if current_turn is not None:
+                        self._cancel_side_tasks_for_session(chat_id, active_session_id)
                 else:
                     active = self._find_active_turn_for_chat(chat_id)
                     if active is not None and not self._is_active_turn_in_tool_step(chat_id):
@@ -3173,11 +3232,21 @@ class ChatGPTTelegramBot(
             return
 
         if steering_reply_text:
+            queue_markup = None
+            if queued_ack:
+                async with self.buffer_lock:
+                    count = len(self._queued_messages(chat_id, active_session_id, user_id))
+                steering_reply_text += "\n" + localized_text('steering_queue_count', self.config['bot_language']).format(count=count)
+                queue_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+                    localized_text('steering_queue_show', self.config['bot_language']),
+                    callback_data=f"steering_queue:{active_session_id or ''}",
+                )]])
             assert update.effective_message is not None
             await update.effective_message.reply_text(
                 message_thread_id=get_thread_id(update),
                 reply_to_message_id=get_reply_to_message_id(self.config, update),
                 text=steering_reply_text,
+                **({"reply_markup": queue_markup} if queue_markup else {}),
             )
 
     async def process_message(
@@ -3275,12 +3344,14 @@ class ChatGPTTelegramBot(
                         chat_id,
                         session_id=pinned_session_id,
                         mode="steer",
+                        exact_session=True,
                     )
                     if not pending_steering:
                         pending_steering = self._drain_steering_messages(
                             chat_id,
                             session_id=pinned_session_id,
                             mode="queue",
+                            exact_session=True,
                         )
                     if not pending_steering:
                         break
@@ -3457,6 +3528,7 @@ class ChatGPTTelegramBot(
             user_id=user_id,
             conversation_key=conversation_key,
             original_prompt=prompt,
+            session_id=session_id,
         )
         try:
             total_tokens = 0
@@ -4883,6 +4955,9 @@ class ChatGPTTelegramBot(
                 filters.VIDEO | filters.VIDEO_NOTE | filters.Document.VIDEO,
                 self.transcribe))
 
+            application.add_handler(self._authorized_callback_query_handler(
+                self.handle_queue_callback, pattern="^steering_queue:",
+            ))
             application.add_handler(self._authorized_callback_query_handler(
                 self.handle_stop_turn_callback,
                 pattern="^stop_turn:",

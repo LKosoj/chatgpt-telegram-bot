@@ -3957,9 +3957,10 @@ async def test_agent_tools_workflow_defers_intermediate_direct_results_without_m
     assert any("/tmp/intermediate.csv" in message.get("content", "") for message in tool_messages)
     manifest_messages = [
         message.get("content", "")
-        for message in helper.conversations[1]
+        for call in helper.client.create_kwargs for message in call["messages"]
         if message.get("role") == "user" and "Current run artifact manifest" in message.get("content", "")
     ]
+    assert not any("Current run artifact manifest" in str(message.get("content", "")) for message in helper.conversations[1])
     assert manifest_messages
     assert "/tmp/egg.png" in manifest_messages[-1]
     assert "/tmp/intermediate.csv" in manifest_messages[-1]
@@ -4016,9 +4017,10 @@ async def test_successful_tool_output_path_adds_manifest_for_delivery_reentry():
     assert out["direct_result"]["artifacts"][0]["value"] == "/tmp/out.pptx"
     manifest_messages = [
         message.get("content", "")
-        for message in helper.conversations[1]
+        for call in helper.client.create_kwargs for message in call["messages"]
         if message.get("role") == "user" and "Current run artifact manifest" in message.get("content", "")
     ]
+    assert not any("Current run artifact manifest" in str(message.get("content", "")) for message in helper.conversations[1])
     assert manifest_messages
     assert "/tmp/out.pptx" in manifest_messages[-1]
     assert "Do not discover artifacts by broad-listing shared directories" in manifest_messages[-1]
@@ -5041,10 +5043,10 @@ async def test_active_skill_script_reference_blocks_codeinterpreter_in_any_mode(
 async def test_ordinary_mode_merges_multiple_direct_results_into_final():
     responses = {
         "stable_diffusion.first": {
-            "direct_result": {"kind": "photo", "format": "path", "value": "/tmp/a.png"},
+            "direct_result": {"kind": "photo", "format": "path", "value": "/tmp/a.png", "session_file_short_id": "F1"},
         },
         "stable_diffusion.second": {
-            "direct_result": {"kind": "photo", "format": "path", "value": "/tmp/b.png"},
+            "direct_result": {"kind": "photo", "format": "path", "value": "/tmp/b.png", "session_file_short_id": "F2"},
         },
     }
     helper = _make_helper(DummyPluginManager(responses))
@@ -5062,6 +5064,7 @@ async def test_ordinary_mode_merges_multiple_direct_results_into_final():
     assert out["direct_result"]["kind"] == "final"
     artifact_values = [a["value"] for a in out["direct_result"]["artifacts"]]
     assert artifact_values == ["/tmp/a.png", "/tmp/b.png"]
+    assert [a["session_file_short_id"] for a in out["direct_result"]["artifacts"]] == ["F1", "F2"]
 
 
 def test_compact_deferred_tool_response_preserves_delivery_metadata():
@@ -5638,3 +5641,17 @@ def test_maybe_compact_tool_loop_history_stub_fallback_and_bool_config_guards():
     assert stub.conversations[42][0]["content"].startswith("[compacted tool output;")
     assert stub.conversations[42][2]["content"] == recent
     assert stub.conversations[42][4]["content"] == recent
+
+@pytest.mark.asyncio
+async def test_manifest_is_temporary_and_available_on_every_reentry():
+    helper = _make_helper(DummyPluginManager({}, specs=[]), client=DummyClient())
+    helper.conversations[1] = [{"role": "user", "content": "original request"}]
+    state = openai_tool_handler_module.ToolLoopState(
+        chat_id=1, user_id=1, model_to_use="gpt-4o",
+        artifact_manifest=[{"path": "/tmp/image.png", "kind": "photo"}],
+    )
+    await openai_tool_handler_module._request_reentry_completion(helper, state)
+    await openai_tool_handler_module._request_reentry_completion(helper, state)
+    for call in helper.client.create_kwargs:
+        assert sum("Current run artifact manifest" in str(m.get("content", "")) for m in call["messages"]) == 1
+    assert helper.conversations[1] == [{"role": "user", "content": "original request"}]

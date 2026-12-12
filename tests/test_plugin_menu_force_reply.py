@@ -116,14 +116,12 @@ async def test_plugin_menu_input_imports_force_reply():
     assert reply_markup.force_reply is True
     assert reply_markup.selective is True
     assert context.user_data["plugin_menu_pending"] == {
-        "plugin": "notes",
-        "cmd_id": "0",
-        "prompt_message_id": 777,
+        (None, None, 777): {"plugin": "notes", "cmd_id": "0", "menu_id": None},
     }
 
 
 @pytest.mark.asyncio
-async def test_plugin_menu_close_deletes_menu_and_clears_pending_state():
+async def test_plugin_menu_close_preserves_pending_state():
     bot = _make_bot()
     query = FakeCallbackQuery()
     query.data = "pluginmenu:close"
@@ -135,7 +133,7 @@ async def test_plugin_menu_close_deletes_menu_and_clears_pending_state():
     query.answer.assert_awaited_once()
     query.message.delete.assert_awaited_once()
     query.edit_message_text.assert_not_called()
-    assert "plugin_menu_pending" not in context.user_data
+    assert context.user_data["plugin_menu_pending"] == {"plugin": "notes"}
 
 
 def test_plugins_menu_markup_has_close_button():
@@ -274,3 +272,33 @@ def test_get_plugin_command_uses_per_user_entries():
     assert bot._get_plugin_command("private_plugin", "0", user_id=7) is private_entry
     # user 5 falls back to global (notes plugin), not private_plugin
     assert bot._get_plugin_command("private_plugin", "0", user_id=5) is None
+
+@pytest.mark.asyncio
+async def test_parameter_replies_are_scoped_and_consumed_individually():
+    bot = _make_bot()
+    bot.handle_plugin_command = AsyncMock()
+    context = SimpleNamespace(user_data={})
+    for chat_id, message_id in [(1, 777), (1, 778), (2, 777)]:
+        query = FakeCallbackQuery()
+        query.message.reply_text.return_value.message_id = message_id
+        update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=chat_id))
+        await bot.handle_plugin_menu_callback(update, context)
+    assert len(context.user_data["plugin_menu_pending"]) == 3
+    message = SimpleNamespace(reply_to_message=SimpleNamespace(message_id=777), text="one two", reply_text=AsyncMock())
+    update = SimpleNamespace(message=message, effective_message=message, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=2))
+    await bot.handle_plugin_menu_args_reply(update, context)
+    assert context.args == ["one", "two"]
+    assert set(context.user_data["plugin_menu_pending"]) == {(42, 1, 777), (42, 1, 778)}
+    bot.handle_plugin_command.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_closing_one_plugin_menu_clears_only_its_prompts():
+    bot = _make_bot()
+    query = FakeCallbackQuery()
+    query.data = "pluginmenu:close"
+    query.message.message_id = 12
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=1))
+    pending = {(42, 1, 100): {"menu_id": 12}, (42, 1, 101): {"menu_id": 13}, (42, 2, 100): {"menu_id": 12}}
+    context = SimpleNamespace(user_data={"plugin_menu_pending": pending})
+    await bot.handle_plugin_menu_callback(update, context)
+    assert set(pending) == {(42, 1, 101), (42, 2, 100)}

@@ -267,20 +267,21 @@ class MessageBufferMixin:
         *,
         session_id: str | None = None,
         mode: SteeringMode | None = None,
+        exact_session: bool = False,
     ) -> list[SteeringMessage]:
         drain = getattr(getattr(self, "openai", None), "drain_steering_messages", None)
         if callable(drain):
             if mode is None:
-                return drain(chat_id, session_id=session_id)
+                return drain(chat_id, session_id=session_id, exact_session=exact_session)
             try:
-                return drain(chat_id, session_id=session_id, mode=mode)
+                return drain(chat_id, session_id=session_id, mode=mode, exact_session=exact_session)
             except TypeError as exc:
                 if "unexpected keyword argument 'mode'" not in str(exc):
                     raise
                 return drain(chat_id, session_id=session_id)
         queue = getattr(self, "_fallback_steering_queue", None)
         if queue is not None:
-            return queue.drain(chat_id, session_id=session_id, mode=mode)
+            return queue.drain(chat_id, session_id=session_id, mode=mode, exact_session=exact_session)
         return []
 
     async def _flush_steering_to_buffer(self, chat_id: int) -> None:
@@ -384,6 +385,7 @@ class MessageBufferMixin:
                 messages = buffer_data["messages"]
                 buffer_data["messages"] = []
                 buffer_data["pending_count"] = len(messages)
+                buffer_data["pending_messages"] = list(messages)
 
             if not messages:
                 return
@@ -424,6 +426,8 @@ class MessageBufferMixin:
                     try:
                         await self._wait_until_conversation_idle(first_msg["update"])
                         buffer_data["pending_count"] -= len(msg_group)
+                        for msg in msg_group:
+                            buffer_data["pending_messages"].remove(msg)
                         await self.process_message(
                             combined_text,
                             first_msg["update"],
@@ -456,6 +460,7 @@ class MessageBufferMixin:
                                 buffer_data["messages"].append(self._steering_buffer_payload(item))
                         buffer_data["processing"] = False
                         buffer_data["pending_count"] = 0
+                        buffer_data["pending_messages"] = []
                         if buffer_data["messages"] and self._buffer_timer_idle(buffer_data["timer"]):
                             buffer_data["timer"] = self._track_task(
                                 self._delayed_process_buffer(chat_id),

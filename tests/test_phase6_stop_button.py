@@ -149,6 +149,7 @@ async def test_handle_stop_turn_callback_cancels_task_and_clears_steering():
         user_id=42,
         conversation_key=100,
         task=task,
+        session_id="s1",
     )
     bot._enqueue_steering_message(
         chat_id=100,
@@ -371,3 +372,43 @@ async def test_process_message_locked_handles_user_stop_without_error_reply():
     # No chat_fail error reply was sent (only the initial busy status reply if sent)
     for call in incoming_message.reply_text.call_args_list:
         assert "chat_fail" not in str(call)
+
+@pytest.mark.asyncio
+async def test_stopping_side_task_preserves_main_and_queue():
+    from bot.steering import SteeringMessage
+
+    bot = _make_bot_stub()
+    main = asyncio.create_task(asyncio.sleep(30))
+    side = asyncio.create_task(asyncio.sleep(30))
+    _, main_entry = bot._register_active_turn(chat_id=100, user_id=42, conversation_key=100, task=main)
+    side_id, side_entry = bot._register_active_turn(chat_id=100, user_id=42, conversation_key=100, task=side, side_task=True)
+    bot._fallback_steering_queue.enqueue(100, SteeringMessage(text="next", raw_text="next", chat_id=100, user_id=42, session_id="s1", mode="queue"))
+    query = SimpleNamespace(data=f"stop_turn:{side_id}", from_user=SimpleNamespace(id=42),
+                            message=SimpleNamespace(chat=SimpleNamespace(id=100)), answer=AsyncMock(),
+                            edit_message_text=AsyncMock(), edit_message_reply_markup=AsyncMock())
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=100))
+    try:
+        await bot.handle_stop_turn_callback(update, SimpleNamespace())
+        assert side_entry["cancelled"] and not main_entry["cancelled"]
+        assert [x.text for x in bot._drain_steering_messages(100)] == ["next"]
+    finally:
+        main.cancel()
+        await asyncio.gather(main, side, return_exceptions=True)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("active_session,other_session", [("a", "b"), (None, "b"), ("a", None)])
+async def test_stopping_main_only_clears_its_session(active_session, other_session):
+    from bot.steering import SteeringMessage
+
+    bot = _make_bot_stub()
+    task = asyncio.create_task(asyncio.sleep(30))
+    turn_id, _ = bot._register_active_turn(chat_id=100, user_id=42, conversation_key=100, task=task, session_id=active_session)
+    for session in (active_session, other_session):
+        bot._fallback_steering_queue.enqueue(100, SteeringMessage(text=str(session), raw_text=str(session), chat_id=100, session_id=session, mode="queue"))
+    query = SimpleNamespace(data=f"stop_turn:{turn_id}", from_user=SimpleNamespace(id=42),
+                            message=SimpleNamespace(chat=SimpleNamespace(id=100)), answer=AsyncMock(),
+                            edit_message_text=AsyncMock(), edit_message_reply_markup=AsyncMock())
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=100))
+    await bot.handle_stop_turn_callback(update, SimpleNamespace())
+    await asyncio.gather(task, return_exceptions=True)
+    assert [item.session_id for item in bot._drain_steering_messages(100)] == [other_session]

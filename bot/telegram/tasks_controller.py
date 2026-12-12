@@ -8,7 +8,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import ContextTypes
 
-from ..i18n import set_current_language
+from ..i18n import localized_text, set_current_language
 from ..plugins.hooks import DashboardTaskItem, TasksDashboardPayload
 from ..utils import get_thread_id, is_admin
 from . import require_accessible_message
@@ -17,23 +17,8 @@ logger = logging.getLogger(__name__)
 
 _CATEGORY_ORDER: tuple[str, ...] = ("reminders", "cron", "background", "goal_runs")
 
-_CATEGORY_HEADERS: dict[str, str] = {
-    "reminders": "⏰ Reminders",
-    "cron": "🔁 Cron Schedules",
-    "background": "⚙️ Background Jobs",
-    "goal_runs": "🎯 Goal Runs",
-}
-
-_FILTER_TABS: tuple[tuple[str, str], ...] = (
-    ("all", "All"),
-    ("reminders", "Reminders"),
-    ("cron", "Cron"),
-    ("background", "Background"),
-    ("goal_runs", "Goals"),
-)
-
-_VALID_TABS: frozenset[str] = frozenset(tab_key for tab_key, _ in _FILTER_TABS)
-_MAX_ITEMS_ALL_PER_CATEGORY = 5
+_FILTER_TABS = ("all", *_CATEGORY_ORDER)
+_VALID_TABS = frozenset(_FILTER_TABS)
 _MAX_ITEMS_SINGLE_TAB = 10
 _MAX_TITLE_CHARS = 64
 _TASKS_MAX_TEXT_CHARS = 3900
@@ -148,90 +133,67 @@ class TasksDashboardMixin:
         clean = " ".join(str(text or "").split())
         if len(clean) > _MAX_TITLE_CHARS:
             return clean[: _MAX_TITLE_CHARS - 3].rstrip() + "..."
-        return clean or "(untitled)"
-
-    @staticmethod
-    def _category_header(category: str) -> str:
-        if category in _CATEGORY_HEADERS:
-            return _CATEGORY_HEADERS[category]
-        pretty = category.replace("_", " ").strip().title() or "Other"
-        return f"📌 {pretty}"
+        return clean
 
     def _render_tasks_dashboard(
         self,
         items: list[DashboardTaskItem],
         *,
         active_tab: str = "all",
+        page: int = 0,
+        bot_language: str = "en",
     ) -> tuple[str, InlineKeyboardMarkup]:
         tab = active_tab if active_tab in _VALID_TABS else "all"
+        def translate(key: str) -> str:
+            return localized_text(key, bot_language)
 
-        grouped: dict[str, list[DashboardTaskItem]] = {}
+        grouped = {category: [] for category in _CATEGORY_ORDER}
         for item in items:
             grouped.setdefault(item.category, []).append(item)
-
-        if tab == "all":
-            ordered_categories = [c for c in _CATEGORY_ORDER if grouped.get(c)]
-            extra_categories = [c for c in grouped if c not in _CATEGORY_ORDER and grouped.get(c)]
-            categories_to_show = ordered_categories + extra_categories
-            per_cat_limit = _MAX_ITEMS_ALL_PER_CATEGORY
-        else:
-            categories_to_show = [tab] if grouped.get(tab) else []
-            per_cat_limit = _MAX_ITEMS_SINGLE_TAB
-
-        lines: list[str] = ["📋 Autopilot Tasks Dashboard"]
-        displayed_items: list[tuple[int, DashboardTaskItem]] = []
-        item_index = 0
-
-        if not items:
-            lines.append("")
-            lines.append("No active tasks, reminders, schedules, or goal runs.")
-        elif not categories_to_show:
-            lines.append("")
-            lines.append(f"No items in {self._category_header(tab)}.")
-        else:
-            for category in categories_to_show:
-                cat_items = grouped.get(category) or []
-                lines.append("")
-                lines.append(f"{self._category_header(category)} ({len(cat_items)})")
-                for item in cat_items[:per_cat_limit]:
-                    item_index += 1
-                    displayed_items.append((item_index, item))
-                    title = self._truncate_title(item.title)
-                    meta = f" · {item.schedule_or_meta}" if item.schedule_or_meta else ""
-                    lines.append(f"{item_index}. [{item.status}] {title}{meta}")
-                if len(cat_items) > per_cat_limit:
-                    lines.append(f"… and {len(cat_items) - per_cat_limit} more")
-
+        ordered = [item for category, group in grouped.items()
+                   if tab == "all" or category == tab for item in group]
+        page_size = _MAX_ITEMS_SINGLE_TAB
+        page = min(max(0, page), max(0, (len(ordered) - 1) // page_size))
+        selected = ordered[page * page_size:(page + 1) * page_size]
+        lines = [translate("tasks_dashboard_title")]
+        if not selected:
+            lines.extend(["", translate("tasks_dashboard_empty")])
         keyboard: list[list[InlineKeyboardButton]] = []
-
-        # Filter tab rows (3 + 2 buttons)
-        tab_buttons = [
-            InlineKeyboardButton(
-                f"✓ {label}" if key == tab else label,
-                callback_data=f"tasks_ui:tab:{key}",
-            )
-            for key, label in _FILTER_TABS
-        ]
-        keyboard.append(tab_buttons[:3])
-        keyboard.append(tab_buttons[3:])
-
-        # Per-item action buttons
-        for idx, item in displayed_items:
-            if not item.actions:
-                continue
-            row: list[InlineKeyboardButton] = []
-            for action_idx, (label, callback_data) in enumerate(item.actions[:3]):
-                btn_text = f"{idx}. {label}" if action_idx == 0 else label
-                row.append(InlineKeyboardButton(btn_text, callback_data=callback_data))
-            if row:
-                keyboard.append(row)
-
-        # Footer controls
+        tab_buttons = [InlineKeyboardButton(
+            f"✓ {translate('tasks_tab_' + key)}" if key == tab else translate('tasks_tab_' + key),
+            callback_data=f"tasks_ui:tab:{key}",
+        ) for key in _FILTER_TABS]
+        keyboard.extend([tab_buttons[:3], tab_buttons[3:]])
+        previous_category = None
+        statuses = {"queued", "running", "waiting", "waiting_for_input", "completed", "failed",
+                    "cancelled", "cancelling", "interrupted", "paused", "active", "delivery_failed",
+                    "delivery_partial", "budget_exhausted", "blocked", "pending", "sending", "processing"}
+        for index, item in enumerate(selected, start=page * page_size + 1):
+            if item.category != previous_category:
+                header = translate("tasks_tab_" + item.category) if item.category in _VALID_TABS else item.category.replace("_", " ").title()
+                lines.extend(["", f"{header} ({len(grouped[item.category])})"])
+                previous_category = item.category
+            status = translate("tasks_status_" + item.status) if item.status in statuses else item.status
+            meta = f" · {self._truncate_title(item.schedule_or_meta)}" if item.schedule_or_meta else ""
+            title = self._truncate_title(item.title) or translate("tasks_untitled")
+            lines.append(f"{index}. [{status}] {title}{meta}")
+            if item.actions:
+                keyboard.append([InlineKeyboardButton(
+                    f"{index}. {label}" if action_index == 0 else label,
+                    callback_data=callback_data,
+                ) for action_index, (label, callback_data) in enumerate(item.actions[:3])])
+        navigation = []
+        if page:
+            navigation.append(InlineKeyboardButton("←", callback_data=f"tasks_ui:page:{tab}:{page - 1}"))
+        if (page + 1) * page_size < len(ordered):
+            navigation.append(InlineKeyboardButton("→", callback_data=f"tasks_ui:page:{tab}:{page + 1}"))
+        if navigation:
+            lines.append(translate("tasks_page").format(page=page + 1, total=(len(ordered) - 1) // page_size + 1))
+            keyboard.append(navigation)
         keyboard.append([
-            InlineKeyboardButton("🔄 Refresh", callback_data=f"tasks_ui:refresh:{tab}"),
-            InlineKeyboardButton("✖ Close", callback_data="tasks_ui:close"),
+            InlineKeyboardButton(translate("tasks_refresh"), callback_data=f"tasks_ui:refresh:{tab}:{page}"),
+            InlineKeyboardButton(translate("tasks_close"), callback_data="tasks_ui:close"),
         ])
-
         return _truncate_text_lines(lines), InlineKeyboardMarkup(keyboard)
 
     async def tasks_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -254,7 +216,7 @@ class TasksDashboardMixin:
             bot_language=bot_language,
             scope="user",
         )
-        text, reply_markup = self._render_tasks_dashboard(items, active_tab="all")
+        text, reply_markup = self._render_tasks_dashboard(items, active_tab="all", bot_language=bot_language)
         await message.reply_text(
             text,
             reply_markup=reply_markup,
@@ -283,9 +245,10 @@ class TasksDashboardMixin:
         chat_id = int(message.chat_id)
         user_id = int(user.id)
         if not self._is_tasks_callback_owner(query, user_id):
+            bot_language = await self._resolve_tasks_language(update)
             try:
                 await query.answer(
-                    "You cannot control another user's tasks dashboard.",
+                    localized_text("tasks_not_owner", bot_language),
                     show_alert=True,
                 )
             except TelegramError:
@@ -312,7 +275,7 @@ class TasksDashboardMixin:
                     pass
             return
 
-        if action in {"tab", "refresh"}:
+        if action in {"tab", "refresh", "page"}:
             active_tab = target if target in _VALID_TABS else "all"
             try:
                 await query.answer()
@@ -325,7 +288,13 @@ class TasksDashboardMixin:
                 bot_language=bot_language,
                 scope="user",
             )
-            text, reply_markup = self._render_tasks_dashboard(items, active_tab=active_tab)
+            try:
+                page = max(0, int(parts[3])) if len(parts) > 3 and action != "tab" else 0
+            except ValueError:
+                page = 0
+            text, reply_markup = self._render_tasks_dashboard(
+                items, active_tab=active_tab, page=page, bot_language=bot_language,
+            )
             await self._safe_edit_tasks_message(query, text, reply_markup=reply_markup)
             return
 

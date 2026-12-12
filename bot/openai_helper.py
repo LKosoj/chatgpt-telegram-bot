@@ -4426,8 +4426,12 @@ class OpenAIHelper:
         *,
         session_id: str | None = None,
         mode: SteeringMode | None = None,
+        exact_session: bool = False,
     ) -> list[SteeringMessage]:
-        return self._get_steering_queue().drain(chat_id, session_id=session_id, mode=mode)
+        return self._get_steering_queue().drain(chat_id, session_id=session_id, mode=mode, exact_session=exact_session)
+
+    def snapshot_steering_messages(self, chat_id: int, *, session_id: str | None, user_id: int) -> list[SteeringMessage]:
+        return self._get_steering_queue().snapshot(chat_id, session_id=session_id, user_id=user_id)
 
     def count_steering_messages(self, chat_id: int) -> int:
         return self._get_steering_queue().count(chat_id)

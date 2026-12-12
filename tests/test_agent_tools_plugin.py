@@ -4979,3 +4979,48 @@ async def test_run_subagents_propagates_plan_constraints_when_task_is_blocked(tm
     assert "Active plan constraints (must follow):" in user_prompt
     assert "- Plan goal: Unblock deployment" in user_prompt
     assert "- Keep rollout reversible" in user_prompt
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcomes, expected", [([True, True], "completed"), ([True, False], "delivery_partial"), ([False], "delivery_failed")])
+async def test_background_records_delivery_outcomes(tmp_path, monkeypatch, outcomes, expected):
+    import bot.plugins.agent_tools as agent_module
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=FakeBackgroundHelper(), storage_root=str(tmp_path))
+    async def deliver(*args, **kwargs):
+        kwargs["delivery_outcomes"].extend(outcomes)
+    monkeypatch.setattr(agent_module, "send_agent_response", deliver)
+    job = plugin._create_background_job(chat_id=100, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
+    await plugin._run_background_job(FakeBot(), job["scope"], job["id"])
+    assert plugin.background_jobs[job["scope"]][job["id"]]["status"] == expected
+
+
+@pytest.mark.asyncio
+async def test_background_dashboard_waits_only_for_its_unanswered_question(tmp_path):
+    from bot.plugins.hooks import TasksDashboardPayload
+    plugin = AgentToolsPlugin()
+    plugin.initialize(storage_root=str(tmp_path))
+    job = plugin._create_background_job(chat_id=100, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
+    job["status"] = "completed"
+    job["question_id"] = "q1"
+    plugin._pq_get = AsyncMock(return_value={"status": "waiting", "chat_id": 100, "user_id": 42})
+    payload = TasksDashboardPayload(user_id=42, chat_id=100)
+    items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
+    assert items[0].status == "waiting_for_input"
+    plugin._pq_get.return_value["status"] = "answered"
+    items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
+    assert items[0].status == "completed"
+    plugin._pq_get.return_value.update(status="waiting", user_id=43)
+    items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
+    assert items[0].status == "completed"
+
+@pytest.mark.asyncio
+async def test_background_records_actual_question_id(tmp_path, monkeypatch):
+    import bot.plugins.agent_tools as agent_module
+    helper = FakeBackgroundHelper()
+    helper.get_chat_response = AsyncMock(return_value=({"direct_result": {"kind": "already_delivered", "question_id": "q-actual"}}, 1))
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path))
+    monkeypatch.setattr(agent_module, "send_agent_response", AsyncMock())
+    job = plugin._create_background_job(chat_id=100, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
+    await plugin._run_background_job(FakeBot(), job["scope"], job["id"])
+    assert plugin.background_jobs[job["scope"]][job["id"]]["question_id"] == "q-actual"

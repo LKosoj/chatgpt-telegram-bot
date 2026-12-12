@@ -163,10 +163,10 @@ class AgentCronPlugin(Plugin):
         schedule = str(kwargs.get("schedule") or "").strip()
         prompt = str(kwargs.get("prompt") or "").strip()
         if not prompt:
-            return {"error": "Cron job prompt must not be empty."}
-        parsed = self._parse_schedule(schedule)
+            return {"error": self._t("cron_prompt_empty", "Cron job prompt must not be empty.")}
+        parsed = self._parse_creation_schedule(schedule)
         if not parsed:
-            return {"error": self._usage()}
+            return {"error": self._schedule_error(schedule)}
 
         request_context = kwargs.get("request_context")
 
@@ -301,9 +301,9 @@ class AgentCronPlugin(Plugin):
         if not text:
             return False
         schedule, _ = self._pending_cron_add.pop(key)
-        parsed = self._parse_schedule(schedule)
+        parsed = self._parse_creation_schedule(schedule)
         if not parsed:
-            await message.reply_text(self._usage(), parse_mode="Markdown")
+            await message.reply_text(self._schedule_error(schedule), parse_mode="Markdown")
             return True
         job = await self._create_job(
             chat_id=int(message.chat_id),
@@ -338,9 +338,9 @@ class AgentCronPlugin(Plugin):
             if not sep or not prompt.strip():
                 await message.reply_text(self._usage(), parse_mode="Markdown")
                 return
-            parsed = self._parse_schedule(schedule.strip())
+            parsed = self._parse_creation_schedule(schedule.strip())
             if not parsed:
-                await message.reply_text(self._usage(), parse_mode="Markdown")
+                await message.reply_text(self._schedule_error(schedule.strip()), parse_mode="Markdown")
                 return
             job = await self._create_job(
                 chat_id=chat_id,
@@ -568,13 +568,13 @@ class AgentCronPlugin(Plugin):
             "SELECT * FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
         )
         if not job or int(job.get("user_id", -1)) != user_id or int(job.get("chat_id", -1)) != chat_id:
-            await message.reply_text("Cron job not found.")
+            await message.reply_text(self._t("cron_ui_not_found", "Cron job not found."))
             return
         if action == "pause":
             await self.db_handle.execute(
                 "UPDATE agent_cron_jobs SET paused = 1 WHERE id = ? AND scope = ?", (job_id, scope)
             )
-            await message.reply_text(f"Cron job `{job_id}` paused.", parse_mode="Markdown")
+            await message.reply_text(self._t("cron_action_paused", "Cron job `{job_id}` paused.", job_id=job_id), parse_mode="Markdown")
             return
         if action == "resume":
             if self._parse_iso(job.get("next_run_at")) is None:
@@ -590,26 +590,26 @@ class AgentCronPlugin(Plugin):
                             parsed.get("hour"), parsed.get("minute"), parsed.get("weekday"), job_id, scope,
                         ),
                     )
-                    await message.reply_text(f"Cron job `{job_id}` resumed.", parse_mode="Markdown")
+                    await message.reply_text(self._t("cron_action_resumed", "Cron job `{job_id}` resumed.", job_id=job_id), parse_mode="Markdown")
                     return
             await self.db_handle.execute(
                 "UPDATE agent_cron_jobs SET paused = 0 WHERE id = ? AND scope = ?", (job_id, scope)
             )
-            await message.reply_text(f"Cron job `{job_id}` resumed.", parse_mode="Markdown")
+            await message.reply_text(self._t("cron_action_resumed", "Cron job `{job_id}` resumed.", job_id=job_id), parse_mode="Markdown")
             return
         if action == "remove":
             await self.db_handle.execute(
                 "DELETE FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
             )
-            await message.reply_text(f"Cron job `{job_id}` removed.", parse_mode="Markdown")
+            await message.reply_text(self._t("cron_action_removed", "Cron job `{job_id}` removed.", job_id=job_id), parse_mode="Markdown")
             return
         existing = self._running_tasks.get(job_id)
         if existing is not None and not existing.done():
-            await message.reply_text(f"Cron job `{job_id}` is already running.", parse_mode="Markdown")
+            await message.reply_text(self._t("cron_action_running", "Cron job `{job_id}` is already running.", job_id=job_id), parse_mode="Markdown")
             return
         task = asyncio.create_task(self._run_job(bot, scope, job_id, manual=True))
         self._track_running_task(job_id, task)
-        await message.reply_text(f"Cron job `{job_id}` queued for manual run.", parse_mode="Markdown")
+        await message.reply_text(self._t("cron_action_queued", "Cron job `{job_id}` queued for manual run.", job_id=job_id), parse_mode="Markdown")
 
     def _track_running_task(self, job_id: str, task: asyncio.Task) -> None:
         self._running_tasks[job_id] = task
@@ -754,19 +754,27 @@ class AgentCronPlugin(Plugin):
             await self._finish_job(job)
             await self._maybe_dispatch_autonomous_response_hook(helper, job, job_id, response, total_tokens)
             try:
+                delivery_outcomes = []
                 await send_agent_response(
                     bot,
                     chat_id=int(job["chat_id"]),
                     response=response,
                     reply_to_message_id=job.get("reply_to_message_id"),
                     message_thread_id=job.get("message_thread_id"),
-                    title=f"Cron job `{job_id}` completed.",
+                    title=self._t("cron_delivery_completed", "Cron job `{job_id}` completed.", job_id=job_id),
                     config=getattr(helper, "config", None),
                     db=getattr(helper, "db", None),
                     session_id=session_id,
                     user_id=job.get("user_id"),
                     storage_root=getattr(self, "storage_root", None),
+                    delivery_outcomes=delivery_outcomes,
                 )
+                if delivery_outcomes and not all(delivery_outcomes):
+                    status = "delivery_partial" if any(delivery_outcomes) else "delivery_failed"
+                    await self.db_handle.execute(
+                        "UPDATE agent_cron_jobs SET status = ?, last_error = ? WHERE id = ? AND status = 'active' AND last_finished_at = ?",
+                        (status, "Artifact delivery failed", job_id, job["last_finished_at"]),
+                    )
             except Exception as exc:
                 logger.exception("Failed to deliver response for completed agent cron job %s", job_id)
                 try:
@@ -791,7 +799,7 @@ class AgentCronPlugin(Plugin):
                 await send_text_chunks(
                     bot,
                     chat_id=int(job["chat_id"]),
-                    text=f"Cron job `{job_id}` failed: {exc}",
+                    text=self._t("cron_run_failed", "Cron job `{job_id}` failed: {error}", job_id=job_id, error=exc),
                     reply_to_message_id=job.get("reply_to_message_id"),
                     message_thread_id=job.get("message_thread_id"),
                     config=getattr(locals().get("helper"), "config", None),
@@ -998,25 +1006,22 @@ class AgentCronPlugin(Plugin):
                 (),
             )
         else:
-            jobs = await self._list_jobs(int(payload.chat_id), int(payload.user_id))
+            jobs = await self._list_jobs(int(payload.chat_id), int(payload.user_id), limit=-1)
 
-        pause_label = self._t("cron_ui_btn_pause", "⏸️ Pause")
-        resume_label = self._t("cron_ui_btn_resume", "▶️ Resume")
-        run_label = self._t("cron_ui_btn_run", "⚡ Run")
-        delete_label = self._t("cron_ui_btn_delete", "🗑 Delete")
+        language = getattr(payload, "bot_language", None) or self.get_bot_language()
+        pause_label = localized_text("cron_ui_btn_pause", language)
+        resume_label = localized_text("cron_ui_btn_resume", language)
+        run_label = localized_text("cron_ui_btn_run", language)
+        delete_label = localized_text("cron_ui_btn_delete", language)
 
         items: List[DashboardTaskItem] = []
         for job in jobs:
             job_id = str(job["id"])
             is_paused = bool(job.get("paused"))
-            status = "paused" if is_paused else str(job.get("status") or "active")
-            if job.get("status") == "delivery_failed":
-                status = ("paused · " if is_paused else "") + self._t(
-                    "cron_ui_delivery_failed", "Completed, reply not delivered"
-                )
+            status = self._status_text(job, language)
             schedule = str(job.get("schedule") or "").strip()
             next_run = str(job.get("next_run_at") or "").strip()
-            meta = f"{schedule} · next {next_run}" if (schedule and next_run) else (schedule or next_run)
+            meta = f"{schedule} · {localized_text('cron_next', language)} {next_run}" if (schedule and next_run) else (schedule or next_run)
             toggle_action = (
                 (resume_label, f"cron_ui:resume:{job_id}")
                 if is_paused
@@ -1039,17 +1044,17 @@ class AgentCronPlugin(Plugin):
             )
         return items
 
-    async def _list_jobs(self, chat_id: int, user_id: int) -> List[Dict[str, Any]]:
+    async def _list_jobs(self, chat_id: int, user_id: int, *, limit: int = 20) -> List[Dict[str, Any]]:
         if self.db_handle is None:
             return []
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
         return await self.db_handle.fetch_all(
             '''SELECT * FROM agent_cron_jobs
-               WHERE scope = ?
+               WHERE scope = ? AND user_id = ?
                ORDER BY CASE WHEN paused = 0 AND next_run_at IS NOT NULL THEN 0 ELSE 1 END ASC,
-                        created_at DESC
-               LIMIT 20''',
-            (scope,),
+                        created_at DESC, id DESC
+               LIMIT ?''',
+            (scope, user_id, limit),
         )
 
     async def _format_jobs(self, chat_id: int, user_id: int) -> str:
@@ -1063,33 +1068,34 @@ class AgentCronPlugin(Plugin):
                 prompt = prompt[:67] + "..."
             is_paused = bool(job.get("paused"))
             icon = "⏸️" if is_paused else "▶️"
-            state = "paused" if is_paused else job.get("status", "active")
-            if job.get("status") == "delivery_failed":
-                state = ("paused · " if is_paused else "") + self._t(
-                    "cron_ui_delivery_failed", "Completed, reply not delivered"
-                )
-            lines.append(f"{idx}. {icon} `{job['id']}` {state}; next: {job.get('next_run_at') or '-'}; {prompt}")
+            state = self._status_text(job, self.get_bot_language())
+            lines.append(f"{idx}. {icon} `{job['id']}` {state}; {self._t('cron_next', 'next')}: {job.get('next_run_at') or '-'}; {prompt}")
         return "\n".join(lines)
 
-    @staticmethod
-    def _format_created(job: Dict[str, Any]) -> str:
-        return (
-            f"Cron job `{job['id']}` scheduled.\n"
-            f"Next run: `{job.get('next_run_at')}`\n"
-            f"Use `/cron pause {job['id']}`, `/cron resume {job['id']}`, "
-            f"`/cron run {job['id']}`, or `/cron remove {job['id']}`."
-        )
+    def _status_text(self, job: Dict[str, Any], language: str) -> str:
+        status = str(job.get("status") or "active")
+        task = self._running_tasks.get(str(job.get("id") or ""))
+        if status == "active" and task is not None and not task.done():
+            return localized_text("tasks_status_sending", language)
+        if status not in {"delivery_failed", "delivery_partial", "failed", "running"}:
+            if job.get("paused"):
+                status = "completed" if job.get("schedule_type") == "once" and job.get("last_finished_at") and not job.get("next_run_at") else "paused"
+            else:
+                status = "active"
+        return localized_text("cron_ui_delivery_failed" if status == "delivery_failed" else f"cron_status_{status}", language)
 
-    @staticmethod
-    def _usage() -> str:
-        return (
+    def _format_created(self, job: Dict[str, Any]) -> str:
+        return self._t("cron_created", "Cron job `{job_id}` scheduled.\nNext run: `{next_run}`\nUse `/cron pause {job_id}`, `/cron resume {job_id}`, `/cron run {job_id}`, or `/cron remove {job_id}`.", job_id=job['id'], next_run=job.get('next_run_at'))
+
+    def _usage(self) -> str:
+        return self._t("cron_usage", (
             "Usage:\n"
             "`/cron add in 10 minutes | summarize this chat`\n"
             "`/cron add daily at 09:00 | send me a morning brief`\n"
             "`/cron add every 2 hours | check the project status`\n"
             "`/cron list`\n"
             "`/cron pause <job_id>` / `/cron resume <job_id>` / `/cron run <job_id>` / `/cron remove <job_id>`"
-        )
+        ))
 
     def _parse_schedule(self, schedule: str) -> Dict[str, Any] | None:
         text = str(schedule or "").strip().lower()
@@ -1138,6 +1144,20 @@ class AgentCronPlugin(Plugin):
             if weekday is not None:
                 return self._weekly_schedule(weekday, int(match.group(2)), int(match.group(3) or 0), now)
         return None
+
+    def _parse_creation_schedule(self, schedule: str) -> Dict[str, Any] | None:
+        parsed = self._parse_schedule(schedule)
+        if parsed and parsed.get("schedule_type") == "once":
+            next_run = self._parse_iso(parsed.get("next_run_at"))
+            if next_run and next_run <= datetime.now():
+                return None
+        return parsed
+
+    def _schedule_error(self, schedule: str) -> str:
+        parsed = self._parse_schedule(schedule)
+        if parsed and parsed.get("schedule_type") == "once":
+            return self._t("cron_time_past", "Choose a future time for the job.")
+        return self._usage()
 
     @staticmethod
     def _unit_seconds(unit: str) -> int | None:

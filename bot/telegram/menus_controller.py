@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 from contextlib import AsyncExitStack
@@ -954,6 +955,7 @@ class TelegramMenusMixin:
             page = min(page, max(0, (len(sessions) - 1) // SESSION_MENU_PAGE_SIZE))
 
             # Создаем клавиатуру с кнопками управления сессиями
+            busy_sessions = self._protected_session_ids(conversation_key)
             keyboard = []
             active_session = next((s for s in sessions if s["is_active"]), None)
             if active_session:
@@ -987,6 +989,8 @@ class TelegramMenusMixin:
                         session_name = f"✓ {session_name}"
                     else:
                         session_name = f"{session_name}"
+                    if session["session_id"] in busy_sessions:
+                        session_name += f" {localized_text('session_busy', bot_language)}"
                     if current_mode:
                         session_name = f"{session_name}\n💫 {current_mode}"
 
@@ -1021,6 +1025,12 @@ class TelegramMenusMixin:
                     )
                 ]
             )
+
+            if len(self._configured_openai_models()) > 1:
+                keyboard.append([InlineKeyboardButton(
+                    text=localized_text("session_change_model", self.config["bot_language"]),
+                    callback_data="session:change_model",
+                )])
 
             # Добавляем кнопку экспорта сессий
             keyboard.append(
@@ -1446,9 +1456,14 @@ class TelegramMenusMixin:
         action = data[1]
         if action == "close":
             assert context.user_data is not None
-            context.user_data.pop("plugin_menu_pending", None)
             accessible_message = require_accessible_message(query)
             assert accessible_message is not None
+            pending_requests = context.user_data.get("plugin_menu_pending", {})
+            menu_id = getattr(accessible_message, "message_id", None)
+            chat_id = getattr(getattr(update, "effective_chat", None), "id", None)
+            for key, pending in list(pending_requests.items()):
+                if isinstance(key, tuple) and key[:2] == (user_id, chat_id) and pending.get("menu_id") == menu_id:
+                    pending_requests.pop(key, None)
             await accessible_message.delete()
             return
 
@@ -1501,10 +1516,12 @@ class TelegramMenusMixin:
                 reply_markup=ForceReply(selective=True),
             )
             assert context.user_data is not None
-            context.user_data["plugin_menu_pending"] = {
+            chat_id = getattr(getattr(update, "effective_chat", None), "id", None)
+            key = (user_id, chat_id, prompt_message.message_id)
+            context.user_data.setdefault("plugin_menu_pending", {})[key] = {
                 "plugin": plugin_name,
                 "cmd_id": cmd_id,
-                "prompt_message_id": prompt_message.message_id,
+                "menu_id": getattr(accessible_message, "message_id", None),
             }
             return
 
@@ -1564,12 +1581,13 @@ class TelegramMenusMixin:
             return
 
         assert context.user_data is not None
-        pending = context.user_data.get("plugin_menu_pending")
-        is_plugin_menu_reply = (
-            pending
-            and message.reply_to_message
-            and message.reply_to_message.message_id == pending.get("prompt_message_id")
-        )
+        pending_requests = context.user_data.get("plugin_menu_pending", {})
+        reply_user_id = getattr(getattr(update, "effective_user", None), "id", None)
+        chat_id = getattr(getattr(update, "effective_chat", None), "id", None)
+        reply_id = getattr(message.reply_to_message, "message_id", None)
+        key = (reply_user_id, chat_id, reply_id)
+        pending = pending_requests.get(key)
+        is_plugin_menu_reply = pending is not None
         if not is_plugin_menu_reply:
             if not filters.COMMAND.check_update(update):
                 await self.prompt(update, context)
@@ -1578,19 +1596,18 @@ class TelegramMenusMixin:
         if not await self._ensure_allowed(update, context):
             return
 
-        assert pending is not None
+        pending = pending_requests.pop(key, None)
+        if pending is None:
+            return
         plugin_name = pending.get("plugin")
-        reply_user_id = getattr(getattr(update, "effective_user", None), "id", None)
         cmd = self._get_plugin_command(plugin_name, pending.get("cmd_id"), user_id=reply_user_id) if plugin_name else None
         if not cmd:
             await message.reply_text(
                 localized_text("plugins_menu_command_unavailable", self.config["bot_language"])
             )
-            context.user_data.pop("plugin_menu_pending", None)
             return
 
         context.args = message.text.split() if message.text else []
-        context.user_data.pop("plugin_menu_pending", None)
         await self.handle_plugin_command(update, context, cmd)
 
     def _build_plugins_menu(self, page: int = 0, plugin: str | None = None, user_id=None) -> InlineKeyboardMarkup:
@@ -1756,10 +1773,10 @@ class TelegramMenusMixin:
             [
                 InlineKeyboardButton(
                     text=f"{'✓ ' if model == current_model else ''}{model}",
-                    callback_data=f"session:set_model:{index}",
+                    callback_data=f"session:set_model_id:{hashlib.sha256(model.encode()).hexdigest()[:16]}",
                 )
             ]
-            for index, model in enumerate(models)
+            for model in models
         ]
         keyboard.append(
             [
@@ -1813,21 +1830,27 @@ class TelegramMenusMixin:
             header = localized_text("session_preview_title", self.config["bot_language"]).format(
                 session_name=session["session_name"][:200]
             ) + "\n\n"
-            footer = "\n" + localized_text("session_preview_total_messages", self.config["bot_language"]).format(
-                count=session["message_count"]
-            )
-            footer += "\n" + localized_text("session_preview_created_at", self.config["bot_language"]).format(
-                created_at=session["created_at"]
-            )
             lines = []
             for msg in context_messages:
+                if msg.get("role") not in {"user", "assistant"}:
+                    continue
                 content = msg.get("content")
                 if content is None:
                     continue
                 if isinstance(content, list):
-                    content = " ".join(part.get("text", "") for part in content if part.get("type") == "text")
-                role = "🤖" if msg.get("role") in {"assistant", "system"} else "👤"
+                    content = " ".join(
+                        part.get("text", "") if part.get("type") == "text"
+                        else localized_text("session_preview_attachment", self.config["bot_language"])
+                        for part in content
+                    )
+                if not content and msg.get("role") == "assistant":
+                    continue
+                role = "🤖" if msg.get("role") == "assistant" else "👤"
                 lines.append(f"{role} {content[:200]}{'...' if len(content) > 200 else ''}\n")
+            footer = "\n" + localized_text("session_preview_total_messages", self.config["bot_language"]).format(count=len(lines))
+            footer += "\n" + localized_text("session_preview_created_at", self.config["bot_language"]).format(
+                created_at=session["created_at"]
+            )
             visible = []
             for line in reversed(lines):
                 hidden = len(lines) - len(visible) - 1
@@ -1942,6 +1965,16 @@ class TelegramMenusMixin:
             elif action == "change_model":
                 await self._show_session_model_selection(query, conversation_key)
 
+            elif action == "set_model_id":
+                models = self._configured_openai_models()
+                matches = [model for model in models if len(data) > 2 and
+                           hashlib.sha256(model.encode()).hexdigest()[:16] == data[2]]
+                if len(matches) != 1:
+                    await self._show_session_model_selection(query, conversation_key)
+                    return
+                await self._db_call("save_user_model", conversation_key, matches[0])
+                await self.reset(update, context)
+
             elif action == "set_model":
                 models = self._configured_openai_models()
                 try:
@@ -1960,32 +1993,38 @@ class TelegramMenusMixin:
                 await self.reset(update, context)
 
             elif action == "export":
-                # Экспортируем сессии в YAML
+                error_key = None
+                filepath = None
                 try:
                     filepath = await self._db_call("export_sessions_to_yaml", conversation_key)
-
                     if filepath:
-                        # Why: передаём bytes (а не file handle), чтобы не блокировать loop sync open().
                         file_bytes = await asyncio.to_thread(_read_file_bytes_for_telegram, filepath)
                         await query.message.reply_document(
                             document=file_bytes,
                             filename=os.path.basename(filepath),
                             caption=localized_text("session_export_done", self.config["bot_language"]),
                         )
-
-                        await asyncio.to_thread(os.remove, filepath)
                     else:
-                        await query.edit_message_text(
-                            localized_text("session_export_failed", self.config["bot_language"])
-                        )
+                        error_key = "session_export_failed"
                 except Exception as e:
                     logger.error("Session export failed error=%s", log_exception_shape(e))
+                    error_key = "session_export_error"
+                finally:
+                    if filepath:
+                        try:
+                            await asyncio.to_thread(os.remove, filepath)
+                        except OSError as e:
+                            logger.warning("Failed to remove exported session file error=%s", log_exception_shape(e))
+                if error_key:
                     await query.edit_message_text(
-                        localized_text("session_export_error", self.config["bot_language"])
+                        localized_text(error_key, self.config["bot_language"]),
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                            localized_text("session_back_to_sessions", self.config["bot_language"]),
+                            callback_data="session:back",
+                        )]]),
                     )
-
-                # Возвращаемся к списку сессий
-                await self.reset(update, context)
+                else:
+                    await self.reset(update, context)
         except SessionInUseError:
             key = "session_delete_busy" if action == "delete" else "session_limit_busy"
             await query.message.reply_text(localized_text(key, self.config["bot_language"]))

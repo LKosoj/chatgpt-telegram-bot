@@ -39,7 +39,10 @@ class SteeringQueue:
         item: SteeringMessage,
         session_id: str | None,
         mode: SteeringMode | None,
+        exact_session: bool = False,
     ) -> bool:
+        if exact_session and item.session_id != session_id:
+            return False
         if item.session_id is not None and session_id is not None and item.session_id != session_id:
             return False
         if mode is not None and item.mode != mode:
@@ -60,6 +63,7 @@ class SteeringQueue:
         *,
         session_id: str | None = None,
         mode: SteeringMode | None = None,
+        exact_session: bool = False,
     ) -> list[SteeringMessage]:
         with session_activity_lock, self._lock:
             queue = self._queues.get(chat_id)
@@ -68,7 +72,7 @@ class SteeringQueue:
             matched: list[SteeringMessage] = []
             remaining: deque[SteeringMessage] = deque()
             for item in queue:
-                if self._matches(item, session_id, mode):
+                if self._matches(item, session_id, mode, exact_session):
                     matched.append(item)
                     if item.update is not None:
                         forget_session(get_conversation_key(item.update), item.session_id)
@@ -92,6 +96,11 @@ class SteeringQueue:
             if not queue:
                 return False
             return any(self._matches(item, session_id, mode) for item in queue)
+
+    def snapshot(self, chat_id: Any, *, session_id: str | None, user_id: int) -> list[SteeringMessage]:
+        with self._lock:
+            return [item for item in self._queues.get(chat_id, ())
+                    if item.mode == "queue" and item.session_id == session_id and item.user_id == user_id]
 
     def count(self, chat_id: Any) -> int:
         with self._lock:

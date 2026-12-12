@@ -1495,6 +1495,7 @@ async def test_prompt_router_steer_during_active_tool_batch_does_not_cancel_turn
         user_id=42,
         conversation_key=1234,
         task=active_task,
+        session_id="session-1",
         original_prompt="refactor module",
     )
     bot.openai.mark_tool_batch_start(1234)
@@ -1532,6 +1533,7 @@ async def test_prompt_router_steer_during_plain_text_cancels_and_runs_followup()
             chat_id=1234,
             user_id=42,
             conversation_key=1234,
+            session_id="session-1",
             original_prompt=prompt,
         )
         turn_entry["busy_status"] = busy_status
@@ -1593,7 +1595,7 @@ async def test_prompt_router_queue_next_runs_after_steer_in_run_with_steering():
                 s_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=142, text="use snake_case", timestamp=1002.0))
                 await bot.prompt(q_update, _make_context())
                 await bot.prompt(s_update, _make_context())
-                assert q_update.message.reply_text_calls[0]["text"] == localized_text("steering_queue_accepted", "en")
+                assert q_update.message.reply_text_calls[0]["text"] == localized_text("steering_queue_accepted", "en") + "\nWaiting: 1"
                 assert s_update.message.reply_text_calls[0]["text"] == localized_text("steering_message_accepted", "en")
             finally:
                 bot.openai.mark_tool_batch_end(1234)
@@ -1621,6 +1623,7 @@ async def test_prompt_router_interrupt_without_followup_cancels_and_clears_steer
         user_id=42,
         conversation_key=1234,
         task=active_task,
+        session_id="session-1",
         original_prompt="long task",
     )
 
@@ -1667,6 +1670,7 @@ async def test_prompt_router_interrupt_with_followup_enqueues_steer_and_cancels_
         user_id=42,
         conversation_key=1234,
         task=active_task,
+        session_id="session-1",
         original_prompt="write in Go",
     )
 
@@ -2014,7 +2018,7 @@ async def test_side_task_ack_has_own_stop_button_that_cancels_only_side_task():
     bot, runner_started = _make_side_task_bot()
     main_task = asyncio.create_task(asyncio.Event().wait())
     main_turn_id, _ = bot._register_active_turn(
-        chat_id=1234, user_id=42, conversation_key=1234, task=main_task, original_prompt="big task",
+        chat_id=1234, user_id=42, conversation_key=1234, task=main_task, session_id="session-1", original_prompt="big task",
     )
     t_msg, ack = await _start_side_task(bot, runner_started)
 
@@ -2049,7 +2053,7 @@ async def test_main_stop_button_also_cancels_side_task():
     bot, runner_started = _make_side_task_bot()
     main_task = asyncio.create_task(asyncio.Event().wait())
     main_turn_id, _ = bot._register_active_turn(
-        chat_id=1234, user_id=42, conversation_key=1234, task=main_task,
+        chat_id=1234, user_id=42, conversation_key=1234, task=main_task, session_id="session-1",
     )
     _t_msg, ack = await _start_side_task(bot, runner_started)
 
@@ -2075,7 +2079,7 @@ async def test_interrupt_message_also_cancels_side_task():
 
     bot, runner_started = _make_side_task_bot()
     main_task = asyncio.create_task(asyncio.Event().wait())
-    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main_task)
+    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main_task, session_id="session-1")
     await _start_side_task(bot, runner_started)
     side_task = bot._spawned_tasks[0]
 
@@ -2095,7 +2099,7 @@ async def test_steer_redirect_does_not_cancel_side_task():
 
     bot, runner_started = _make_side_task_bot()
     main_task = asyncio.create_task(asyncio.Event().wait())
-    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main_task)
+    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main_task, session_id="session-1")
     await _start_side_task(bot, runner_started)
     side_task = bot._spawned_tasks[0]
     bot._is_active_turn_in_tool_step = MagicMock(return_value=False)
@@ -2238,3 +2242,131 @@ async def test_reset_preserves_real_queued_message_and_processes_it_once():
     assert bot.process_message.await_args.kwargs['session_id'] == 'queued-reset'
     assert helper.count_steering_messages(42) == 0
     assert 'queued-reset' not in protected_session_ids(42)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("running_session", ["old-session", None])
+async def test_other_session_message_waits_without_interrupting_active_turn(running_session):
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="interrupt"))
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    task = asyncio.create_task(asyncio.sleep(30))
+    turn_id, entry = bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234,
+                                                task=task, session_id=running_session)
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, text="new task"))
+    try:
+        await bot.prompt(update, _make_context())
+        assert not entry["cancelled"]
+        assert [x.text for x in bot.openai.snapshot_steering_messages(1234, session_id="session-1", user_id=42)] == ["new task"]
+        await bot._flush_steering_to_buffer(1234)
+        assert [(x["text"], x["session_id"]) for x in bot.message_buffer[1234]["messages"]] == [("new task", "session-1")]
+        bot.message_buffer[1234]["processing"] = False
+        bot.process_message = AsyncMock()
+        await bot.process_buffer(1234)
+        bot.process_message.assert_awaited_once()
+        assert bot.process_message.await_args.args[0] == "new task"
+        assert bot.process_message.await_args.kwargs["session_id"] == "session-1"
+        assert "session-1" not in bot._protected_session_ids(1234)
+    finally:
+        bot._unregister_active_turn(turn_id)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_non_author_cannot_interrupt_or_discard_queue():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="interrupt"))
+    bot.config["admin_user_ids"] = "999"
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    bot.openai.enqueue_steering_message(1234, "waiting", session_id="session-1", user_id=42, mode="queue")
+    task = asyncio.create_task(asyncio.sleep(30))
+    turn_id, entry = bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234,
+                                                task=task, session_id="session-1")
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=43, text="@bot stop", chat_type="group"))
+    try:
+        await bot.prompt(update, _make_context())
+        assert not entry["cancelled"]
+        assert len(bot.openai.snapshot_steering_messages(1234, session_id="session-1", user_id=42)) == 1
+        assert update.message.reply_text_calls[0]["text"] == localized_text("steering_stop_forbidden", "en")
+    finally:
+        bot._unregister_active_turn(turn_id)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+def test_queue_snapshot_is_filtered_and_does_not_remove_items():
+    queue = SteeringQueue()
+    for user, session, text in [(1, "a", "first"), (2, "a", "private"), (1, "b", "other"), (1, "a", "last")]:
+        queue.enqueue(100, SteeringMessage(text=text, raw_text=text, chat_id=100, user_id=user, session_id=session, mode="queue"))
+    assert [item.text for item in queue.snapshot(100, session_id="a", user_id=1)] == ["first", "last"]
+    assert [item.text for item in queue.snapshot(100, session_id="a", user_id=1)] == ["first", "last"]
+    assert queue.count(100) == 4
+
+@pytest.mark.asyncio
+async def test_queue_button_reads_current_items_without_removing_and_shows_empty():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="queue_next"))
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, text="x" * 300))
+    await bot.prompt(update, _make_context())
+    button = update.message.reply_text_calls[0]["reply_markup"].inline_keyboard[0][0]
+    query = SimpleNamespace(data=button.callback_data, answer=AsyncMock(), message=SimpleNamespace(reply_text=AsyncMock()))
+    callback = SimpleNamespace(callback_query=query, effective_chat=update.effective_chat, effective_user=update.effective_user)
+    await bot.handle_queue_callback(callback, _make_context())
+    await bot.handle_queue_callback(callback, _make_context())
+    texts = [call.kwargs["text"] for call in query.message.reply_text.await_args_list]
+    assert texts[0] == texts[1] and "Waiting: 1" in texts[0] and len(texts[0]) < 200
+    assert len(bot.openai.snapshot_steering_messages(1234, session_id="session-1", user_id=42)) == 1
+    bot.openai.drain_steering_messages(1234, session_id="session-1", exact_session=True)
+    await bot.handle_queue_callback(callback, _make_context())
+    assert query.message.reply_text.await_args.kwargs["text"] == localized_text("steering_queue_empty", "en")
+
+
+def test_clear_session_preserves_other_and_unknown_sessions():
+    queue = SteeringQueue()
+    for session in ("a", "b", None):
+        queue.enqueue(100, SteeringMessage(text=str(session), raw_text=str(session), chat_id=100, session_id=session, mode="queue"))
+    queue.drain(100, session_id="a", exact_session=True)
+    assert [item.session_id for item in queue.drain(100)] == ["b", None]
+    for session in ("a", None):
+        queue.enqueue(100, SteeringMessage(text=str(session), raw_text=str(session), chat_id=100, session_id=session, mode="queue"))
+    queue.drain(100, session_id=None, exact_session=True)
+    assert [item.session_id for item in queue.drain(100)] == ["a"]
+
+@pytest.mark.asyncio
+async def test_request_without_session_does_not_consume_other_session_queue():
+    bot = _make_bot()
+    bot._pinned_session_id = AsyncMock(return_value=None)
+    calls = []
+    async def run(prompt, update, context, **kwargs):
+        calls.append((prompt, kwargs.get("session_id")))
+        bot.openai.enqueue_steering_message(1234, "session B", session_id="B", mode="queue", update=update, context=context)
+    bot._process_message_locked = AsyncMock(side_effect=run)
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, text="session A"))
+    await bot.process_message("session A", update, _make_context())
+    assert calls == [("session A", None)]
+    await bot._flush_steering_to_buffer(1234)
+    assert [(item["text"], item["session_id"]) for item in bot.message_buffer[1234]["messages"]] == [("session B", "B")]
+
+
+@pytest.mark.asyncio
+async def test_interrupt_does_not_cancel_unrelated_session_side_task():
+    from bot.steering_router import SteeringDecision
+
+    bot = _make_router_bot(SteeringDecision(action="interrupt"))
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    main, side = [asyncio.create_task(asyncio.Event().wait()) for _ in range(2)]
+    bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=main, session_id="session-1")
+    _, other = bot._register_active_turn(chat_id=1234, user_id=42, conversation_key=1234, task=side,
+                                         session_id="session-2", side_task=True)
+    try:
+        await bot.prompt(FakeUpdate(FakeMessage(chat_id=1234, user_id=42, text="стоп")), _make_context())
+        assert not other["cancelled"]
+        assert main.cancelling()
+    finally:
+        main.cancel()
+        side.cancel()
+        await asyncio.gather(main, side, return_exceptions=True)

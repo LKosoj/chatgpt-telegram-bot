@@ -126,6 +126,7 @@ async def send_agent_response(
     session_id: str | None = None,
     user_id: int | None = None,
     storage_root: str | Path | None = None,
+    delivery_outcomes: list[bool] | None = None,
 ):
     if is_direct_result(response):
         if isinstance(response, str):
@@ -153,7 +154,10 @@ async def send_agent_response(
             config=config,
             session_id=session_id,
             storage_root=storage_root,
+            delivery_outcomes=delivery_outcomes,
         )
+        if delivery_outcomes is not None and payload and payload.get("kind") not in {"final", "already_delivered"}:
+            delivery_outcomes.append(bool(sent))
         if staged and db is not None and session_id:
             await finalize_direct_result_session_files(db, session_id, staged, sent)
         return sent
@@ -181,6 +185,7 @@ async def _send_direct_payload(
     config: dict[str, Any] | None = None,
     session_id: str | None = None,
     storage_root: str | Path | None = None,
+    delivery_outcomes: list[bool] | None = None,
 ):
     sent = []
     kind = payload.get("kind")
@@ -191,27 +196,47 @@ async def _send_direct_payload(
             if isinstance(artifact, dict):
                 artifact_payload = dict(artifact)
                 artifact_payload["preserve_after_delivery"] = True
-                sent.extend(await _send_direct_payload(
+                try:
+                    artifact_sent = await _send_direct_payload(
+                        bot,
+                        chat_id=chat_id,
+                        payload=artifact_payload,
+                        reply_to_message_id=reply_to_message_id,
+                        message_thread_id=message_thread_id,
+                        config=config,
+                        session_id=session_id,
+                        storage_root=storage_root,
+                        delivery_outcomes=delivery_outcomes,
+                    )
+                    sent.extend(artifact_sent)
+                    if delivery_outcomes is not None:
+                        delivery_outcomes.append(bool(artifact_sent))
+                except Exception:
+                    if delivery_outcomes is None:
+                        raise
+                    logger.exception("Failed to deliver artifact")
+                    delivery_outcomes.append(False)
+        text = str(payload.get("text") or "").strip()
+        if delivery_outcomes is not None and not all(delivery_outcomes):
+            title = None
+        if title or text:
+            try:
+                sent.extend(await send_text_chunks(
                     bot,
                     chat_id=chat_id,
-                    payload=artifact_payload,
+                    text=f"{title}\n\n{text}" if title and text else (title or text),
                     reply_to_message_id=reply_to_message_id,
                     message_thread_id=message_thread_id,
+                    parse_mode=constants.ParseMode.MARKDOWN,
                     config=config,
-                    session_id=session_id,
-                    storage_root=storage_root,
                 ))
-        text = str(payload.get("text") or "").strip()
-        if title or text:
-            sent.extend(await send_text_chunks(
-                bot,
-                chat_id=chat_id,
-                text=f"{title}\n\n{text}" if title and text else (title or text),
-                reply_to_message_id=reply_to_message_id,
-                message_thread_id=message_thread_id,
-                parse_mode=constants.ParseMode.MARKDOWN,
-                config=config,
-            ))
+                if delivery_outcomes is not None and text:
+                    delivery_outcomes.append(True)
+            except Exception:
+                if delivery_outcomes is None:
+                    raise
+                logger.exception("Failed to deliver response text")
+                delivery_outcomes.append(False)
         return sent
 
     if kind == "text":

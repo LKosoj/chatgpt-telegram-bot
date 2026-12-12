@@ -678,3 +678,55 @@ async def test_session_menu_pages_and_marks_active_session():
     assert any(button.callback_data == "session:page:0" for button in buttons)
     assert any(button.callback_data == "session:preview:11" and "Active " in button.text for button in buttons)
     assert any(button.callback_data == "session:switch:11" and button.text.startswith("✓ ") for button in buttons)
+
+@pytest.mark.asyncio
+async def test_session_menu_shows_model_choice_and_busy_state():
+    sessions = [{"session_id": "s1", "session_name": "One", "is_active": True, "message_count": 0},
+                {"session_id": "s2", "session_name": "Two", "is_active": False, "message_count": 0}]
+    bot = _make_bot(active_sessions=sessions)
+    bot.openai.config = {"model": "a", "model_choices": ["a", "b"]}
+    bot.openai.get_current_model_async = AsyncMock(return_value="a")
+    bot.reset = ChatGPTTelegramBot.reset.__get__(bot)
+    bot._remember_inflight_session(-100123, "s2")
+    try:
+        update = _group_update("session:back")
+        await bot.handle_session_callback(update, _make_context())
+        buttons = [b for row in update.callback_query.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+        assert any(b.callback_data == "session:change_model" for b in buttons)
+        assert "Busy" in next(b.text for b in buttons if b.callback_data == "session:switch:s2")
+    finally:
+        bot._forget_inflight_session(-100123, "s2")
+    bot.openai.config["model_choices"] = ["a"]
+    update = _group_update("session:back")
+    await bot.handle_session_callback(update, _make_context())
+    buttons = [b for row in update.callback_query.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard for b in row]
+    assert not any(b.callback_data == "session:change_model" for b in buttons)
+    assert "Busy" not in next(b.text for b in buttons if b.callback_data == "session:switch:s2")
+
+
+@pytest.mark.asyncio
+async def test_session_preview_counts_dialogue_and_shows_attachments():
+    bot = _make_bot()
+    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "Test", "message_count": 99, "created_at": "today"})
+    bot.db.get_conversation_context.return_value = ({"messages": [
+        {"role": "system", "content": "secret system"},
+        {"role": "tool", "content": "secret tool"},
+        {"role": "user", "content": [{"type": "text", "text": "hello"}, {"type": "image_url", "image_url": {}}]},
+        {"role": "assistant", "content": "answer"},
+    ]}, "HTML", 0.1, 80, "session-1")
+    update = _group_update("session:preview:session-1")
+    await bot.handle_session_callback(update, _make_context())
+    text = update.callback_query.edit_message_text.call_args.args[0]
+    assert "secret" not in text
+    assert "hello" in text and "[Attachment]" in text and "answer" in text
+    assert "Total messages: 2" in text
+
+@pytest.mark.asyncio
+async def test_session_preview_empty_history():
+    bot = _make_bot()
+    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "Empty", "message_count": 99, "created_at": "today"})
+    bot.db.get_conversation_context.return_value = ({"messages": [{"role": "system", "content": "hidden"}]}, "HTML", 0.1, 80, "session-1")
+    update = _group_update("session:preview:session-1")
+    await bot.handle_session_callback(update, _make_context())
+    text = update.callback_query.edit_message_text.call_args.args[0]
+    assert "Total messages: 0" in text and "hidden" not in text

@@ -761,6 +761,7 @@ _DIRECT_RESULT_ARTIFACT_KEYS = (
     "add_value",
     "file_size",
     "preserve_after_delivery",
+    "session_file_short_id",
 )
 
 
@@ -1020,7 +1021,6 @@ class _BatchOutcome:
     failed_calls: list[tuple[str, str]] = field(default_factory=list)
     repeated_failures: list[tuple[str, str]] = field(default_factory=list)
     tool_outcomes: list[tuple[str, bool]] = field(default_factory=list)
-    batch_artifact_count: int = 0
 
 
 def _delivery_contract_is_required(helper, state: ToolLoopState) -> bool:
@@ -1303,7 +1303,7 @@ async def _request_reentry_completion(
     drain_steering = getattr(helper, "drain_steering_messages", None)
     if callable(drain_steering) and not getattr(state.request_context, "background", False):
         try:
-            steering_items = drain_steering(state.chat_id, session_id=session_id, mode="steer")
+            steering_items = drain_steering(state.chat_id, session_id=session_id, mode="steer", exact_session=True)
         except TypeError:
             steering_items = drain_steering(state.chat_id, session_id=session_id)
         if steering_items:
@@ -1378,6 +1378,8 @@ async def _request_reentry_completion(
         request_id=None,
         persist=False,
     )
+    if state.artifact_manifest:
+        messages = [*messages, {"role": "user", "content": _artifact_manifest_message(state.artifact_manifest)}]
     if ephemeral_messages:
         messages = [*messages, *ephemeral_messages]
     reentry_token_count: int | None = None
@@ -1895,10 +1897,7 @@ def _process_tool_batch_results(
             final_delivery_required = True
         outcome.tool_outcomes.append((tool_name, bool(tool_result.success)))
         for entry in tool_result.artifacts:
-            before = len(state.artifact_manifest)
             _append_artifact_entry(state.artifact_manifest, seen_artifact_paths, entry)
-            if len(state.artifact_manifest) > before:
-                outcome.batch_artifact_count += 1
         is_dr = isinstance(tool_result.direct_result, dict)
         if is_dr and not state.policy.should_defer_tool_direct_result(
             tool_response,
@@ -2139,12 +2138,6 @@ async def _run_tool_loop(helper, response, state: ToolLoopState):
                 if len(batch.direct_results_collected) == 1:
                     return batch.direct_results_collected[0], state.tools_used
                 return _merge_direct_results_into_final(batch.direct_results_collected), state.tools_used
-
-            if batch.batch_artifact_count:
-                _conversation_messages(helper, state.chat_id).append({
-                    "role": "user",
-                    "content": _artifact_manifest_message(state.artifact_manifest),
-                })
 
             response = await _request_reentry_completion(
                 helper,

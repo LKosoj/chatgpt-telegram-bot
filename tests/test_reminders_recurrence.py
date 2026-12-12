@@ -39,12 +39,19 @@ def plugin(tmp_path, monkeypatch):
 
 
 async def create(plugin, clock, **kwargs):
-    return await plugin.execute(
-        "set_reminder", None, user_id=42, chat_id=42,
-        time=clock.now.replace(minute=0).strftime("%Y-%m-%d %H:%M"),
-        current_time=clock.now.strftime("%Y-%m-%d %H:%M"),
-        message="water", integration="telegram", **kwargs,
-    )
+    original_now = clock.now
+    target = original_now.replace(minute=0)
+    if kwargs.get("repeat_frequency", "none") == "none":
+        clock.now = target - timedelta(minutes=1)
+    try:
+        return await plugin.execute(
+            "set_reminder", None, user_id=42, chat_id=42,
+            time=target.strftime("%Y-%m-%d %H:%M"),
+            current_time=clock.now.strftime("%Y-%m-%d %H:%M"),
+            message="water", integration="telegram", **kwargs,
+        )
+    finally:
+        clock.now = original_now
 
 
 async def rows(plugin):

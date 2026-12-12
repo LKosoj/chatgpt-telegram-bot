@@ -625,3 +625,72 @@ async def test_once_delivery_failure_is_visible_and_never_repeats(tmp_path, cron
     assert 'Completed, reply not delivered' in await plugin._format_jobs(100, 42)
     items = await plugin.contribute_prompt_fragment('tasks_dashboard', TasksDashboardPayload(user_id=42, chat_id=100))
     assert 'Completed, reply not delivered' in items[0].status
+
+
+@pytest.mark.asyncio
+async def test_scheduled_partial_delivery_keeps_schedule_and_does_not_claim_success(tmp_path, cron_db):
+    helper = _SessionHelper(tmp_path, "sess-1")
+    helper.get_chat_response = AsyncMock(return_value=({"direct_result": {
+        "kind": "final",
+        "artifacts": [
+            {"kind": "file", "format": "path", "value": str(helper.path.with_name("missing.txt"))},
+            {"kind": "file", "format": "path", "value": str(helper.path)},
+        ],
+    }}, 5))
+    bot = _DocBot()
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(
+        chat_id=100, user_id=42, schedule="daily at 09:30", prompt="files",
+        parsed=plugin._parse_schedule("daily at 09:30"),
+    )
+    await plugin.db_handle.execute(
+        "UPDATE agent_cron_jobs SET next_run_at = ? WHERE id = ?", ("2020-01-01T09:30:00", job["id"])
+    )
+    await plugin._run_job(bot, job["scope"], job["id"])
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["status"] == "delivery_partial"
+    assert stored["next_run_at"] > "2020-01-01T09:30:00"
+    assert not stored["paused"]
+    assert len(bot.documents) == 1
+    assert not any("completed." in message["text"] for message in bot.messages)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('schedule,manual', [('in 10 minutes', False), ('daily at 09:30', True)])
+async def test_slow_delivery_shows_sending_and_preserves_pause(tmp_path, cron_db, monkeypatch, schedule, manual):
+    import asyncio
+    from bot.i18n import localized_text
+    from bot.plugins.hooks import TasksDashboardPayload
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FakeHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule=schedule, prompt='p', parsed=plugin._parse_schedule(schedule))
+    await plugin.db_handle.execute('UPDATE agent_cron_jobs SET next_run_at = ? WHERE id = ?', ('2020-01-01T00:00:00', job['id']))
+    started, release = asyncio.Event(), asyncio.Event()
+    async def deliver(*args, **kwargs):
+        started.set()
+        await release.wait()
+    monkeypatch.setattr('bot.plugins.agent_cron.send_agent_response', deliver)
+    if not manual:
+        now_iso, cutoff, worker = plugin._lease_params()
+        await plugin.db_handle.run_sync(plugin._claim_due_jobs_sync, now_iso, cutoff, worker)
+    task = asyncio.create_task(plugin._run_job(FakeBot(), job['scope'], job['id'], manual=manual))
+    plugin._track_running_task(job['id'], task)
+    try:
+        await started.wait()
+        stored = await plugin.db_handle.fetch_one('SELECT * FROM agent_cron_jobs WHERE id = ?', (job['id'],))
+        assert stored['status'] == 'active'
+        assert stored['next_run_at'] is None if not manual else stored['next_run_at'] == '2020-01-01T00:00:00'
+        assert localized_text('tasks_status_sending', 'en') in await plugin._format_jobs(100, 42)
+        items = await plugin.contribute_prompt_fragment('tasks_dashboard', TasksDashboardPayload(user_id=42, chat_id=100))
+        assert localized_text('tasks_status_sending', 'en') in items[0].status
+        await plugin.db_handle.execute('UPDATE agent_cron_jobs SET paused = 1 WHERE id = ?', (job['id'],))
+    finally:
+        release.set()
+        await task
+    stored = await plugin.db_handle.fetch_one('SELECT * FROM agent_cron_jobs WHERE id = ?', (job['id'],))
+    assert stored['status'] == 'active'
+    assert stored['paused'] == 1
+    assert stored['locked_at'] is None
+    assert plugin._status_text(stored, 'en') != localized_text('tasks_status_sending', 'en')

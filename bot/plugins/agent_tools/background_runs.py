@@ -16,11 +16,12 @@ from ...agent_delivery import resolve_delivery_session_id, send_agent_response, 
 from ...session_activity import forget_session, remember_session
 from ...i18n import localized_text
 from ...request_context import RequestContext
+from ...tool_result import json_dict
 from ...utils import compute_scope_key, get_thread_id, message_text
 from ..hooks import DashboardTaskItem
 
 
-BACKGROUND_CLOSED_STATUSES = {"completed", "failed", "cancelled", "interrupted"}
+BACKGROUND_CLOSED_STATUSES = {"completed", "failed", "cancelled", "interrupted", "delivery_partial", "delivery_failed"}
 GOAL_RUN_CLOSED_STATUSES = {
     "completed",
     "blocked",
@@ -309,16 +310,23 @@ class _BackgroundRunsMixin:
                 if isinstance(job, dict)
             ]
         else:
-            bg_jobs = list((self.background_jobs.get(scope) or {}).values())
+            bg_jobs = [job for job in (self.background_jobs.get(scope) or {}).values()
+                       if int(job.get("user_id", 0)) == user_id]
         bg_jobs.sort(key=lambda item: item.get("created_at", 0), reverse=True)
-        for job in bg_jobs[:15]:
+        for job in bg_jobs:
             job_id = str(job.get("id") or "")
             if not job_id:
                 continue
             status = str(job.get("status") or "queued")
+            if job.get("question_id"):
+                question = await self._pq_get(job["question_id"])
+                if (question and question.get("status") == "waiting"
+                        and question.get("chat_id") == job.get("chat_id")
+                        and question.get("user_id") == job.get("user_id")):
+                    status = "waiting_for_input"
             prompt = str(job.get("prompt") or "").replace("\n", " ").strip()
             actions: List[tuple[str, str]] = [(details_label, f"bg_ui:status:{job_id}")]
-            if status not in BACKGROUND_CLOSED_STATUSES:
+            if job.get("status") not in BACKGROUND_CLOSED_STATUSES:
                 actions.append((cancel_label, f"bg_ui:cancel:{job_id}"))
             items.append(
                 DashboardTaskItem(
@@ -346,7 +354,7 @@ class _BackgroundRunsMixin:
                     (),
                 )
             else:
-                goal_rows = await self._list_goal_runs(scope)
+                goal_rows = await self._list_goal_runs(scope, limit=-1, user_id=user_id)
 
             for row in goal_rows:
                 run_id = str(row.get("run_id") or "")
@@ -356,9 +364,9 @@ class _BackgroundRunsMixin:
                 prompt = str(row.get("prompt") or "").replace("\n", " ").strip()
                 meta_parts: List[str] = []
                 if row.get("turns_used") is not None:
-                    meta_parts.append(f"turns: {row['turns_used']}")
+                    meta_parts.append(f"{self._bg_t('tasks_turns', 'turns')}: {row['turns_used']}")
                 if row.get("tokens_used") is not None:
-                    meta_parts.append(f"tokens: {row['tokens_used']}")
+                    meta_parts.append(f"{self._bg_t('tasks_tokens', 'tokens')}: {row['tokens_used']}")
                 goal_actions: tuple[tuple[str, str], ...] = (
                     ((cancel_label, f"goal_ui:cancel:{run_id}"),)
                     if status not in GOAL_RUN_CLOSED_STATUSES
@@ -602,24 +610,36 @@ class _BackgroundRunsMixin:
             )
             if job.get("status") == "cancelled":
                 return
-            job["status"] = "completed"
+            payload = (json_dict(response) or {}).get("direct_result")
+            if isinstance(payload, dict) and payload.get("kind") == "already_delivered":
+                job["question_id"] = payload.get("question_id")
             job["finished_at"] = int(time.time())
             job["tokens"] = total_tokens
             job["result_preview"] = self._background_result_preview(response)
+            delivery_outcomes = []
+            try:
+                await _get_send_agent_response()(
+                    bot,
+                    chat_id=int(job["chat_id"]),
+                    response=response,
+                    reply_to_message_id=job.get("reply_to_message_id"),
+                    message_thread_id=job.get("message_thread_id"),
+                    title=self._bg_t("bg_delivery_completed", "Background job `{job_id}` completed.", job_id=job_id),
+                    config=getattr(helper, "config", None),
+                    db=getattr(helper, "db", None),
+                    session_id=session_id,
+                    user_id=job.get("user_id"),
+                    storage_root=self.storage_root,
+                    delivery_outcomes=delivery_outcomes,
+                )
+                if all(delivery_outcomes):
+                    job["status"] = "completed"
+                else:
+                    job["status"] = "delivery_partial" if any(delivery_outcomes) else "delivery_failed"
+            except Exception:
+                logging.exception("Background job %s delivery failed", job_id)
+                job["status"] = "delivery_failed"
             self._save_background_jobs()
-            await _get_send_agent_response()(
-                bot,
-                chat_id=int(job["chat_id"]),
-                response=response,
-                reply_to_message_id=job.get("reply_to_message_id"),
-                message_thread_id=job.get("message_thread_id"),
-                title=f"Background job `{job_id}` completed.",
-                config=getattr(helper, "config", None),
-                db=getattr(helper, "db", None),
-                session_id=session_id,
-                user_id=job.get("user_id"),
-                storage_root=self.storage_root,
-            )
         except asyncio.CancelledError:
             job["status"] = "cancelled"
             job["finished_at"] = int(time.time())
@@ -835,17 +855,17 @@ class _BackgroundRunsMixin:
             return {"success": True, "cleared": len(run_ids), "output": f"Removed {len(run_ids)} closed goal run(s)."}
         return {"success": False, "error": f"Unknown goal run action: {action}"}
 
-    async def _list_goal_runs(self, scope: str) -> List[Dict[str, Any]]:
+    async def _list_goal_runs(self, scope: str, *, limit: int = 10, user_id: int | None = None) -> List[Dict[str, Any]]:
         rows = await self.db_handle.fetch_all(
             """
             SELECT run_id, status, prompt, turns_used, tool_calls_used, tokens_used,
                    result_preview, error, created_at, updated_at, finished_at
             FROM agent_goal_runs
-            WHERE scope = ?
-            ORDER BY created_at DESC
-            LIMIT 10
+            WHERE scope = ? AND (? IS NULL OR user_id = ?)
+            ORDER BY created_at DESC, run_id DESC
+            LIMIT ?
             """,
-            (scope,),
+            (scope, user_id, user_id, limit),
         )
         return rows
 

@@ -334,8 +334,8 @@ async def test_tasks_command_aggregates_all_four_categories_and_empty_state(tmp_
     await bot.tasks_command(upd_empty, SimpleNamespace())
     empty_text = upd_empty.message.reply_text.await_args.args[0]
     empty_markup = upd_empty.message.reply_text.await_args.kwargs["reply_markup"]
-    assert "No active tasks" in empty_text
-    assert "tasks_ui:refresh:all" in _flatten_callbacks(empty_markup)
+    assert "No tasks in this category" in empty_text
+    assert "tasks_ui:refresh:all:0" in _flatten_callbacks(empty_markup)
     assert "tasks_ui:close" in _flatten_callbacks(empty_markup)
 
     # Populate all 4 sources
@@ -383,10 +383,10 @@ async def test_tasks_command_aggregates_all_four_categories_and_empty_state(tmp_
     full_text = upd_full.message.reply_text.await_args.args[0]
     full_markup = upd_full.message.reply_text.await_args.kwargs["reply_markup"]
 
-    assert "⏰ Reminders" in full_text
-    assert "🔁 Cron Schedules" in full_text
-    assert "⚙️ Background Jobs" in full_text
-    assert "🎯 Goal Runs" in full_text
+    assert "Reminders" in full_text
+    assert "Schedules" in full_text
+    assert "Background" in full_text
+    assert "Goals" in full_text
     assert "Call dentist" in full_text
     assert "Check server load" in full_text
     assert "Generate weekly PDF" in full_text
@@ -431,15 +431,15 @@ async def test_tasks_callbacks_tab_refresh_close_and_auth(tmp_path, dashboard_db
     upd_tab.callback_query.edit_message_text.assert_awaited_once()
     tab_text = upd_tab.callback_query.edit_message_text.await_args.args[0]
     tab_markup = upd_tab.callback_query.edit_message_text.await_args.kwargs["reply_markup"]
-    assert "🔁 Cron Schedules" in tab_text
+    assert "Schedules" in tab_text
     assert "Daily standup summary" in tab_text
-    assert "tasks_ui:refresh:cron" in _flatten_callbacks(tab_markup)
+    assert "tasks_ui:refresh:cron:0" in _flatten_callbacks(tab_markup)
 
     # Switch to empty Goals tab
     upd_goals = _make_callback_update("tasks_ui:tab:goal_runs", chat_id=100, user_id=42)
     await bot.handle_tasks_callback(upd_goals, SimpleNamespace())
     goals_text = upd_goals.callback_query.edit_message_text.await_args.args[0]
-    assert "No items in 🎯 Goal Runs" in goals_text
+    assert "No tasks in this category" in goals_text
 
     # Refresh
     upd_refresh = _make_callback_update("tasks_ui:refresh:cron", chat_id=100, user_id=42)
@@ -483,4 +483,61 @@ def test_render_tasks_dashboard_truncates_output_to_3900_chars():
 
     text, _markup = bot._render_tasks_dashboard(items, active_tab="all")
     assert len(text) <= 3900
-    assert text.endswith("… (truncated)")
+    assert "Long task title number 9" in text
+    assert "Long task title number 10" not in text
+
+
+@pytest.mark.asyncio
+async def test_dashboard_can_page_beyond_original_plugin_limits(tmp_path, dashboard_db):
+    handle = DbHandle(dashboard_db)
+    reminders = RemindersPlugin()
+    cron = AgentCronPlugin()
+    for plugin in (reminders, cron):
+        plugin.initialize(db=handle, storage_root=str(tmp_path))
+    now = datetime.now()
+    for i in range(26):
+        await reminders.execute(
+            "set_reminder", helper=None, user_id="42", chat_id="-100",
+            time=(now + timedelta(hours=2)).strftime("%Y-%m-%d %H:%M"),
+            current_time=now.strftime("%Y-%m-%d %H:%M"), message=str(i), integration="telegram",
+        )
+        await cron._create_job(
+            chat_id=-100, user_id=42, schedule="daily at 09:00", prompt=str(i),
+            parsed=cron._parse_schedule("daily at 09:00"),
+        )
+    await cron._create_job(
+        chat_id=-100, user_id=43, schedule="daily at 09:00", prompt="other",
+        parsed=cron._parse_schedule("daily at 09:00"),
+    )
+    payload = TasksDashboardPayload(user_id=42, chat_id=-100)
+    for plugin in (cron, reminders):
+        items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
+        assert {item.title for item in items} == {str(i) for i in range(26)}
+    assert len(await cron._list_jobs(-100, 42)) == 20
+
+
+def test_dashboard_pages_localize_and_keep_action_numbers():
+    bot = _DummyBot(_build_plugin_manager_with({}))
+    items = [DashboardTaskItem(source="test", category="background", item_id=str(i),
+              title=f"Task {i}", status="running", actions=(("Stop", f"stop:{i}"),))
+             for i in range(23)]
+    text, markup = bot._render_tasks_dashboard(items, active_tab="background", page=1, bot_language="ru")
+    assert "11. [Выполняется] Task 10" in text
+    assert "Task 20" not in text
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    assert any(b.text == "11. Stop" and b.callback_data == "stop:10" for b in buttons)
+    assert any(b.callback_data == "tasks_ui:page:background:2" for b in buttons)
+    assert any(b.callback_data == "tasks_ui:refresh:background:1" for b in buttons)
+    text, markup = bot._render_tasks_dashboard(items[:10], active_tab="background", page=2, bot_language="ru")
+    assert "1. [Выполняется] Task 0" in text
+    assert any(b.callback_data == "tasks_ui:refresh:background:0" for row in markup.inline_keyboard for b in row)
+
+
+def test_dashboard_keeps_all_items_in_unknown_category():
+    bot = _DummyBot(_build_plugin_manager_with({}))
+    items = [DashboardTaskItem(source="test", category="other", item_id=str(i),
+              title=f"Item {i}", status="pending") for i in range(12)]
+    text, markup = bot._render_tasks_dashboard(items, page=0, bot_language="en")
+    assert "Other (12)" in text and "Item 9" in text and "Page 1 of 2" in text
+    text, _ = bot._render_tasks_dashboard(items, page=1, bot_language="en")
+    assert "Item 10" in text and "Item 11" in text

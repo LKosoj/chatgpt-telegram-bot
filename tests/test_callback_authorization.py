@@ -397,7 +397,7 @@ async def test_session_change_model_shows_openai_model_choices():
     assert "OPENAI_MODEL" in text
     assert reply_markup.inline_keyboard[0][0].text == "✓ model-a"
     assert reply_markup.inline_keyboard[1][0].text == "model-b"
-    assert reply_markup.inline_keyboard[1][0].callback_data == "session:set_model:1"
+    assert reply_markup.inline_keyboard[1][0].callback_data.startswith("session:set_model_id:")
 
 
 def _grouped_chat_modes():
@@ -712,9 +712,7 @@ async def test_unauthorized_plugin_menu_args_reply_does_not_resolve_command():
     context = _make_context()
     context.user_data = {
         "plugin_menu_pending": {
-            "plugin": "alpha",
-            "cmd_id": "0",
-            "prompt_message_id": 77,
+            (999, 1234, 77): {"plugin": "alpha", "cmd_id": "0"},
         },
     }
 
@@ -957,3 +955,35 @@ async def test_settings_skill_info_shows_description_with_back_button():
     assert "deck_generator" in text
     assert "references/checklist.md" in text
     assert reply_markup.inline_keyboard[0][0].callback_data == "settings:skill_page:0"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["create", "send"])
+async def test_export_failure_keeps_error_and_back_button(failure, tmp_path):
+    bot = _make_bot(allowed_user_ids="*")
+    bot.reset = AsyncMock()
+    update = FakeCallbackUpdate("session:export", user_id=999)
+    if failure == "create":
+        bot.db.export_sessions_to_yaml.return_value = None
+    else:
+        path = tmp_path / "sessions.yaml"
+        path.write_text("data")
+        bot.db.export_sessions_to_yaml.return_value = str(path)
+        update.callback_query.message.reply_document.side_effect = RuntimeError("failed")
+    await bot.handle_session_callback(update, _make_context())
+    bot.reset.assert_not_awaited()
+    call = update.callback_query.edit_message_text.await_args
+    assert "export" in call.args[0].lower()
+    assert call.kwargs["reply_markup"].inline_keyboard[0][0].callback_data == "session:back"
+
+@pytest.mark.asyncio
+async def test_new_model_button_stays_bound_to_model_when_choices_reordered():
+    bot = _make_bot(allowed_user_ids="*")
+    bot.openai.config = {"model": "model-a", "model_choices": ["model-a", "model-b"]}
+    bot.openai.get_current_model_async.return_value = "model-a"
+    show = FakeCallbackUpdate("session:change_model", user_id=999)
+    await bot.handle_session_callback(show, _make_context())
+    callback = show.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[1][0].callback_data
+    bot.openai.config["model_choices"] = ["model-b", "model-a"]
+    bot.reset = AsyncMock()
+    await bot.handle_session_callback(FakeCallbackUpdate(callback, user_id=999), _make_context())
+    bot.db.save_user_model.assert_called_once_with(999, "model-b")
