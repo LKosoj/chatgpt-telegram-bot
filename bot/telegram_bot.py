@@ -508,13 +508,23 @@ class ChatGPTTelegramBot(
         stop_callback_data: str | None = None,
     ) -> BusyStatusMessage:
         plan_provider, plan_interval = self._build_plan_status_provider(chat_id, user_id, session_id)
+
+        def queue_provider():
+            count_queue = getattr(self.openai, "count_steering_messages", None)
+            queue = getattr(self, "_fallback_steering_queue", None)
+            count = count_queue(chat_id) if callable(count_queue) else (queue.count(chat_id) if queue else 0)
+            buffer_data = getattr(self, "message_buffer", {}).get(chat_id, {})
+            return count + len(buffer_data.get("messages", [])) + buffer_data.get("pending_count", 0)
+
         return BusyStatusMessage(
             update,
             context,
             localized_text("busy_status_preparing", self.config['bot_language']),
             config=self.config,
             plan_provider=plan_provider,
-            interval=plan_interval,
+            queue_provider=queue_provider,
+            tool_active_provider=lambda: self._is_active_turn_in_tool_step(chat_id),
+            interval=min(plan_interval, 5.0),
             stop_callback_data=stop_callback_data,
         )
 
@@ -1221,7 +1231,10 @@ class ChatGPTTelegramBot(
         if not await self._ensure_allowed(update, context):
             return
         commands = self.group_commands if is_group_chat(update) else self.commands
-        commands_description = [f'/{command.command} - {command.description}' for command in commands]
+        commands_description = [
+            f'/{command.command} - {localized_text(command.command + "_description", self.config["bot_language"])}'
+            for command in commands
+        ]
         bot_language = self.config['bot_language']
         user_id = getattr(getattr(update, 'effective_user', None), 'id', None)
         plugin_help_text = self._plugin_help_text(user_id)
@@ -1241,7 +1254,8 @@ class ChatGPTTelegramBot(
         message = require_message(update)
         if message is None:
             return
-        await message.reply_text(help_text, disable_web_page_preview=True)
+        for chunk in split_into_chunks(help_text):
+            await message.reply_text(chunk, disable_web_page_preview=True)
 
     def _plugin_help_text(self, user_id: int | None) -> str:
         plugin_manager = getattr(self.openai, 'plugin_manager', None)
@@ -3006,6 +3020,7 @@ class ChatGPTTelegramBot(
                     update=update,
                     context=context,
                     message_id=message_id,
+                    session_id=active_session_id,
                 ))
 
                 # Запускаем таймер обработки буфера, если он не запущен
@@ -3043,6 +3058,7 @@ class ChatGPTTelegramBot(
                         update=update,
                         context=context,
                         message_id=message_id,
+                        session_id=active_session_id,
                     ))
                     if buffer_data['timer'] is None or buffer_data['timer'].done():
                         buffer_data['timer'] = self._track_task(
@@ -4735,6 +4751,8 @@ class ChatGPTTelegramBot(
             # Get all buffer timers
             async with self.buffer_lock:
                 for buffer_data in self.message_buffer.values():
+                    for message in buffer_data.get('messages', []):
+                        self._release_buffered_session(message)
                     if buffer_data.get('timer'):
                         tasks.add(buffer_data['timer'])
 

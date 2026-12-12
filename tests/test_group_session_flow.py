@@ -196,6 +196,7 @@ def _make_openai(db):
         reset_chat_history=AsyncMock(),
         plugin_manager=plugin_manager,
         history_snapshot=history_snapshot,
+        history_session_id=lambda chat_id: loaded_conversation_sessions.get(chat_id),
         load_session=load_session,
         replace_system_message=replace_system_message,
     )
@@ -604,3 +605,76 @@ async def test_private_session_switch_keeps_user_id_conversation_key():
     bot.db.switch_active_session.assert_called_once_with(42, "session-2")
     bot.db.get_conversation_context.assert_called_once_with(42, "session-2")
     assert bot.openai.conversations[42] == [{"role": "user", "content": "group history"}]
+
+
+@pytest.mark.asyncio
+async def test_mode_change_does_not_copy_cached_history_from_another_session():
+    bot = _make_bot(active_sessions=[{"session_id": "session-new", "is_active": True}])
+    bot.openai.load_session(-100123, "session-old", [{"role": "user", "content": "old history"}])
+    bot.openai.history_session_id = lambda chat_id: bot.openai.loaded_conversation_sessions.get(chat_id)
+    await bot.handle_prompt_selection(_group_update("prompt:assistant"), _make_context())
+    assert bot.openai.conversations[-100123][-1]["content"] == "group history"
+
+
+@pytest.mark.asyncio
+async def test_mode_change_preserves_warm_history_of_active_session():
+    bot = _make_bot(active_sessions=[{"session_id": "session-new", "is_active": True}])
+    bot.openai.load_session(-100123, "session-new", [{"role": "user", "content": "warm history"}])
+    bot.openai.history_session_id = lambda chat_id: bot.openai.loaded_conversation_sessions.get(chat_id)
+    await bot.handle_prompt_selection(_group_update("prompt:assistant"), _make_context())
+    assert bot.openai.conversations[-100123][-1]["content"] == "warm history"
+    bot.db.get_conversation_context.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_session_preview_keeps_recent_messages_within_telegram_limit():
+    bot = _make_bot()
+    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "Test", "message_count": 100, "created_at": "today"})
+    bot.db.get_conversation_context.return_value = ({"messages": [
+        {"role": "user", "content": f"message {i} " + "😀" * 180} for i in range(100)
+    ]}, "HTML", 0.1, 80, "session-1")
+    update = _group_update("session:preview:session-1")
+    await bot.handle_session_callback(update, _make_context())
+    text = update.callback_query.edit_message_text.call_args.args[0]
+    assert len(text.encode("utf-16-le")) // 2 <= 4096
+    assert "message 99" in text
+    assert "message 0 " not in text
+    assert "session_preview_hidden_messages" in text or "Hidden messages" in text
+
+
+@pytest.mark.asyncio
+async def test_reset_menu_keeps_steering_queue():
+    bot = _make_bot()
+    bot.openai.clear_steering_messages = MagicMock()
+    update = _group_update("session:back")
+    update.callback_query = None
+    update.message = update.effective_message
+    update.message.is_topic_message = False
+    await ChatGPTTelegramBot.reset(bot, update, _make_context())
+    bot.openai.clear_steering_messages.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_session_menu_pages_and_marks_active_session():
+    sessions = [{"session_id": str(i), "session_name": f"Session {i}",
+                 "is_active": i == 11, "message_count": 0} for i in range(12)]
+    sessions[11]["session_name"] = "Active " + "x" * 100
+    bot = _make_bot(active_sessions=sessions)
+    bot.openai.get_current_model_async = AsyncMock(return_value="model")
+    bot.reset = ChatGPTTelegramBot.reset.__get__(bot)
+    first = _group_update("session:back")
+    await bot.handle_session_callback(first, _make_context())
+    markup = first.callback_query.edit_message_text.call_args.kwargs["reply_markup"]
+    callbacks = [button.callback_data for row in markup.inline_keyboard for button in row]
+    assert "session:page:1" in callbacks
+    preview = next(button for row in markup.inline_keyboard for button in row if button.callback_data == "session:preview:11")
+    assert "Active " in preview.text and preview.text.endswith("…")
+    assert len(preview.text) < 100
+    assert "session:switch:10" not in callbacks
+    second = _group_update("session:page:1")
+    await bot.handle_session_callback(second, _make_context())
+    markup = second.callback_query.edit_message_text.call_args.kwargs["reply_markup"]
+    buttons = [button for row in markup.inline_keyboard for button in row]
+    assert any(button.callback_data == "session:page:0" for button in buttons)
+    assert any(button.callback_data == "session:preview:11" and "Active " in button.text for button in buttons)
+    assert any(button.callback_data == "session:switch:11" and button.text.startswith("✓ ") for button in buttons)

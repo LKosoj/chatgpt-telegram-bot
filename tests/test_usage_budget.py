@@ -202,3 +202,30 @@ async def test_check_allowed_and_within_budget_resolves_same_user_as_budget_user
         f"User {expected_name} (id: {expected_id}) is not allowed" in record.message
         for record in caplog.records
     )
+
+@pytest.mark.parametrize('async_path', [False, True])
+async def test_guest_budget_applies_with_unlimited_user_budgets(async_path):
+    tracker = SimpleNamespace(get_current_cost=lambda: {'cost_month': 5})
+    async def cost():
+        return {'cost_month': 5}
+    tracker.get_current_cost_async = cost
+    usage = {99: tracker, 'guests': tracker}
+    user = SimpleNamespace(id=99, name='guest')
+    update = SimpleNamespace(message=SimpleNamespace(from_user=user), callback_query=None, inline_query=None, effective_user=user)
+    config = {'admin_user_ids': '-', 'allowed_user_ids': '42', 'user_budgets': '*', 'budget_period': 'monthly', 'guest_budget': 5}
+    result = await utils.get_remaining_budget_async(config, usage, update) if async_path else get_remaining_budget(config, usage, update)
+    assert result == 0
+
+@pytest.mark.parametrize('allowed,admin,guest', [('42', '99', False), ('*', '-', False), ('42', '-', True)])
+@pytest.mark.parametrize('async_path', [False, True])
+async def test_guest_charging_matches_access(allowed, admin, guest, async_path):
+    usage = {99: object(), 'guests': object()}
+    config = {'allowed_user_ids': allowed, 'admin_user_ids': admin}
+    calls = []
+    async def charge(tracker):
+        calls.append(tracker)
+    if async_path:
+        await _charge_user_and_guest_async(usage, config, 99, charge)
+    else:
+        _charge_user_and_guest(usage, config, 99, calls.append)
+    assert calls == ([usage[99], usage['guests']] if guest else [usage[99]])

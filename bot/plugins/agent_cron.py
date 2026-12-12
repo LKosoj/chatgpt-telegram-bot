@@ -567,7 +567,7 @@ class AgentCronPlugin(Plugin):
         job = await self.db_handle.fetch_one(
             "SELECT * FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
         )
-        if not job:
+        if not job or int(job.get("user_id", -1)) != user_id or int(job.get("chat_id", -1)) != chat_id:
             await message.reply_text("Cron job not found.")
             return
         if action == "pause":
@@ -746,7 +746,7 @@ class AgentCronPlugin(Plugin):
                 return
             job = live
             job["status"] = "active"
-            job["last_finished_at"] = datetime.now().isoformat(timespec="seconds")
+            job["last_finished_at"] = datetime.now().isoformat(timespec="microseconds")
             job["last_error"] = ""
             job["last_tokens"] = total_tokens
             if not manual:
@@ -767,8 +767,15 @@ class AgentCronPlugin(Plugin):
                     user_id=job.get("user_id"),
                     storage_root=getattr(self, "storage_root", None),
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("Failed to deliver response for completed agent cron job %s", job_id)
+                try:
+                    await self.db_handle.execute(
+                        "UPDATE agent_cron_jobs SET status = ?, last_error = ? WHERE id = ? AND status = 'active' AND last_finished_at = ?",
+                        ("delivery_failed", str(exc), job_id, job["last_finished_at"]),
+                    )
+                except Exception:
+                    logger.exception("Failed to save delivery status for agent cron job %s", job_id)
         except Exception as exc:
             logger.exception("Agent cron job %s failed", job_id)
             live = await self.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job_id,))
@@ -1003,6 +1010,10 @@ class AgentCronPlugin(Plugin):
             job_id = str(job["id"])
             is_paused = bool(job.get("paused"))
             status = "paused" if is_paused else str(job.get("status") or "active")
+            if job.get("status") == "delivery_failed":
+                status = ("paused · " if is_paused else "") + self._t(
+                    "cron_ui_delivery_failed", "Completed, reply not delivered"
+                )
             schedule = str(job.get("schedule") or "").strip()
             next_run = str(job.get("next_run_at") or "").strip()
             meta = f"{schedule} · next {next_run}" if (schedule and next_run) else (schedule or next_run)
@@ -1053,6 +1064,10 @@ class AgentCronPlugin(Plugin):
             is_paused = bool(job.get("paused"))
             icon = "⏸️" if is_paused else "▶️"
             state = "paused" if is_paused else job.get("status", "active")
+            if job.get("status") == "delivery_failed":
+                state = ("paused · " if is_paused else "") + self._t(
+                    "cron_ui_delivery_failed", "Completed, reply not delivered"
+                )
             lines.append(f"{idx}. {icon} `{job['id']}` {state}; next: {job.get('next_run_at') or '-'}; {prompt}")
         return "\n".join(lines)
 

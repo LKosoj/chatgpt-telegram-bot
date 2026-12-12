@@ -9,7 +9,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from ..conversation_key import get_conversation_key
-from ..session_activity import forget_session, protected_session_ids, remember_session
+from ..session_activity import forget_session, protected_session_ids, remember_session, session_activity_lock
 from ..steering import SteeringMessage, SteeringMode, SteeringQueue
 from ..utils import is_group_chat, log_exception_shape
 
@@ -127,14 +127,30 @@ class MessageBufferMixin:
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
         message_id: int,
+        session_id: str | None = None,
     ) -> dict:
+        self._remember_inflight_session(get_conversation_key(update), session_id)
         return {
+            "_session_protected": True,
             "text": prompt,
             "update": update,
             "context": context,
             "message_id": message_id,
+            "session_id": session_id,
             "message_timestamp": self._message_timestamp(update),
         }
+
+    def _release_buffered_session(self, message: dict) -> None:
+        if message.pop("_session_protected", False):
+            self._forget_inflight_session(get_conversation_key(message["update"]), message.get("session_id"))
+
+    def _steering_buffer_payload(self, item) -> dict:
+        payload = self._buffer_message_payload(
+            prompt=item.raw_text, update=item.update, context=item.context,
+            message_id=item.message_id, session_id=item.session_id,
+        )
+        payload["message_timestamp"] = item.message_timestamp
+        return payload
 
     def _ensure_buffer_wakeup_event(self) -> asyncio.Event:
         event = getattr(self, "_buffer_wakeup_event", None)
@@ -268,21 +284,20 @@ class MessageBufferMixin:
         return []
 
     async def _flush_steering_to_buffer(self, chat_id: int) -> None:
-        items = self._drain_steering_messages(chat_id)
-        if not items:
+        openai = getattr(self, "openai", None)
+        drain = getattr(openai, "drain_steering_messages", None)
+        count = getattr(openai, "count_steering_messages", None)
+        fallback = getattr(self, "_fallback_steering_queue", None)
+        if fallback is None and (not callable(drain) or (callable(count) and count(chat_id) == 0)):
             return
         async with self.buffer_lock:
-            buffer_data = self._ensure_message_buffer(chat_id)
-            for item in items:
-                buffer_data["messages"].append(
-                    {
-                        "text": item.raw_text,
-                        "update": item.update,
-                        "context": item.context,
-                        "message_id": item.message_id,
-                        "message_timestamp": item.message_timestamp,
-                    }
-                )
+            with session_activity_lock:
+                items = self._drain_steering_messages(chat_id)
+                if not items:
+                    return
+                buffer_data = self._ensure_message_buffer(chat_id)
+                for item in items:
+                    buffer_data["messages"].append(self._steering_buffer_payload(item))
             if not buffer_data["processing"] and self._buffer_timer_idle(buffer_data["timer"]):
                 buffer_data["timer"] = self._track_task(
                     self._delayed_process_buffer(chat_id),
@@ -368,6 +383,7 @@ class MessageBufferMixin:
                 started_processing = True
                 messages = buffer_data["messages"]
                 buffer_data["messages"] = []
+                buffer_data["pending_count"] = len(messages)
 
             if not messages:
                 return
@@ -391,7 +407,7 @@ class MessageBufferMixin:
 
                 for msg in user_msg_list[1:]:
                     time_diff = msg["message_timestamp"] - current_group[-1]["message_timestamp"]
-                    if time_diff <= self.buffer_timeout:
+                    if time_diff <= self.buffer_timeout and msg.get("session_id") == current_group[-1].get("session_id"):
                         current_group.append(msg)
                     else:
                         combined_messages.append(current_group)
@@ -407,15 +423,20 @@ class MessageBufferMixin:
 
                     try:
                         await self._wait_until_conversation_idle(first_msg["update"])
+                        buffer_data["pending_count"] -= len(msg_group)
                         await self.process_message(
                             combined_text,
                             first_msg["update"],
                             first_msg["context"],
                             request_started_at=first_msg["message_timestamp"],
+                            session_id=first_msg.get("session_id"),
                         )
                     except Exception as e:
                         logger.error("Error processing buffered message error=%s", log_exception_shape(e))
                         continue
+                    finally:
+                        for msg in msg_group:
+                            self._release_buffered_session(msg)
 
                     await asyncio.sleep(0.1)  # Prevent flooding
 
@@ -424,21 +445,17 @@ class MessageBufferMixin:
         finally:
             # Reset processing flag
             if started_processing:
+                for msg in messages:
+                    self._release_buffered_session(msg)
                 async with self.buffer_lock:
                     if chat_id in self.message_buffer:
                         buffer_data = self.message_buffer[chat_id]
-                        leftover_steering = self._drain_steering_messages(chat_id)
-                        for item in leftover_steering:
-                            buffer_data["messages"].append(
-                                {
-                                    "text": item.raw_text,
-                                    "update": item.update,
-                                    "context": item.context,
-                                    "message_id": item.message_id,
-                                    "message_timestamp": item.message_timestamp,
-                                }
-                            )
+                        with session_activity_lock:
+                            leftover_steering = self._drain_steering_messages(chat_id)
+                            for item in leftover_steering:
+                                buffer_data["messages"].append(self._steering_buffer_payload(item))
                         buffer_data["processing"] = False
+                        buffer_data["pending_count"] = 0
                         if buffer_data["messages"] and self._buffer_timer_idle(buffer_data["timer"]):
                             buffer_data["timer"] = self._track_task(
                                 self._delayed_process_buffer(chat_id),

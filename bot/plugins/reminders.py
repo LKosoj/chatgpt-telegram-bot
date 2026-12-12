@@ -266,6 +266,18 @@ class RemindersPlugin(Plugin):
 
         return InlineKeyboardMarkup(keyboard)
 
+    async def _list_for_chat(self, user_id, chat_id, limit=None):
+        query = "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent'"
+        args = (str(user_id),)
+        if str(chat_id).startswith("-"):
+            query += " AND target_chat_id = ?"
+            args += (str(chat_id),)
+        query += " ORDER BY created_at ASC"
+        if limit is not None:
+            query += " LIMIT ?"
+            args += (limit,)
+        return await self.db_handle.fetch_all(query, args)
+
     async def handle_prompt_constructor(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Обработчик для конструктора промптов"""
         message = update.message
@@ -273,9 +285,7 @@ class RemindersPlugin(Plugin):
             return
         assert update.effective_user is not None
         user_id = str(update.effective_user.id)
-        rows = await self.db_handle.fetch_all(
-            "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent' ORDER BY created_at ASC", (user_id,)
-        )
+        rows = await self._list_for_chat(user_id, update.effective_chat.id)
 
         if not rows:
             await message.reply_text(
@@ -710,9 +720,7 @@ class RemindersPlugin(Plugin):
             }
 
         elif function_name == "list_reminders":
-            rows = await self.db_handle.fetch_all(
-                "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent' ORDER BY created_at ASC", (owner_id,)
-            )
+            rows = await self._list_for_chat(owner_id, raw_chat_id)
             if not rows:
                 value = self.t("reminders_none")
             else:
@@ -781,7 +789,8 @@ class RemindersPlugin(Plugin):
 
                 # Проверяем существование напоминания
                 row = await self.db_handle.fetch_one(
-                    "SELECT * FROM reminders WHERE owner_id = ? AND id = ?", (user_id, reminder_id)
+                    "SELECT * FROM reminders WHERE owner_id = ? AND id = ? AND (? NOT LIKE '-%' OR target_chat_id = ?)",
+                    (user_id, reminder_id, str(update.effective_chat.id), str(update.effective_chat.id))
                 )
                 if row is not None:
                     reminder_time = datetime.fromisoformat(row['time'])
@@ -811,7 +820,8 @@ class RemindersPlugin(Plugin):
 
                 # Проверяем существование напоминания
                 existing = await self.db_handle.fetch_one(
-                    "SELECT id FROM reminders WHERE owner_id = ? AND id = ?", (user_id, reminder_id)
+                    "SELECT id FROM reminders WHERE owner_id = ? AND id = ? AND (? NOT LIKE '-%' OR target_chat_id = ?)",
+                    (user_id, reminder_id, str(update.effective_chat.id), str(update.effective_chat.id))
                 )
                 if existing is not None:
                     # Удаляем напоминание
@@ -820,10 +830,7 @@ class RemindersPlugin(Plugin):
                     )
 
                     # Обновляем сообщение со списком напоминаний
-                    rows = await self.db_handle.fetch_all(
-                        "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent' ORDER BY created_at ASC",
-                        (user_id,)
-                    )
+                    rows = await self._list_for_chat(user_id, update.effective_chat.id)
                     if rows:
                         await query.edit_message_text(
                             text=self.t("reminders_title"),
@@ -852,7 +859,7 @@ class RemindersPlugin(Plugin):
         if slot != "tasks_dashboard" or self.db_handle is None:
             return None
         scope = getattr(payload, "scope", "user")
-        if scope == "all":
+        if scope == "all" and not str(getattr(payload, "chat_id", "")).startswith("-"):
             rows = await self.db_handle.fetch_all(
                 "SELECT * FROM reminders WHERE status != 'sent' ORDER BY created_at ASC LIMIT 25",
                 (),
@@ -861,10 +868,7 @@ class RemindersPlugin(Plugin):
             user_id = str(getattr(payload, "user_id", ""))
             if not user_id:
                 return []
-            rows = await self.db_handle.fetch_all(
-                "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent' ORDER BY created_at ASC LIMIT 25",
-                (user_id,),
-            )
+            rows = await self._list_for_chat(user_id, getattr(payload, "chat_id", None), limit=25)
         delete_label = self.t("reminders_delete_button")
         if delete_label == "reminders_delete_button":
             delete_label = "🗑 Delete"

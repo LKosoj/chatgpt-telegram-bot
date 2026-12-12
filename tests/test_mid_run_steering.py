@@ -13,6 +13,17 @@ from bot.steering import SteeringMessage, SteeringQueue
 from bot.telegram_bot import ChatGPTTelegramBot
 
 
+@pytest.fixture(autouse=True)
+def restore_session_activity():
+    from bot.session_activity import _active_sessions, session_activity_lock
+    with session_activity_lock:
+        before = _active_sessions.copy()
+    yield
+    with session_activity_lock:
+        _active_sessions.clear()
+        _active_sessions.update(before)
+
+
 # ---------------------------------------------------------------------------
 # Minimal fakes
 # ---------------------------------------------------------------------------
@@ -653,6 +664,7 @@ async def test_process_buffer_flushes_steering_arriving_during_sleep_gap(monkeyp
     assert bot.message_buffer[1234]["processing"] is False
     assert len(bot.message_buffer[1234]["messages"]) == 1
     assert bot.message_buffer[1234]["messages"][0]["text"] == "late steering"
+    assert bot.message_buffer[1234]["messages"][0]["session_id"] == "session-1"
     assert scheduled == ["message_buffer_1234"]
     assert bot.openai.drain_steering_messages(1234) == []
 
@@ -2146,3 +2158,83 @@ async def test_side_task_files_are_delivered_as_session_files_and_referenced_in_
     bot.openai.record_plugin_exchange.assert_awaited_once_with(
         1234, "сделай отчёт сабагентом", "Отчёт готов.\n\n[report.csv: F3]", session_id="session-1",
     )
+
+@pytest.mark.asyncio
+async def test_buffer_keeps_sessions_separate_and_combines_same_session():
+    bot = _make_bot()
+    bot.buffer_timeout = 1
+    bot.process_message = AsyncMock()
+    messages = []
+    for i, (text, session) in enumerate([('one', 'a'), ('two', 'a'), ('three', 'b'), ('four', 'a')]):
+        update = FakeUpdate(FakeMessage(message_id=i + 1, text=text, timestamp=1000 + i * 0.1))
+        messages.append({'text': text, 'update': update, 'context': _make_context(), 'message_id': i + 1,
+                         'message_timestamp': 1000 + i * 0.1, 'session_id': session})
+    bot.message_buffer[1234] = {'messages': messages, 'processing': False, 'timer': None}
+    await bot.process_buffer(1234)
+    assert [(call.args[0], call.kwargs['session_id']) for call in bot.process_message.await_args_list] == [('one two', 'a'), ('three', 'b'), ('four', 'a')]
+
+@pytest.mark.asyncio
+async def test_prompt_pins_session_when_message_enters_buffer():
+    bot = _make_bot()
+    def no_timer(coro, name=None):
+        coro.close()
+        return SimpleNamespace(done=lambda: False)
+    bot._track_task = no_timer
+    bot.db.get_active_session_id_async.side_effect = ['a', 'b']
+    await bot.prompt(FakeUpdate(FakeMessage(text='one')), _make_context())
+    await bot.prompt(FakeUpdate(FakeMessage(text='two')), _make_context())
+    assert [item['session_id'] for item in bot.message_buffer[1234]['messages']] == ['a', 'b']
+    for item in bot.message_buffer[1234]['messages']:
+        bot._release_buffered_session(item)
+
+@pytest.mark.asyncio
+async def test_buffer_protects_session_while_waiting_and_releases_on_cancel():
+    from bot.session_activity import protected_session_ids
+    bot = _make_bot()
+    bot.db.get_active_session_id_async.return_value = 'protected-cancel'
+    def no_timer(coro, name=None):
+        coro.close()
+        return SimpleNamespace(done=lambda: False)
+    bot._track_task = no_timer
+    await bot.prompt(FakeUpdate(FakeMessage(text='one')), _make_context())
+    await bot.prompt(FakeUpdate(FakeMessage(text='two')), _make_context())
+    assert 'protected-cancel' in protected_session_ids(42)
+    entered = asyncio.Event()
+    async def wait(_update):
+        entered.set()
+        await asyncio.Event().wait()
+    bot._wait_until_conversation_idle = wait
+    task = asyncio.create_task(bot.process_buffer(1234))
+    await entered.wait()
+    assert bot.message_buffer[1234]['pending_count'] == 2
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert 'protected-cancel' not in protected_session_ids(42)
+
+@pytest.mark.asyncio
+async def test_reset_preserves_real_queued_message_and_processes_it_once():
+    from bot.session_activity import _active_sessions, protected_session_ids
+    bot = _make_menu_bot()
+    helper = object.__new__(OpenAIHelper)
+    helper.config = {}
+    bot.openai = helper
+    update = FakeUpdate(FakeMessage(chat_id=42, user_id=42, text='queued'))
+    bot._enqueue_steering_message(chat_id=42, text='queued', raw_text='queued', user_id=42,
+                                  session_id='queued-reset', update=update, context=_make_context(),
+                                  message_id=1)
+    assert _active_sessions[42, 'queued-reset'] == 1
+    reset_update = _menu_update('session:back')
+    reset_update.callback_query = None
+    reset_update.message = reset_update.effective_message
+    reset_update.message.is_topic_message = False
+    await ChatGPTTelegramBot.reset(bot, reset_update, _make_context())
+    assert helper.count_steering_messages(42) == 1
+    await bot._flush_steering_to_buffer(42)
+    assert _active_sessions[42, 'queued-reset'] == 1
+    bot.process_message = AsyncMock()
+    await bot.process_buffer(42)
+    bot.process_message.assert_awaited_once()
+    assert bot.process_message.await_args.kwargs['session_id'] == 'queued-reset'
+    assert helper.count_steering_messages(42) == 0
+    assert 'queued-reset' not in protected_session_ids(42)

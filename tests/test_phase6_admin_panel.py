@@ -433,3 +433,12 @@ async def test_admin_close_swallows_bad_request_on_fallback_markup_edit(tmp_path
     close_upd.callback_query.answer.assert_awaited_once()
     close_upd.callback_query.message.delete.assert_awaited_once()
     close_upd.callback_query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+@pytest.mark.asyncio
+async def test_admin_group_tasks_passes_chat_id(tmp_path):
+    pm = SimpleNamespace(get_status_summary=lambda: {}, collect_objects=AsyncMock(return_value=[]))
+    bot = _DummyAdminBot(config={'admin_user_ids': '1001', 'bot_language': 'en'}, plugin_manager=pm)
+    update = _make_callback_update(1001, 'admin_ui:tasks')
+    update.effective_chat = SimpleNamespace(id=-100, type='supergroup')
+    await bot.handle_admin_callback(update, None)
+    assert pm.collect_objects.await_args.args[1].chat_id == -100

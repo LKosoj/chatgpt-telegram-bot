@@ -81,7 +81,7 @@ def test_build_busy_status_without_agent_tools_plugin():
     assert status.context is context
     assert status.config is bot.config
     assert status.plan_provider is None
-    assert status.interval == 30.0
+    assert status.interval == 5.0
 
 
 def test_build_busy_status_with_agent_tools_plugin_uses_plan_provider():
@@ -111,3 +111,17 @@ async def test_all_three_call_sites_agree_via_shared_builder(monkeypatch):
     source = inspect.getsource(telegram_bot)
     assert source.count("BusyStatusMessage(") == 1
     assert source.count("self._build_busy_status(") == 3
+
+
+def test_busy_status_counts_queued_and_buffered_messages():
+    from bot.steering import SteeringMessage, SteeringQueue
+    bot = _make_bot()
+    queue = SteeringQueue()
+    bot.openai.count_steering_messages = queue.count
+    bot.message_buffer = {1: {'messages': [{}], 'pending_count': 2}}
+    status = bot._build_busy_status(SimpleNamespace(), SimpleNamespace(), chat_id=1, user_id=2)
+    assert status.queue_provider() == 3
+    queue.enqueue(1, SteeringMessage(text='hi', raw_text='hi', chat_id=1))
+    assert status.queue_provider() == 4
+    queue.drain(1)
+    assert status.queue_provider() == 3

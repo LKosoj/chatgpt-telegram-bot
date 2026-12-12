@@ -26,6 +26,7 @@ def make_update(text, *, callback=True):
         message=message,
         effective_message=message,
         effective_user=user,
+        effective_chat=message.chat,
         callback_query=SimpleNamespace(from_user=user, message=message) if callback else None,
     )
 

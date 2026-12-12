@@ -100,7 +100,7 @@ async def test_prompt_constructor_and_delete_callback_agree_on_keyboard(reminder
     )
 
     message = FakeMessage(user_id=42)
-    await plugin_a.handle_prompt_constructor(SimpleNamespace(message=message, effective_user=message.from_user), context=None)
+    await plugin_a.handle_prompt_constructor(SimpleNamespace(message=message, effective_user=message.from_user, effective_chat=SimpleNamespace(id=42)), context=None)
     keyboard_from_list = _button_texts(message.replies[0]["reply_markup"])
 
     # Scenario B: r1, r2, r3 exist for a different owner; delete r3 via the
@@ -116,7 +116,7 @@ async def test_prompt_constructor_and_delete_callback_agree_on_keyboard(reminder
     )
 
     query = FakeQuery(user_id=43, data="reminder:delete:r3b")
-    await plugin_b.handle_reminder_callback(SimpleNamespace(callback_query=query), context=None)
+    await plugin_b.handle_reminder_callback(SimpleNamespace(callback_query=query, effective_chat=SimpleNamespace(id=43)), context=None)
     keyboard_after_delete = _button_texts(query.edits[0]["reply_markup"])
 
     assert keyboard_from_list == keyboard_after_delete

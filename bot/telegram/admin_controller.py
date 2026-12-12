@@ -190,7 +190,7 @@ class AdminPanelMixin:
             lines.append("<i>Нет данных по расходам за этот месяц / No spend data for this month.</i>")
         return _truncate_html_lines(lines)
 
-    async def _render_admin_tasks_tab(self, user_id: int | None) -> str:
+    async def _render_admin_tasks_tab(self, user_id: int | None, chat_id: int = 0) -> str:
         plugin_manager = self._admin_plugin_manager()
         lines = [
             "<b>🛠 Панель администратора — ⚙️ Задачи / Tasks</b>",
@@ -230,7 +230,7 @@ class AdminPanelMixin:
                 bot_language = str(config.get("bot_language", "en"))
                 payload = TasksDashboardPayload(
                     user_id=int(user_id or 0),
-                    chat_id=0,
+                    chat_id=chat_id,
                     bot_language=bot_language,
                     is_admin=True,
                     scope="all",
@@ -289,10 +289,10 @@ class AdminPanelMixin:
 
         return _truncate_html_lines(lines)
 
-    async def _render_admin_tab(self, tab: str, user_id: int | None) -> tuple[str, InlineKeyboardMarkup]:
+    async def _render_admin_tab(self, tab: str, user_id: int | None, chat_id: int = 0) -> tuple[str, InlineKeyboardMarkup]:
         normalized_tab = tab if tab in ADMIN_TABS else "spend"
         if normalized_tab == "tasks":
-            text = await self._render_admin_tasks_tab(user_id)
+            text = await self._render_admin_tasks_tab(user_id, chat_id)
         elif normalized_tab == "plugins":
             text = await self._render_admin_plugins_tab()
         else:
@@ -356,7 +356,9 @@ class AdminPanelMixin:
             tab = "spend"
 
         user_id = getattr(getattr(update, "effective_user", None), "id", None)
-        text, reply_markup = await self._render_admin_tab(tab, user_id)
+        chat = getattr(update, "effective_chat", None)
+        chat_id = getattr(chat, "id", 0) if getattr(chat, "type", None) in ("group", "supergroup") else 0
+        text, reply_markup = await self._render_admin_tab(tab, user_id, chat_id)
         await query.answer()
         try:
             await query.edit_message_text(

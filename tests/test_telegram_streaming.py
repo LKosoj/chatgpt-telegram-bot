@@ -2357,3 +2357,33 @@ async def test_vision_non_stream_failure_reports_error_and_records_zero_tokens(
     calls = _non_busy_reply_calls(message)
     assert any("boom" in call["text"] for call in calls), calls
     assert sum(bot.usage[42].usage["usage_history"]["vision_tokens"].values()) == 0
+
+@pytest.mark.asyncio
+async def test_help_commands_follow_user_language():
+    from bot.i18n import localized_text, reset_current_language, set_current_language
+
+    bot = _make_bot(chunks=[], conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"))
+    bot.commands = [SimpleNamespace(command="help", description="Show help")]
+    bot.group_commands = []
+    message = FakeMessage()
+    token = set_current_language("ru")
+    try:
+        await bot.help(FakeUpdate(message), None)
+        assert localized_text("help_description", "ru") in message.reply_text_calls[0]["text"]
+        set_current_language("en")
+        await bot.help(FakeUpdate(message), None)
+        assert localized_text("help_description", "en") in message.reply_text_calls[-1]["text"]
+    finally:
+        reset_current_language(token)
+
+
+@pytest.mark.asyncio
+async def test_help_splits_long_output():
+    bot = _make_bot(chunks=[], conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"))
+    bot.commands = []
+    bot.group_commands = []
+    bot.openai.plugin_manager.plugin_help_texts = [{"plugin_name": "text_document_qa", "text": "x" * 9000}]
+    message = FakeMessage()
+    await bot.help(FakeUpdate(message), None)
+    assert len(message.reply_text_calls) > 1
+    assert all(len(call["text"].encode("utf-16-le")) // 2 <= 4096 for call in message.reply_text_calls)

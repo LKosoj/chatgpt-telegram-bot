@@ -751,7 +751,7 @@ async def test_reminder_callback_truncates_alert_and_swallows_edit_error_after_d
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
     )
-    await plugin.handle_reminder_callback(SimpleNamespace(callback_query=view_query), context=None)
+    await plugin.handle_reminder_callback(SimpleNamespace(callback_query=view_query, effective_chat=SimpleNamespace(id=42)), context=None)
     view_query.answer.assert_awaited_once()
     alert_text = view_query.answer.call_args.kwargs["text"]
     assert len(alert_text) == 200
@@ -767,3 +767,60 @@ async def test_reminder_callback_truncates_alert_and_swallows_edit_error_after_d
     )
     await plugin.handle_reminder_callback(SimpleNamespace(callback_query=close_query), context=None)
 
+
+@pytest.mark.asyncio
+async def test_group_list_only_current_group_and_owner(tmp_path, reminders_db):
+    plugin = _make_plugin(tmp_path, reminders_db)
+    for rid, owner, chat in [('own', '42', '-100'), ('other_chat', '42', '-200'), ('private', '42', '42'), ('other_user', '43', '-100')]:
+        await _insert_reminder(plugin.db_handle, id=rid, owner_id=owner, target_chat_id=chat, message=rid)
+    with patch.object(plugin, 't', side_effect=lambda key, **kw: key):
+        result = await plugin.execute('list_reminders', None, user_id=42, chat_id=-100)
+        private = await plugin.execute('list_reminders', None, user_id=42, chat_id=42)
+    value = result['direct_result']['value']
+    assert 'own' in value and 'other_chat' not in value and 'private' not in value and 'other_user' not in value
+    assert 'other_chat' in private['direct_result']['value']
+
+@pytest.mark.asyncio
+async def test_group_command_and_callbacks_only_show_current_group(tmp_path, reminders_db):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    plugin = _make_plugin(tmp_path, reminders_db)
+    for rid, owner, chat in [('own', '42', '-100'), ('other', '42', '-200'), ('theirs', '43', '-100')]:
+        await _insert_reminder(plugin.db_handle, id=rid, owner_id=owner, target_chat_id=chat, message=rid)
+    message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(message=message, effective_user=SimpleNamespace(id=42), effective_chat=SimpleNamespace(id=-100))
+    with patch.object(plugin, 't', side_effect=lambda key, **kw: key):
+        await plugin.handle_prompt_constructor(update, None)
+        keyboard = message.reply_text.await_args.kwargs['reply_markup'].inline_keyboard
+        assert 'own' in str(keyboard) and 'other' not in str(keyboard) and 'theirs' not in str(keyboard)
+        query = SimpleNamespace(data='reminder:view:other', from_user=SimpleNamespace(id=42), answer=AsyncMock(), edit_message_text=AsyncMock())
+        update.callback_query = query
+        await plugin.handle_reminder_callback(update, None)
+        assert query.answer.await_args.args[0] == 'reminders_not_found'
+        query.data = 'reminder:delete:own'
+        await plugin.handle_reminder_callback(update, None)
+        assert query.edit_message_text.await_args.kwargs['text'] == 'reminders_none'
+
+
+@pytest.mark.asyncio
+async def test_group_tasks_dashboard_only_shows_current_group(tmp_path, reminders_db):
+    from types import SimpleNamespace
+    plugin = _make_plugin(tmp_path, reminders_db)
+    for rid, owner, chat in [('own', '42', '-100'), ('other', '42', '-200'), ('theirs', '43', '-100')]:
+        await _insert_reminder(plugin.db_handle, id=rid, owner_id=owner, target_chat_id=chat)
+    with patch.object(plugin, 't', side_effect=lambda key, **kw: key):
+        items = await plugin.contribute_prompt_fragment('tasks_dashboard', SimpleNamespace(scope='user', user_id=42, chat_id=-100))
+    assert [item.item_id for item in items] == ['own']
+
+@pytest.mark.asyncio
+async def test_admin_group_tasks_dashboard_only_shows_current_users_group(tmp_path, reminders_db):
+    from types import SimpleNamespace
+    plugin = _make_plugin(tmp_path, reminders_db)
+    for rid, owner, chat in [('own', '42', '-100'), ('other', '42', '-200'), ('theirs', '43', '-100'), ('private', '42', '42')]:
+        await _insert_reminder(plugin.db_handle, id=rid, owner_id=owner, target_chat_id=chat)
+    with patch.object(plugin, 't', side_effect=lambda key, **kw: key):
+        group = await plugin.contribute_prompt_fragment('tasks_dashboard', SimpleNamespace(scope='all', user_id=42, chat_id=-100))
+        private = await plugin.contribute_prompt_fragment('tasks_dashboard', SimpleNamespace(scope='all', user_id=42, chat_id=42))
+    assert [item.item_id for item in group] == ['own']
+    assert len(private) == 4

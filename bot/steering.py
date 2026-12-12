@@ -6,6 +6,9 @@ import threading
 import time
 from typing import Any, Literal
 
+from .conversation_key import get_conversation_key
+from .session_activity import forget_session, remember_session, session_activity_lock
+
 SteeringMode = Literal["steer", "queue"]
 
 
@@ -44,7 +47,9 @@ class SteeringQueue:
         return True
 
     def enqueue(self, chat_id: Any, item: SteeringMessage) -> int:
-        with self._lock:
+        with session_activity_lock, self._lock:
+            if item.update is not None:
+                remember_session(get_conversation_key(item.update), item.session_id)
             queue = self._queues.setdefault(chat_id, deque())
             queue.append(item)
             return len(queue)
@@ -56,7 +61,7 @@ class SteeringQueue:
         session_id: str | None = None,
         mode: SteeringMode | None = None,
     ) -> list[SteeringMessage]:
-        with self._lock:
+        with session_activity_lock, self._lock:
             queue = self._queues.get(chat_id)
             if not queue:
                 return []
@@ -65,6 +70,8 @@ class SteeringQueue:
             for item in queue:
                 if self._matches(item, session_id, mode):
                     matched.append(item)
+                    if item.update is not None:
+                        forget_session(get_conversation_key(item.update), item.session_id)
                 else:
                     remaining.append(item)
             if remaining:
@@ -86,9 +93,12 @@ class SteeringQueue:
                 return False
             return any(self._matches(item, session_id, mode) for item in queue)
 
-    def clear(self, chat_id: Any) -> None:
+    def count(self, chat_id: Any) -> int:
         with self._lock:
-            self._queues.pop(chat_id, None)
+            return len(self._queues.get(chat_id, ()))
+
+    def clear(self, chat_id: Any) -> None:
+        self.drain(chat_id)
 
 
 @dataclass(frozen=True)

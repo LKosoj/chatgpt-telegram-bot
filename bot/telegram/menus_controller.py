@@ -44,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 LANGUAGE_MENU_PAGE_SIZE = 10
 SETTINGS_MENU_PAGE_SIZE = 10
+SESSION_MENU_PAGE_SIZE = 10
 SETTINGS_DESCRIPTION_TEXT_MAX_CHARS = 3900
 
 
@@ -925,11 +926,6 @@ class TelegramMenusMixin:
             logger.error("Neither callback_query nor message found in update")
             return
 
-        if not is_callback:
-            clear_steering = getattr(getattr(self, "openai", None), "clear_steering_messages", None)
-            if callable(clear_steering):
-                clear_steering(update.effective_chat.id)
-
         if error:
             # Сброс из-за ошибки
             message_text = localized_text("reset_error", self.config["bot_language"])
@@ -949,13 +945,21 @@ class TelegramMenusMixin:
             conversation_key = get_conversation_key(update)
             # Получаем список сессий текущего conversation key
             sessions = await self._db_call("list_user_sessions", conversation_key)
+            page = 0
+            if is_callback and update.callback_query.data.startswith("session:page:"):
+                try:
+                    page = max(0, int(update.callback_query.data.split(":")[2]))
+                except (IndexError, ValueError):
+                    pass
+            page = min(page, max(0, (len(sessions) - 1) // SESSION_MENU_PAGE_SIZE))
 
             # Создаем клавиатуру с кнопками управления сессиями
             keyboard = []
             active_session = next((s for s in sessions if s["is_active"]), None)
             if active_session:
                 preview_button = InlineKeyboardButton(
-                    localized_text("session_preview_active", self.config["bot_language"]),
+                    f"{localized_text('session_preview_active', self.config['bot_language'])}: "
+                    f"{active_session['session_name'][:30]}{'…' if len(active_session['session_name']) > 30 else ''}",
                     callback_data=f"session:preview:{active_session['session_id']}",
                 )
                 keyboard.append([preview_button])
@@ -972,7 +976,7 @@ class TelegramMenusMixin:
 
             # Если есть существующие сессии, добавляем их в список
             if sessions:
-                for session in sessions:
+                for session in sessions[page * SESSION_MENU_PAGE_SIZE:(page + 1) * SESSION_MENU_PAGE_SIZE]:
                     # Добавляем маркер активной сессии и информацию о режиме
                     session_name = session["session_name"]
 
@@ -999,6 +1003,14 @@ class TelegramMenusMixin:
                             ),
                         ]
                     )
+
+            if len(sessions) > SESSION_MENU_PAGE_SIZE:
+                navigation = []
+                if page > 0:
+                    navigation.append(InlineKeyboardButton("←", callback_data=f"session:page:{page - 1}"))
+                if (page + 1) * SESSION_MENU_PAGE_SIZE < len(sessions):
+                    navigation.append(InlineKeyboardButton("→", callback_data=f"session:page:{page + 1}"))
+                keyboard.append(navigation)
 
             # Добавляем разделитель
             keyboard.append(
@@ -1323,7 +1335,7 @@ class TelegramMenusMixin:
                     mode_data = chat_modes[mode]
                     # Получаем текущий контекст сессии
                     current_context = self.openai.history_snapshot(conversation_key)
-                    if current_context is None:
+                    if current_context is None or self.openai.history_session_id(conversation_key) != session_id:
                         # Cold cache — load from DB to avoid wiping existing history
                         saved_ctx, _, _, _, _ = await self._db_call(
                             "get_conversation_context",
@@ -1797,31 +1809,40 @@ class TelegramMenusMixin:
             context_messages, _, _, _, _ = context_messages
             context_messages = context_messages.get("messages", [])
 
-            # Формируем preview
-            preview_text = (
-                localized_text("session_preview_title", self.config["bot_language"]).format(
-                    session_name=session["session_name"]
-                )
-                + "\n\n"
+            # Оставляем последние реплики, чтобы текст помещался в Telegram.
+            header = localized_text("session_preview_title", self.config["bot_language"]).format(
+                session_name=session["session_name"][:200]
+            ) + "\n\n"
+            footer = "\n" + localized_text("session_preview_total_messages", self.config["bot_language"]).format(
+                count=session["message_count"]
             )
+            footer += "\n" + localized_text("session_preview_created_at", self.config["bot_language"]).format(
+                created_at=session["created_at"]
+            )
+            lines = []
             for msg in context_messages:
-                role = "🤖" if msg.get("role") == "assistant" or msg.get("role") == "system" else "👤"
                 content = msg.get("content")
                 if content is None:
                     continue
                 if isinstance(content, list):
                     content = " ".join(part.get("text", "") for part in content if part.get("type") == "text")
-                if len(content) > 200:
-                    preview_text += f"{role} {content[:200]}...\n"
-                else:
-                    preview_text += f"{role} {content}\n"
-
-            preview_text += "\n" + localized_text("session_preview_total_messages", self.config["bot_language"]).format(
-                count=session["message_count"]
-            )
-            preview_text += "\n" + localized_text("session_preview_created_at", self.config["bot_language"]).format(
-                created_at=session["created_at"]
-            )
+                role = "🤖" if msg.get("role") in {"assistant", "system"} else "👤"
+                lines.append(f"{role} {content[:200]}{'...' if len(content) > 200 else ''}\n")
+            visible = []
+            for line in reversed(lines):
+                hidden = len(lines) - len(visible) - 1
+                hidden_text = (localized_text("session_preview_hidden_messages", self.config["bot_language"]).format(
+                    count=hidden
+                ) + "\n") if hidden else ""
+                candidate = header + hidden_text + line + "".join(visible) + footer
+                if len(candidate.encode("utf-16-le")) // 2 > 4096:
+                    break
+                visible.insert(0, line)
+            hidden = len(lines) - len(visible)
+            hidden_text = (localized_text("session_preview_hidden_messages", self.config["bot_language"]).format(
+                count=hidden
+            ) + "\n") if hidden else ""
+            preview_text = header + hidden_text + "".join(visible) + footer
 
             # Добавляем inline-кнопки для возврата
             keyboard = [
@@ -1934,7 +1955,7 @@ class TelegramMenusMixin:
                 await self._db_call("save_user_model", conversation_key, models[index])
                 await self.reset(update, context)
 
-            elif action == "back":
+            elif action in {"back", "page"}:
                 # Возвращаемся к списку сессий
                 await self.reset(update, context)
 

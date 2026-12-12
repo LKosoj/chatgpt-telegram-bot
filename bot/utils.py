@@ -150,6 +150,8 @@ class BusyStatusMessage:
         config: dict | None = None,
         interval: float = 30.0,
         plan_provider=None,
+        queue_provider=None,
+        tool_active_provider=None,
         reply_markup: InlineKeyboardMarkup | None = None,
         stop_callback_data: str | None = None,
         stop_button_text: str = "⏹️ Стоп",
@@ -160,6 +162,8 @@ class BusyStatusMessage:
         self.config = config
         self.interval = interval
         self.plan_provider = plan_provider
+        self.queue_provider = queue_provider
+        self.tool_active_provider = tool_active_provider
         if reply_markup is not None:
             self._reply_markup: InlineKeyboardMarkup | None = reply_markup
         elif stop_callback_data:
@@ -298,7 +302,12 @@ class BusyStatusMessage:
         if compact_step:
             header = f"{compact_step}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
         else:
-            header = f"{self.description}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
+            description = (localized_text("busy_status_tool", bot_language)
+                           if self.tool_active_provider and self.tool_active_provider() else self.description)
+            header = f"{description}\n{elapsed_label}: {minutes:02d}:{seconds:02d}"
+        count = self.queue_provider() if self.queue_provider else 0
+        if count:
+            header += "\n" + localized_text("busy_queue_count", bot_language).format(count=count)
         if not plan_lines:
             return header
         return header + f"\n\n📋 {localized_text('busy_status_plan', bot_language)}:\n" + "\n".join(plan_lines)
@@ -804,6 +813,11 @@ def is_admin(config, user_id: int, log_no_admin=False) -> bool:
 
     return False
 
+def _is_guest(config, user_id):
+    allowed = config['allowed_user_ids']
+    return (allowed != '*' and str(user_id) not in [x.strip() for x in allowed.split(',') if x.strip()]
+            and not is_admin({'admin_user_ids': config.get('admin_user_ids', '-')}, user_id))
+
 def get_user_budget(config, user_id) -> float | None:
     """
     Get the user's budget based on their user ID and the bot configuration.
@@ -811,6 +825,9 @@ def get_user_budget(config, user_id) -> float | None:
     :param user_id: User id
     :return: The user's budget as a float, or None if the user is not found in the allowed user list
     """
+
+    if _is_guest(config, user_id):
+        return None
 
     # no budget restrictions for admins and '*'-budget lists
     if is_admin(config, user_id) or config['user_budgets'] == '*':
@@ -969,8 +986,7 @@ def _charge_user_and_guest(usage, config, user_id, charge_fn):
         return False
     try:
         charge_fn(usage[user_id])
-        allowed_user_ids = [x.strip() for x in config['allowed_user_ids'].split(',') if x.strip()]
-        if str(user_id) not in allowed_user_ids and 'guests' in usage:
+        if _is_guest(config, user_id) and 'guests' in usage:
             charge_fn(usage['guests'])
         return True
     except Exception as e:
@@ -983,8 +999,7 @@ async def _charge_user_and_guest_async(usage, config, user_id, charge_fn_async):
         return False
     try:
         await charge_fn_async(usage[user_id])
-        allowed_user_ids = [x.strip() for x in config['allowed_user_ids'].split(',') if x.strip()]
-        if str(user_id) not in allowed_user_ids and 'guests' in usage:
+        if _is_guest(config, user_id) and 'guests' in usage:
             await charge_fn_async(usage['guests'])
         return True
     except Exception as e:

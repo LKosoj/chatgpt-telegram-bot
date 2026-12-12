@@ -156,7 +156,8 @@ async def test_handle_stop_turn_callback_cancels_task_and_clears_steering():
         raw_text="follow-up",
         user_id=42,
         session_id="s1",
-        update=SimpleNamespace(),
+        update=SimpleNamespace(effective_chat=SimpleNamespace(id=100, type="private"),
+                               effective_user=SimpleNamespace(id=42)),
         context=SimpleNamespace(),
         message_id=11,
     )

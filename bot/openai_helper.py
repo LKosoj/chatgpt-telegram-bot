@@ -4429,6 +4429,9 @@ class OpenAIHelper:
     ) -> list[SteeringMessage]:
         return self._get_steering_queue().drain(chat_id, session_id=session_id, mode=mode)
 
+    def count_steering_messages(self, chat_id: int) -> int:
+        return self._get_steering_queue().count(chat_id)
+
     def clear_steering_messages(self, chat_id: int) -> None:
         self._get_steering_queue().clear(chat_id)
 
@@ -4701,6 +4704,10 @@ class OpenAIHelper:
         if state.history is None:
             state.history = []
         return state.history
+
+    def history_session_id(self, chat_id) -> str | None:
+        """Return the session associated with the cached history."""
+        return self.loaded_conversation_sessions.get(self._chat_state_key(chat_id))
 
     def history_snapshot(self, chat_id) -> list[dict] | None:
         """Public read-only access to the warm cache of chat_id's history.

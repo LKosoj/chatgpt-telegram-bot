@@ -381,8 +381,8 @@ async def test_run_job_delivery_error_does_not_mark_completed_job_failed(tmp_pat
     await plugin._run_job(FakeBot(), job["scope"], job["id"], manual=True)
 
     stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
-    assert stored["status"] == "active"
-    assert stored["last_error"] == ""
+    assert stored["status"] == "delivery_failed"
+    assert stored["last_error"] == "telegram down"
 
 
 @pytest.mark.asyncio
@@ -560,3 +560,68 @@ async def test_run_job_reply_sets_allow_sending_without_reply(tmp_path, cron_db)
 
     assert bot.messages[0]["reply_to_message_id"] == 77
     assert bot.messages[0]["allow_sending_without_reply"] is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["pause", "resume", "remove", "run"])
+async def test_group_command_cannot_control_other_users_job(tmp_path, cron_db, action):
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FakeHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=-100, user_id=42, schedule="daily at 09:30", prompt="p", parsed=plugin._parse_schedule("daily at 09:30"))
+    message = SimpleNamespace(reply_text=AsyncMock())
+    await plugin._handle_job_action(action, job["id"], -100, 43, FakeBot(), message)
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["paused"] == 0
+    assert not plugin._running_tasks
+    assert "not found" in message.reply_text.await_args.args[0].lower()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_delivery_failure_keeps_next_run(tmp_path, cron_db, monkeypatch):
+    plugin = AgentCronPlugin()
+    helper = FakeHelper()
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="daily at 09:30", prompt="p", parsed=plugin._parse_schedule("daily at 09:30"))
+    await plugin.db_handle.execute("UPDATE agent_cron_jobs SET next_run_at = ? WHERE id = ?", ("2020-01-01T09:30:00", job["id"]))
+    monkeypatch.setattr("bot.plugins.agent_cron.send_agent_response", AsyncMock(side_effect=RuntimeError("telegram down")))
+    await plugin._run_job(FakeBot(), job["scope"], job["id"])
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["status"] == "delivery_failed"
+    assert stored["next_run_at"] > "2020-01-01T09:30:00"
+    assert stored["paused"] == 0
+    assert len(helper.requests) == 1
+    assert "Completed, reply not delivered" in await plugin._format_jobs(100, 42)
+
+@pytest.mark.asyncio
+async def test_old_delivery_failure_does_not_replace_new_run_status(tmp_path, cron_db, monkeypatch):
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FakeHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule='daily at 09:30', prompt='p', parsed=plugin._parse_schedule('daily at 09:30'))
+    async def fail_after_new_run(*args, **kwargs):
+        await plugin.db_handle.execute("UPDATE agent_cron_jobs SET status = 'active', last_finished_at = ? WHERE id = ?", ('2099-01-01T00:00:00.000001', job['id']))
+        raise RuntimeError('old delivery failed')
+    monkeypatch.setattr('bot.plugins.agent_cron.send_agent_response', fail_after_new_run)
+    await plugin._run_job(FakeBot(), job['scope'], job['id'], manual=True)
+    stored = await plugin.db_handle.fetch_one('SELECT * FROM agent_cron_jobs WHERE id = ?', (job['id'],))
+    assert stored['status'] == 'active'
+    assert stored['last_error'] == ''
+
+@pytest.mark.asyncio
+async def test_once_delivery_failure_is_visible_and_never_repeats(tmp_path, cron_db, monkeypatch):
+    from bot.plugins.hooks import TasksDashboardPayload
+
+    plugin = AgentCronPlugin()
+    helper = FakeHelper()
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule='in 10 minutes', prompt='p', parsed=plugin._parse_schedule('in 10 minutes'))
+    await plugin.db_handle.execute('UPDATE agent_cron_jobs SET next_run_at = ? WHERE id = ?', ('2020-01-01T00:00:00', job['id']))
+    monkeypatch.setattr('bot.plugins.agent_cron.send_agent_response', AsyncMock(side_effect=RuntimeError('telegram down')))
+    await plugin._run_job(FakeBot(), job['scope'], job['id'])
+    stored = await plugin.db_handle.fetch_one('SELECT * FROM agent_cron_jobs WHERE id = ?', (job['id'],))
+    assert stored['status'] == 'delivery_failed'
+    assert stored['paused'] == 1 and stored['next_run_at'] is None
+    await plugin._check_due_jobs(FakeBot())
+    assert len(helper.requests) == 1
+    assert 'Completed, reply not delivered' in await plugin._format_jobs(100, 42)
+    items = await plugin.contribute_prompt_fragment('tasks_dashboard', TasksDashboardPayload(user_id=42, chat_id=100))
+    assert 'Completed, reply not delivered' in items[0].status
