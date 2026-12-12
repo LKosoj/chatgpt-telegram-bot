@@ -206,13 +206,12 @@ class ChatGPTTelegramBot(
         self.openai.plugin_manager.set_openai(self.openai)
         bot_language = self.config['bot_language']
         self.commands = [
-            BotCommand(command='help', description=localized_text('help_description', bot_language)),
-            BotCommand(command='tasks', description=localized_text('tasks_description', bot_language)),
             BotCommand(command='sessions', description=localized_text('sessions_description', bot_language)),
-            BotCommand(command='stats', description=localized_text('stats_description', bot_language)),
             BotCommand(command='resend', description=localized_text('resend_description', bot_language)),
-            BotCommand(command='plugins', description=localized_text('plugins_description', bot_language)),
+            BotCommand(command='start', description=localized_text('start_description', bot_language)),
+            BotCommand(command='tasks', description=localized_text('tasks_description', bot_language)),
             BotCommand(command='settings', description=localized_text('settings_description', bot_language)),
+            BotCommand(command='plugins', description=localized_text('plugins_description', bot_language)),
         ]
         # If imaging is enabled, add the "image" command to the list
         if self.config.get('enable_image_generation', False):
@@ -221,6 +220,11 @@ class ChatGPTTelegramBot(
 
         if self.config.get('enable_tts_generation', False):
             self.commands.append(BotCommand(command='tts', description=localized_text('tts_description', bot_language)))
+
+        self.commands.extend([
+            BotCommand(command='stats', description=localized_text('stats_description', bot_language)),
+            BotCommand(command='help', description=localized_text('help_description', bot_language)),
+        ])
 
         self.group_commands = [BotCommand(
             command='chat', description=localized_text('chat_description', bot_language)

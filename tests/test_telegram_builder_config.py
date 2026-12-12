@@ -938,14 +938,15 @@ async def test_post_init_starts_retention_cleanup_task_when_enabled():
 
 @pytest.mark.asyncio
 async def test_post_init_registers_unique_localized_commands_for_groups_and_private_chats():
-    from telegram import BotCommand
     from unittest.mock import AsyncMock
     from bot.i18n import set_current_language, reset_current_language
 
-    bot = _make_bot({"retention_cleanup_interval_seconds": 0})
+    bot = ChatGPTTelegramBot(
+        config={"bot_language": "en", "retention_cleanup_interval_seconds": 0},
+        openai=FakeOpenAI(),
+        db=object(),
+    )
     bot.openai.plugin_manager = PostInitPluginManager()
-    bot.commands = [BotCommand("help", "Help")]
-    bot.group_commands = [BotCommand("chat", "Chat"), *bot.commands]
     application = FakeApplication()
     application.bot = PostInitAppBot()
     bot.buffer_data_checker = AsyncMock()
@@ -953,6 +954,10 @@ async def test_post_init_registers_unique_localized_commands_for_groups_and_priv
     try:
         await bot.post_init(application)
         calls = application.bot.set_my_commands_calls
+        expected = ["sessions", "resend", "start", "tasks", "settings", "plugins", "stats", "help"]
+        for (commands,), kwargs in calls:
+            prefix = ["chat"] if "scope" in kwargs else []
+            assert [cmd.command for cmd in commands] == prefix + expected
         localized = [(args[0], kwargs) for args, kwargs in calls if "language_code" in kwargs]
         keys = [(kwargs["language_code"], "scope" in kwargs) for _, kwargs in localized]
         assert len(keys) == len(set(keys))
