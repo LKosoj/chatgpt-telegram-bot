@@ -414,7 +414,7 @@ async def test_prompt_selection_promptback_builds_mode_group_keyboard():
     modes by 'group', sorted, plus a back-to-sessions button."""
     bot = _make_bot(allowed_user_ids="*")
     bot.get_chat_modes = MagicMock(return_value=_grouped_chat_modes())
-    update = FakeCallbackUpdate("promptback:main", user_id=999)
+    update = FakeCallbackUpdate("promptback:84097828fc31a8c8:main", user_id=999)
 
     await bot.handle_prompt_selection(update, _make_context())
 
@@ -425,7 +425,7 @@ async def test_prompt_selection_promptback_builds_mode_group_keyboard():
         "Creative", "General", localized_text("session_back_to_sessions", "en"),
     ]
     assert [row[0].callback_data for row in keyboard] == [
-        "promptgroup:Creative", "promptgroup:General", "session:back",
+        "promptgroup:84097828fc31a8c8:2c7e63313045bbdf", "promptgroup:84097828fc31a8c8:c910d474dcd724bf", "session:back",
     ]
 
 
@@ -446,7 +446,7 @@ async def test_session_change_mode_builds_mode_group_keyboard():
         "Creative", "General", localized_text("session_back_to_sessions", "en"),
     ]
     assert [row[0].callback_data for row in keyboard] == [
-        "promptgroup:Creative", "promptgroup:General", "session:back",
+        "promptgroup:84097828fc31a8c8:2c7e63313045bbdf", "promptgroup:84097828fc31a8c8:c910d474dcd724bf", "session:back",
     ]
 
 
@@ -841,7 +841,7 @@ async def test_settings_plugin_toggle_saves_disabled_plugins():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.plugin_manager = FakeSettingsPluginManager()
     bot.db.get_user_settings.return_value = {}
-    update = FakeCallbackUpdate("settings:plugin_toggle:0:0", user_id=999)
+    update = FakeCallbackUpdate("settings:plugin_toggle:0:h8ed3f6ad685b959e", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -859,16 +859,16 @@ async def test_settings_plugin_menu_has_description_button():
 
     first_row = markup.inline_keyboard[0]
     assert first_row[0].text == "On: alpha"
-    assert first_row[0].callback_data == "settings:plugin_toggle:0:0"
+    assert first_row[0].callback_data == "settings:plugin_toggle:0:h8ed3f6ad685b959e"
     assert first_row[1].text == "ℹ️"
-    assert first_row[1].callback_data == "settings:plugin_info:0:0"
+    assert first_row[1].callback_data == "settings:plugin_info:0:h8ed3f6ad685b959e"
 
 
 @pytest.mark.asyncio
 async def test_settings_plugin_info_shows_description_with_back_button():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.plugin_manager = FakeSettingsPluginManager()
-    update = FakeCallbackUpdate("settings:plugin_info:0:0", user_id=999)
+    update = FakeCallbackUpdate("settings:plugin_info:0:h8ed3f6ad685b959e", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -888,7 +888,7 @@ async def test_settings_plugin_toggle_can_reenable_plugin():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.plugin_manager = FakeSettingsPluginManager()
     bot.db.get_user_settings.return_value = {"disabled_plugins": ["alpha"]}
-    update = FakeCallbackUpdate("settings:plugin_toggle:0:0", user_id=999)
+    update = FakeCallbackUpdate("settings:plugin_toggle:0:h8ed3f6ad685b959e", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -905,7 +905,7 @@ async def test_settings_plugin_toggle_clears_legacy_plugin_ids():
         "beta": object(),
     }
     bot.db.get_user_settings.return_value = {"disabled_plugins": ["alpha", "old_alpha"]}
-    update = FakeCallbackUpdate("settings:plugin_toggle:0:0", user_id=999)
+    update = FakeCallbackUpdate("settings:plugin_toggle:0:h8ed3f6ad685b959e", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -917,7 +917,7 @@ async def test_settings_skill_toggle_saves_disabled_skills():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.plugin_manager = FakeSettingsPluginManager()
     bot.db.get_user_settings.return_value = {}
-    update = FakeCallbackUpdate("settings:skill_toggle:0:1", user_id=999)
+    update = FakeCallbackUpdate("settings:skill_toggle:0:h1512e97a4b84b0da", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -935,16 +935,16 @@ async def test_settings_skill_menu_has_description_button():
 
     first_row = markup.inline_keyboard[0]
     assert first_row[0].text == "On: docx"
-    assert first_row[0].callback_data == "settings:skill_toggle:0:0"
+    assert first_row[0].callback_data == "settings:skill_toggle:0:h584cb925e6ad4527"
     assert first_row[1].text == "ℹ️"
-    assert first_row[1].callback_data == "settings:skill_info:0:0"
+    assert first_row[1].callback_data == "settings:skill_info:0:h584cb925e6ad4527"
 
 
 @pytest.mark.asyncio
 async def test_settings_skill_info_shows_description_with_back_button():
     bot = _make_bot(allowed_user_ids="*")
     bot.openai.plugin_manager = FakeSettingsPluginManager()
-    update = FakeCallbackUpdate("settings:skill_info:0:1", user_id=999)
+    update = FakeCallbackUpdate("settings:skill_info:0:h1512e97a4b84b0da", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -1007,3 +1007,73 @@ async def test_model_menu_rejects_button_from_previous_session():
     await bot.handle_session_callback(old, _make_context())
     bot.db.save_user_model.assert_not_called()
     old.callback_query.edit_message_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_settings_stale_and_removed_item_buttons_are_rejected():
+    bot = _make_bot(allowed_user_ids="*")
+    bot.openai.plugin_manager = FakeSettingsPluginManager()
+    bot.openai.plugin_manager.plugins = dict(bot.openai.plugin_manager.plugins)
+    markup = await bot._build_plugin_settings_menu(page=0, user_id=999)
+    callback = markup.inline_keyboard[0][0].callback_data
+    bot.openai.plugin_manager.plugins.pop("alpha")
+    for data in ("settings:plugin_toggle:0:0", callback):
+        update = FakeCallbackUpdate(data, user_id=999)
+        await bot.handle_settings_callback(update, _make_context())
+        update.callback_query.answer.assert_awaited_with(
+            localized_text("settings_item_stale", "en"), show_alert=True
+        )
+    bot.db.save_user_settings.assert_not_called()
+
+
+@pytest.mark.parametrize("kind", ["plugin", "skill"])
+@pytest.mark.asyncio
+async def test_settings_buttons_keep_item_after_list_changes(kind):
+    bot = _make_bot(allowed_user_ids="*")
+    manager = FakeSettingsPluginManager()
+    manager.plugins = dict(manager.plugins)
+    bot.openai.plugin_manager = manager
+    bot.db.get_user_settings.return_value = {}
+    if kind == "plugin":
+        markup = await bot._build_plugin_settings_menu(0, 999)
+        manager.plugins["aardvark"] = object()
+        name, setting = "alpha", "disabled_plugins"
+    else:
+        markup = await bot._build_skill_settings_menu(0, 999)
+        manager.skills_plugin.available_skills["aaa"] = {}
+        name, setting = "docx", "disabled_skills"
+    update = FakeCallbackUpdate(markup.inline_keyboard[0][0].callback_data, user_id=999)
+    await bot.handle_settings_callback(update, _make_context())
+    bot.db.save_user_settings.assert_called_with(999, {setting: [name]})
+
+    if kind == "plugin":
+        manager.plugins.pop(name)
+    else:
+        manager.skills_plugin.available_skills.pop(name)
+    info = FakeCallbackUpdate(markup.inline_keyboard[0][1].callback_data, user_id=999)
+    await bot.handle_settings_callback(info, _make_context())
+    info.callback_query.answer.assert_awaited_with(localized_text("settings_item_stale", "en"), show_alert=True)
+
+
+@pytest.mark.parametrize("action", ["plugin_toggle", "plugin_info", "skill_toggle", "skill_info"])
+@pytest.mark.asyncio
+async def test_old_index_settings_buttons_are_rejected(action):
+    bot = _make_bot(allowed_user_ids="*")
+    bot.openai.plugin_manager = FakeSettingsPluginManager()
+    update = FakeCallbackUpdate(f"settings:{action}:0:0", user_id=999)
+    await bot.handle_settings_callback(update, _make_context())
+    update.callback_query.answer.assert_awaited_with(localized_text("settings_item_stale", "en"), show_alert=True)
+    bot.db.save_user_settings.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_settings_item_callbacks_fit_telegram_limit_for_long_unicode_names():
+    bot = _make_bot(allowed_user_ids="*")
+    manager = FakeSettingsPluginManager()
+    manager.plugins = {"длинное_имя_плагина_" * 10: object()}
+    manager.skills_plugin.available_skills = {"длинное_имя_навыка_" * 10: {}}
+    bot.openai.plugin_manager = manager
+    for markup in (await bot._build_plugin_settings_menu(0, 999), await bot._build_skill_settings_menu(0, 999)):
+        for row in markup.inline_keyboard:
+            for button in row:
+                assert len(button.callback_data.encode("utf-8")) <= 64

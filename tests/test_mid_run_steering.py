@@ -126,6 +126,7 @@ def _make_bot(openai=None):
     bot.db = SimpleNamespace(
         get_active_session_id=MagicMock(return_value="session-1"),
         get_active_session_id_async=AsyncMock(return_value="session-1"),
+        get_session_details_async=AsyncMock(return_value={"session_name": "Test session"}),
         get_user_images=MagicMock(return_value=[]),
         get_user_images_async=AsyncMock(return_value=[]),
         cleanup_old_images=MagicMock(),
@@ -1191,9 +1192,10 @@ async def test_session_new_moves_pending_steering_to_buffer_instead_of_clearing(
 @pytest.mark.asyncio
 async def test_prompt_selection_flushes_steering_to_buffer_after_lock_release():
     bot = _make_menu_bot()
-    bot.db.create_session.side_effect = lambda *a, **k: (_enqueue_menu_steering(bot), "session-new")[1]
+    bot.db.list_user_sessions.return_value = [{"session_id": "session-active", "is_active": True}]
+    bot.db.get_conversation_context.side_effect = lambda *a, **k: (_enqueue_menu_steering(bot), ({"messages": []}, "HTML", 0.1, 80, "session-active"))[1]
 
-    await bot.handle_prompt_selection(_menu_update("prompt:assistant"), _make_context())
+    await bot.handle_prompt_selection(_menu_update("prompt:d1c00b95b0af4bd6:a39a7ffad4a3013f"), _make_context())
 
     assert [m["text"] for m in bot.message_buffer[42]["messages"]] == ["clarify"]
     assert bot.tracked == ["message_buffer_42"]
@@ -1202,15 +1204,16 @@ async def test_prompt_selection_flushes_steering_to_buffer_after_lock_release():
 @pytest.mark.asyncio
 async def test_prompt_selection_flushes_steering_even_when_handler_fails():
     bot = _make_menu_bot()
+    bot.db.list_user_sessions.return_value = [{"session_id": "session-active", "is_active": True}]
 
     def boom(*a, **k):
         _enqueue_menu_steering(bot)
         raise RuntimeError("db down")
 
-    bot.db.create_session.side_effect = boom
+    bot.db.get_conversation_context.side_effect = boom
 
     # Обработчик сам логирует ошибку и не пробрасывает её — flush всё равно обязан сработать
-    await bot.handle_prompt_selection(_menu_update("prompt:assistant"), _make_context())
+    await bot.handle_prompt_selection(_menu_update("prompt:d1c00b95b0af4bd6:a39a7ffad4a3013f"), _make_context())
 
     assert [m["text"] for m in bot.message_buffer[42]["messages"]] == ["clarify"]
 
@@ -1261,7 +1264,7 @@ async def test_process_message_followup_failure_flushes_second_steering_batch():
 
 
 @pytest.mark.asyncio
-async def test_process_message_success_does_not_flush_extra():
+async def test_process_message_success_flushes_remaining_queue():
     bot = _make_bot()
     bot._flush_steering_to_buffer = AsyncMock()
     bot._process_message_locked = AsyncMock()
@@ -1269,7 +1272,7 @@ async def test_process_message_success_does_not_flush_extra():
     update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=8, text="hello"))
     await bot.process_message("hello", update, _make_context(), request_started_at=1000.0)
 
-    bot._flush_steering_to_buffer.assert_not_awaited()
+    bot._flush_steering_to_buffer.assert_awaited_once_with(1234)
 
 
 # ---------------------------------------------------------------------------
@@ -1595,7 +1598,9 @@ async def test_prompt_router_queue_next_runs_after_steer_in_run_with_steering():
                 s_update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=142, text="use snake_case", timestamp=1002.0))
                 await bot.prompt(q_update, _make_context())
                 await bot.prompt(s_update, _make_context())
-                assert q_update.message.reply_text_calls[0]["text"] == localized_text("steering_queue_accepted", "en") + "\nWaiting: 1"
+                assert q_update.message.reply_text_calls[0]["text"] == (
+                    localized_text("steering_queue_accepted", "en") + "\nSession: Test session\nWaiting: 1"
+                )
                 assert s_update.message.reply_text_calls[0]["text"] == localized_text("steering_message_accepted", "en")
             finally:
                 bot.openai.mark_tool_batch_end(1234)
@@ -2436,3 +2441,78 @@ async def test_failed_group_followup_keeps_earlier_queue_ahead_of_new_messages(e
     assert [item["text"] for item in buffer["messages"]] == ["second", "third", "latest"]
     for item in buffer["messages"][:2]:
         bot._release_buffered_session(item)
+
+@pytest.mark.asyncio
+async def test_direct_turn_flushes_other_session_queue_in_order():
+    bot = _make_bot()
+    context = _make_context()
+    first = FakeUpdate(FakeMessage(user_id=42, text="document caption"))
+    queued = [FakeUpdate(FakeMessage(user_id=user, text=text, timestamp=1001 + i))
+              for i, (user, text) in enumerate([(43, "first"), (44, "second")])]
+
+    async def run(*args, **kwargs):
+        for update in queued:
+            bot._enqueue_steering_message(chat_id=1234, text=update.message.text,
+                raw_text=update.message.text, user_id=update.effective_user.id,
+                session_id="session-2", update=update, context=context,
+                message_id=update.message.message_id, mode="queue")
+
+    bot._process_message_locked = AsyncMock(side_effect=run)
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    await bot.process_message("document caption", first, context, session_id="session-1")
+    messages = bot.message_buffer[1234]["messages"]
+    assert [(m["text"], m["update"].effective_user.id, m["session_id"]) for m in messages] == [
+        ("first", 43, "session-2"), ("second", 44, "session-2")]
+    bot.message_buffer[1234]["processing"] = False
+    bot.process_message = AsyncMock()
+    await bot.process_buffer(1234)
+    assert [(c.args[0], c.kwargs["session_id"]) for c in bot.process_message.await_args_list] == [
+        ("first", "session-2"), ("second", "session-2")]
+    assert bot.openai.count_steering_messages(1234) == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_preserves_other_authors_queued_request_for_execution():
+    bot = _make_bot()
+    context = _make_context()
+    update = FakeUpdate(FakeMessage(user_id=43, text="other task", chat_type="group"))
+    bot._enqueue_steering_message(chat_id=1234, text="other task", raw_text="other task",
+        user_id=43, session_id="session-1", update=update, context=context, message_id=1, mode="queue")
+    bot._enqueue_steering_message(chat_id=1234, text="clarification", raw_text="clarification",
+        user_id=42, session_id="session-1", update=update, context=context, message_id=2, mode="steer")
+    bot._enqueue_steering_message(chat_id=1234, text="own task", raw_text="own task",
+        user_id=42, session_id="session-1", update=update, context=context, message_id=3, mode="queue")
+    task = asyncio.create_task(asyncio.sleep(30))
+    entry = {"chat_id": 1234, "session_id": "session-1", "user_id": 42, "task": task}
+    bot._cancel_turn_entry(entry)
+    await asyncio.gather(task, return_exceptions=True)
+    bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
+    await bot._flush_steering_to_buffer(1234)
+    bot.message_buffer[1234]["processing"] = False
+    bot.process_message = AsyncMock()
+    await bot.process_buffer(1234)
+    assert bot.process_message.await_count == 1
+    assert bot.process_message.await_args.args[0] == "other task"
+    assert bot.process_message.await_args.args[1].effective_user.id == 43
+
+
+@pytest.mark.asyncio
+async def test_album_pins_first_session_and_releases_on_cancel():
+    bot = _make_bot()
+    bot.media_group_timeout = 60
+    bot.media_group_lock = asyncio.Lock()
+    bot.media_group_buffer = {}
+    bot._track_task = lambda coro, **kwargs: asyncio.create_task(coro)
+    first = FakeMessage(message_id=1, photo=[SimpleNamespace(file_id="one")])
+    first.media_group_id = "album"
+    second = FakeMessage(message_id=2, photo=[SimpleNamespace(file_id="two")])
+    second.media_group_id = "album"
+    await bot._queue_vision_media_group(FakeUpdate(first), _make_context(), "session-1")
+    await bot._queue_vision_media_group(FakeUpdate(second), _make_context(), "session-2")
+    data = bot.media_group_buffer[(1234, "album")]
+    assert [item["session_id"] for item in data["items"]] == ["session-1", "session-1"]
+    assert "session-1" in bot._protected_session_ids(42)
+    data["timer"].cancel()
+    await asyncio.gather(data["timer"], return_exceptions=True)
+    assert "session-1" not in bot._protected_session_ids(42)
+    assert not bot.media_group_buffer

@@ -482,11 +482,11 @@ def count_messages_tokens(
                 if value is None:
                     continue
                 if isinstance(value, str):
-                    num_tokens += len(encoding.encode(value))
+                    num_tokens += len(encoding.encode_ordinary(value))
                 elif isinstance(value, list):
                     for message1 in value:
                         if not isinstance(message1, dict):
-                            num_tokens += len(encoding.encode(str(message1)))
+                            num_tokens += len(encoding.encode_ordinary(str(message1)))
                             continue
                         part_type = message1.get('type')
                         if part_type == 'image_url':
@@ -496,26 +496,26 @@ def count_messages_tokens(
                             else:
                                 num_tokens += count_vision_tokens(image, detail=vision_detail)
                         elif part_type == 'text':
-                            num_tokens += len(encoding.encode(message1.get('text') or ''))
+                            num_tokens += len(encoding.encode_ordinary(message1.get('text') or ''))
                         else:
                             # Non-standard content part (no 'type', or unknown
                             # part type). Fall back to a JSON-serialised string
                             # rather than raising — counting must not break the
                             # request loop on malformed history.
                             try:
-                                num_tokens += len(encoding.encode(
+                                num_tokens += len(encoding.encode_ordinary(
                                     json.dumps(message1, ensure_ascii=False)
                                 ))
                             except (TypeError, ValueError):
-                                num_tokens += len(encoding.encode(str(message1)))
+                                num_tokens += len(encoding.encode_ordinary(str(message1)))
                 else:
-                    num_tokens += len(encoding.encode(str(value)))
+                    num_tokens += len(encoding.encode_ordinary(str(value)))
             elif key == 'tool_calls':
-                num_tokens += len(encoding.encode(json.dumps(value, ensure_ascii=False)))
+                num_tokens += len(encoding.encode_ordinary(json.dumps(value, ensure_ascii=False)))
             else:
                 if value is None:
                     continue
-                num_tokens += len(encoding.encode(str(value)))
+                num_tokens += len(encoding.encode_ordinary(str(value)))
                 if key == "name":
                     num_tokens += tokens_per_name
     num_tokens += 3  # every reply is primed with <|start|>assistant<|message|>

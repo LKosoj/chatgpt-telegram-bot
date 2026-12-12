@@ -13,6 +13,7 @@ from telegram.ext import ContextTypes, filters
 
 from ..chat_modes_registry import get_localized_mode_field
 from ..conversation_key import get_conversation_key
+from ..db.sessions_repo import SessionCandidateChanged
 from ..i18n import (
     get_current_language,
     is_auto_language,
@@ -420,8 +421,8 @@ class TelegramMenusMixin:
         disabled = set(disabled_values)
 
         keyboard = []
-        for offset, item in enumerate(page_items):
-            global_index = start + offset
+        for item in page_items:
+            item_token = "h" + hashlib.sha256(item.encode()).hexdigest()[:16]
             status_key = "settings_toggle_disabled" if item in disabled else "settings_toggle_enabled"
             keyboard.append(
                 [
@@ -429,11 +430,11 @@ class TelegramMenusMixin:
                         localized_text(status_key, self.config["bot_language"]).format(
                             item=self._settings_label(item)
                         ),
-                        callback_data=f"settings:{toggle_action}:{page}:{global_index}",
+                        callback_data=f"settings:{toggle_action}:{page}:{item_token}",
                     ),
                     InlineKeyboardButton(
                         "ℹ️",
-                        callback_data=f"settings:{info_action}:{page}:{global_index}",
+                        callback_data=f"settings:{info_action}:{page}:{item_token}",
                     ),
                 ]
             )
@@ -599,12 +600,18 @@ class TelegramMenusMixin:
             info_action="skill_info",
         )
 
+    @staticmethod
+    def _settings_item(parts: list[str], items: list[str]) -> str | None:
+        token = parts[3] if len(parts) == 4 else ""
+        matches = [item for item in items if token == "h" + hashlib.sha256(item.encode()).hexdigest()[:16]]
+        return matches[0] if len(matches) == 1 else None
+
     async def _show_plugin_description_setting(self, query, parts: list[str], user_id: int | None) -> None:
         page = self._settings_page(parts)
-        index = self._settings_index(parts)
         plugins = self._available_plugin_names()
-        if index is None or index >= len(plugins):
-            await query.answer()
+        item = self._settings_item(parts, plugins)
+        if item is None:
+            await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             await query.edit_message_text(
                 text=localized_text("settings_plugins_choose", self.config["bot_language"]),
                 reply_markup=await self._build_plugin_settings_menu(page, user_id),
@@ -612,16 +619,16 @@ class TelegramMenusMixin:
             return
         await query.answer()
         await query.edit_message_text(
-            text=self._plugin_description_text(plugins[index]),
+            text=self._plugin_description_text(item),
             reply_markup=self._build_description_back_settings_menu("plugins", page),
         )
 
     async def _show_skill_description_setting(self, query, parts: list[str], user_id: int | None) -> None:
         page = self._settings_page(parts)
-        index = self._settings_index(parts)
         skills = self._available_skill_names()
-        if index is None or index >= len(skills):
-            await query.answer()
+        item = self._settings_item(parts, skills)
+        if item is None:
+            await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             await query.edit_message_text(
                 text=localized_text("settings_skills_choose", self.config["bot_language"]),
                 reply_markup=await self._build_skill_settings_menu(page, user_id),
@@ -629,7 +636,7 @@ class TelegramMenusMixin:
             return
         await query.answer()
         await query.edit_message_text(
-            text=self._skill_description_text(skills[index]),
+            text=self._skill_description_text(item),
             reply_markup=self._build_description_back_settings_menu("skill_page", page),
         )
 
@@ -843,16 +850,16 @@ class TelegramMenusMixin:
             await query.answer()
             return
         page = self._settings_page(parts)
-        index = self._settings_index(parts)
         plugins = self._available_plugin_names()
-        if index is None or index >= len(plugins):
-            await query.answer()
+        item = self._settings_item(parts, plugins)
+        if item is None:
+            await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             return
         settings = await self._settings_for_user_async(user_id)
-        disabled = plugins[index] not in set(normalize_string_list(settings.get(USER_DISABLED_PLUGINS_SETTING)))
-        set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, plugins[index], disabled)
+        disabled = item not in set(normalize_string_list(settings.get(USER_DISABLED_PLUGINS_SETTING)))
+        set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, item, disabled)
         # Старые имена плагина в меню не видны — снимаем их, иначе они не выключаются никогда
-        plugin = (getattr(self.openai.plugin_manager, "plugins", None) or {}).get(plugins[index])
+        plugin = (getattr(self.openai.plugin_manager, "plugins", None) or {}).get(item)
         for legacy_id in getattr(plugin, "legacy_plugin_ids", ()):
             set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, legacy_id, False)
         await self._db_call("save_user_settings", user_id, settings)
@@ -860,7 +867,7 @@ class TelegramMenusMixin:
             localized_text(
                 "settings_plugin_disabled" if disabled else "settings_plugin_enabled",
                 self.config["bot_language"],
-            ).format(plugin=plugins[index])
+            ).format(plugin=item)
         )
         await query.edit_message_text(
             text=localized_text("settings_plugins_choose", self.config["bot_language"]),
@@ -872,20 +879,20 @@ class TelegramMenusMixin:
             await query.answer()
             return
         page = self._settings_page(parts)
-        index = self._settings_index(parts)
         skills = self._available_skill_names()
-        if index is None or index >= len(skills):
-            await query.answer()
+        item = self._settings_item(parts, skills)
+        if item is None:
+            await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             return
         settings = await self._settings_for_user_async(user_id)
-        disabled = skills[index] not in set(normalize_string_list(settings.get(USER_DISABLED_SKILLS_SETTING)))
-        set_disabled_value(settings, USER_DISABLED_SKILLS_SETTING, skills[index], disabled)
+        disabled = item not in set(normalize_string_list(settings.get(USER_DISABLED_SKILLS_SETTING)))
+        set_disabled_value(settings, USER_DISABLED_SKILLS_SETTING, item, disabled)
         await self._db_call("save_user_settings", user_id, settings)
         await query.answer(
             localized_text(
                 "settings_skill_disabled" if disabled else "settings_skill_enabled",
                 self.config["bot_language"],
-            ).format(skill=skills[index])
+            ).format(skill=item)
         )
         await query.edit_message_text(
             text=localized_text("settings_skills_choose", self.config["bot_language"]),
@@ -981,6 +988,9 @@ class TelegramMenusMixin:
                 for session in sessions[page * SESSION_MENU_PAGE_SIZE:(page + 1) * SESSION_MENU_PAGE_SIZE]:
                     # Добавляем маркер активной сессии и информацию о режиме
                     session_name = session["session_name"]
+                    if len(session_name) > 24:
+                        session_name = session_name[:23] + "…"
+                    session_name += f"\n{localized_text('session_last_used_label', bot_language).format(updated_at=str(session.get('updated_at') or '—')[:16])}"
 
                     current_mode = self._localized_session_mode_display_name(session, bot_language)
 
@@ -1095,6 +1105,9 @@ class TelegramMenusMixin:
                 )
             else:
                 message_text += localized_text("session_no_active", self.config["bot_language"])
+                message_text += "\n\n" + localized_text("stats_sessions_total", self.config["bot_language"]).format(
+                    current=0, maximum=self.config.get("max_sessions", 5),
+                )
 
             # Отправляем или редактируем сообщение в зависимости от типа обновления
             try:
@@ -1196,6 +1209,7 @@ class TelegramMenusMixin:
         self,
         chat_modes: dict,
         bot_language: str | None = None,
+        session_id: str | None = None,
     ) -> InlineKeyboardMarkup:
         """Клавиатура со списком групп режимов + кнопка возврата к сессиям."""
         lang = self._resolve_sync_language(bot_language)
@@ -1215,7 +1229,7 @@ class TelegramMenusMixin:
                 [
                     InlineKeyboardButton(
                         text=mode_groups[raw_group],
-                        callback_data=f"promptgroup:{raw_group}",
+                        callback_data=f"promptgroup:{hashlib.sha256(str(session_id).encode()).hexdigest()[:16]}:{hashlib.sha256(raw_group.encode()).hexdigest()[:16]}",
                     )
                 ]
             )
@@ -1271,6 +1285,12 @@ class TelegramMenusMixin:
         bot_language = await self._resolve_menu_language(update)
 
         try:
+            session_id = await self._db_call("get_active_session_id", conversation_key)
+            token = hashlib.sha256(str(session_id).encode()).hexdigest()[:16]
+            if len(data_parts) != 3 or data_parts[1] != token:
+                await query.edit_message_text(localized_text("session_mode_stale", bot_language))
+                return
+            value = data_parts[2]
             if action == "promptgroup":
                 # Показываем режимы выбранной группы
                 default_group = localized_text("session_group_other", bot_language)
@@ -1281,14 +1301,14 @@ class TelegramMenusMixin:
                         continue
                     raw_group = str(mode_data.get("group") or default_group)
                     localized_group = get_localized_mode_field(mode_data, "group", bot_language) or raw_group
-                    if raw_group == value or localized_group == value:
+                    if hashlib.sha256(raw_group.encode()).hexdigest()[:16] == value:
                         display_group_title = localized_group
                         mode_display = get_localized_mode_field(mode_data, "name", bot_language) or mode_key
                         keyboard.append(
                             [
                                 InlineKeyboardButton(
                                     text=mode_display,
-                                    callback_data=f"prompt:{mode_key}",
+                                    callback_data=f"prompt:{token}:{hashlib.sha256(mode_key.encode()).hexdigest()[:16]}",
                                 )
                             ]
                         )
@@ -1298,7 +1318,7 @@ class TelegramMenusMixin:
                     [
                         InlineKeyboardButton(
                             text=localized_text("prompt_back_to_groups", bot_language),
-                            callback_data="promptback:main",
+                            callback_data=f"promptback:{token}:main",
                         )
                     ]
                 )
@@ -1311,36 +1331,31 @@ class TelegramMenusMixin:
 
             elif action == "promptback":
                 # Возвращаемся к списку групп
-                reply_markup = self._build_mode_group_keyboard(chat_modes, bot_language=bot_language)
+                reply_markup = self._build_mode_group_keyboard(chat_modes, bot_language=bot_language, session_id=session_id)
                 await query.edit_message_text(
                     text=localized_text("prompt_choose_group", bot_language),
                     reply_markup=reply_markup,
                 )
 
             elif action == "prompt":
-                mode = value
+                matches = [key for key in chat_modes if hashlib.sha256(key.encode()).hexdigest()[:16] == value]
+                mode = matches[0] if len(matches) == 1 else None
                 if mode in chat_modes:
-                    # Получаем текущую активную сессию
-                    sessions = await self._db_call("list_user_sessions", conversation_key, is_active=1)
-                    active_session = next((s for s in sessions if s["is_active"]), None)
-
-                    if not active_session:
-                        max_sessions = self.config.get("max_sessions", 5)
+                    if not session_id:
                         try:
-                            await self._dispatch_and_delete_oldest_sessions_for_limit(conversation_key, max_sessions)
-                        except SessionInUseError:
-                            await query.message.reply_text(localized_text("session_limit_busy", self.config["bot_language"]))
+                            session_id = await self._db_call(
+                                "create_session", user_id=conversation_key,
+                                max_sessions=self.config.get("max_sessions", 5),
+                                default_model=self._default_model(),
+                                expected_pruned_session_ids=[],
+                                expected_active_session_id=None,
+                            )
+                        except SessionCandidateChanged:
+                            await query.edit_message_text(localized_text("session_mode_stale", bot_language))
                             return
-                        # Если нет активной сессии, создаем новую
-                        session_id = await self._db_call(
-                            "create_session",
-                            user_id=conversation_key,
-                            max_sessions=max_sessions,
-                            default_model=self._default_model(),
-                            prune_old_sessions=False,
-                        )
-                    else:
-                        session_id = active_session["session_id"]
+                        if not session_id:
+                            await query.edit_message_text(localized_text("session_create_failed", bot_language))
+                            return
 
                     mode_data = chat_modes[mode]
                     # Получаем текущий контекст сессии
@@ -1735,7 +1750,7 @@ class TelegramMenusMixin:
         create_while_running = False
         try:
             async with AsyncExitStack() as locks:
-                if action == "new":
+                if action in {"new", "new_confirm"}:
                     menu_lock = await self._get_conversation_lock(("session:new", conversation_key))
                     await locks.enter_async_context(menu_lock)
                     create_while_running = bool(self._protected_session_ids(conversation_key))
@@ -1894,16 +1909,45 @@ class TelegramMenusMixin:
                 return
 
             # Остальной существующий код остается без изменений
-            if action == "new":
+            if action in {"new", "new_confirm"}:
                 max_sessions = self.config.get("max_sessions", 5)
-                await self._dispatch_and_delete_oldest_sessions_for_limit(conversation_key, max_sessions)
-                # Создаем новую сессию
+                session_ids = await self._db_call(
+                    "get_oldest_session_ids_for_limit", conversation_key, max_sessions=max_sessions,
+                    exclude_session_ids=sorted(self._protected_session_ids(conversation_key)) or None,
+                )
+                total = await self._db_call("count_user_sessions", conversation_key)
+                if total - len(session_ids) >= max_sessions:
+                    raise SessionInUseError("Session limit reached while requests are running")
+                token = hashlib.sha256(":".join(session_ids).encode()).hexdigest()[:16]
+                if action == "new" and session_ids:
+                    sessions = await self._db_call("list_user_sessions", conversation_key)
+                    names = {session["session_id"]: session["session_name"] for session in sessions}
+                    await query.edit_message_text(
+                        localized_text("session_replace_confirm", self.config["bot_language"]).format(
+                            session_name=", ".join(names.get(sid, sid) for sid in session_ids)
+                        ),
+                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                            localized_text("session_replace_yes", self.config["bot_language"]),
+                            callback_data=f"session:new_confirm:{token}",
+                        ), InlineKeyboardButton(
+                            localized_text("session_replace_cancel", self.config["bot_language"]),
+                            callback_data="session:back",
+                        )]]),
+                    )
+                    return
+                if action == "new_confirm" and (len(data) != 3 or data[2] != token or not session_ids):
+                    raise SessionCandidateChanged()
+                active_session_id = await self._db_call("get_active_session_id", conversation_key) if session_ids else None
+                snapshots = [await self._snapshot_session_before_delete(
+                    conversation_key, old_session_id, was_active=old_session_id == active_session_id,
+                ) for old_session_id in session_ids]
                 session_id = await self._db_call(
                     "create_session",
                     user_id=conversation_key,
                     max_sessions=max_sessions,
                     default_model=self._default_model(),
-                    prune_old_sessions=False,
+                    expected_pruned_session_ids=session_ids,
+                    **({"expected_active_session_id": active_session_id} if session_ids else {}),
                 )
 
                 if not session_id:
@@ -1911,6 +1955,10 @@ class TelegramMenusMixin:
                         text=localized_text("session_create_failed", self.config["bot_language"])
                     )
                     return
+
+                for old_session_id, snapshot in zip(session_ids, snapshots):
+                    if snapshot is not None:
+                        await self._dispatch_session_before_delete(conversation_key, old_session_id, snapshot=snapshot)
 
                 # Новая запись уже содержит начальную историю. Текущий запрос
                 # должен сохранить свой контекст до завершения.
@@ -1962,7 +2010,8 @@ class TelegramMenusMixin:
                 # Используем кешированные режимы
                 chat_modes = self.get_chat_modes()
                 bot_language = await self._resolve_menu_language(update)
-                reply_markup = self._build_mode_group_keyboard(chat_modes, bot_language=bot_language)
+                session_id = await self._db_call("get_active_session_id", conversation_key)
+                reply_markup = self._build_mode_group_keyboard(chat_modes, bot_language=bot_language, session_id=session_id)
                 await query.edit_message_text(
                     text=localized_text("session_choose_mode_group", bot_language),
                     reply_markup=reply_markup,
@@ -2023,6 +2072,8 @@ class TelegramMenusMixin:
                     )
                 else:
                     await self.reset(update, context)
+        except SessionCandidateChanged:
+            await query.edit_message_text(localized_text("session_replace_stale", self.config["bot_language"]))
         except SessionInUseError:
             key = "session_delete_busy" if action == "delete" else "session_limit_busy"
             await query.message.reply_text(localized_text(key, self.config["bot_language"]))

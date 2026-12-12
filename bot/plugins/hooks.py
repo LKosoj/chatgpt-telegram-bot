@@ -74,6 +74,8 @@ class SessionBeforeDeletePayload:
     messages: tuple[dict, ...]
     chat_id: int | None = None
     is_deletion: bool = True
+    was_active: bool | None = None
+    session_created_at: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

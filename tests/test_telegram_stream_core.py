@@ -403,7 +403,7 @@ async def test_advance_overflow_chunk_without_existing_message_sends_both():
     assert new_sent.message_id == 11
     assert advanced is True
     edit.assert_not_awaited()
-    assert send.await_args_list == [(("aaaa", False),), (("bbbb", False),)]
+    assert send.await_args_list == [(("aaaa", True),), (("bbbb", False),)]
     assert message_ids == [10, 11]
 
 
@@ -429,3 +429,40 @@ async def test_advance_overflow_chunk_tail_send_failure_resets_sent_message():
     assert advanced is True
     edit.assert_awaited_once_with(1, "aaaa", True)
     assert message_ids == [1]
+
+@pytest.mark.asyncio
+async def test_multiple_chunks_in_one_update_keep_order_without_duplicates():
+    messages = {}
+    async def send(text, markdown):
+        mid = len(messages) + 1
+        messages[mid] = text
+        return _msg(mid)
+    async def edit(mid, text, markdown):
+        messages[mid] = text
+    content = 'A' * 3800 + 'B' * 3800 + 'C' * 1400
+    outcome = await stream_to_telegram(
+        _achunks([(content, 'not_finished'), (content, '13')]),
+        edit=edit, send=send, cutoff_for=lambda _: 0,
+    )
+    assert ''.join(messages.values()) == content
+    assert outcome.delivered and outcome.total_tokens == 13
+
+
+@pytest.mark.asyncio
+async def test_failed_closed_chunk_is_not_reported_as_delivered():
+    send = AsyncMock(side_effect=[_msg(1), _msg(2)])
+    edit = AsyncMock(side_effect=[RuntimeError('failed'), None])
+    outcome = await stream_to_telegram(
+        _achunks([('aaaa', 'not_finished'), ('aaaa\nbbbb', '3')]),
+        edit=edit, send=send, cutoff_for=lambda _: 0, chunk_size=6,
+    )
+    assert not outcome.delivered
+
+@pytest.mark.asyncio
+async def test_multiple_closed_chunks_are_sent_formatted_once():
+    send = AsyncMock(side_effect=[_msg(1), _msg(2), _msg(3)])
+    edit = AsyncMock()
+    await advance_overflow_chunk('A' * 3800 + 'B' * 3800 + 'C' * 1400,
+        last_published_chunk=0, sent_message=None, edit=edit, send=send, message_ids=[])
+    assert [call.args[1] for call in send.await_args_list] == [True, True, False]
+    edit.assert_not_awaited()

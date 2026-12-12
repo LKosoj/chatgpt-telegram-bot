@@ -207,8 +207,12 @@ class HindsightWorkersMixin:
                 user_id,
                 payload.session_id,
                 messages,
+                **({"session_created_at": payload.session_created_at}
+                   if getattr(payload, "session_created_at", None) is not None else {}),
             )
             if not inserted:
+                if getattr(payload, "was_active", None) is True:
+                    self._discard_session_turn_buffers_locked(user_id, chat_id)
                 return
             # Buffers belong to the active session: drop them only when that session is
             # the one being deleted (query the DB only when there is something to drop).
@@ -216,8 +220,12 @@ class HindsightWorkersMixin:
                 key[0] == user_id and key[2] is False
                 and (chat_id is None or key[1] == int(chat_id))
                 for key in self._turn_buffers
-            ) and await self._deleted_session_is_active(user_id, payload.session_id):
-                self._discard_session_turn_buffers_locked(user_id, chat_id)
+            ):
+                was_active = getattr(payload, "was_active", None)
+                if was_active is None:
+                    was_active = await self._deleted_session_is_active(user_id, payload.session_id)
+                if was_active:
+                    self._discard_session_turn_buffers_locked(user_id, chat_id)
         await self._append_memory_event(
             "session_before_delete",
             user_id=payload.user_id,

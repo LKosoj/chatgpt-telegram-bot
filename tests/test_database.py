@@ -1754,3 +1754,42 @@ def test_wrong_user_cannot_delete_another_users_session_files(db, tmp_path, monk
     assert db.delete_sessions_by_ids(999, [victim_session]) is False
     assert len(db.list_session_files(victim_session)) == 1
     assert victim_file.exists()
+
+
+def test_session_replacement_rechecks_candidate_and_rolls_back_on_insert_failure(db, tmp_path, monkeypatch):
+    from bot.db.sessions_repo import SessionCandidateChanged
+    from bot.session_files import session_file_path
+
+    monkeypatch.setenv("PLUGIN_STORAGE_ROOT", str(tmp_path / "storage"))
+    old = db.create_session(1001, max_sessions=1)
+    db.register_session_file(old, chat_id=1001, user_id=1001, kind="document",
+                             origin="user_upload", file_name="keep.txt")
+    attachment = session_file_path(old, "F1", "keep.txt")
+    attachment.write_text("original", encoding="utf-8")
+    with pytest.raises(SessionCandidateChanged):
+        db.create_session(1001, max_sessions=1, expected_pruned_session_ids=["stale"])
+    assert db.get_session_details(1001, old) is not None
+
+    with db.get_connection() as conn:
+        conn.execute("CREATE TRIGGER reject_new_session BEFORE INSERT ON conversation_context BEGIN SELECT RAISE(ABORT, 'test failure'); END")
+        conn.commit()
+    assert db.create_session(1001, max_sessions=1, expected_pruned_session_ids=[old]) is None
+    assert db.get_session_details(1001, old) is not None
+    assert db.get_active_session_id(1001) == old
+    assert len(db.list_session_files(old)) == 1
+    assert attachment.read_text(encoding="utf-8") == "original"
+
+
+def test_session_replacement_rejects_changed_active_session(db):
+    from bot.db.sessions_repo import SessionCandidateChanged
+
+    old = db.create_session(1002, max_sessions=3)
+    other = db.create_session(1002, max_sessions=3)
+    candidates = db.get_oldest_session_ids_for_limit(1002, max_sessions=2)
+    db.switch_active_session(1002, old)
+    with pytest.raises(SessionCandidateChanged):
+        db.create_session(1002, max_sessions=2, expected_pruned_session_ids=candidates,
+                          expected_active_session_id=other)
+    assert {s["session_id"] for s in db.list_user_sessions(1002)} == {old, other}
+    with pytest.raises(SessionCandidateChanged):
+        db.create_session(1002, max_sessions=3, expected_active_session_id=None)

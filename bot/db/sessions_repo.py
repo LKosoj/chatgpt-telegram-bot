@@ -17,6 +17,11 @@ from ..session_activity import SessionInUseError, protected_session_ids, session
 from .connection import _first_openai_model_from_env
 
 logger = logging.getLogger("bot.database")
+_UNSET_ACTIVE_SESSION = object()
+
+
+class SessionCandidateChanged(RuntimeError):
+    """The sessions selected for replacement are no longer current."""
 
 
 class ConversationContextResult(NamedTuple):
@@ -580,6 +585,8 @@ class SessionsRepositoryMixin:
         openai_helper: Any = None,
         prune_old_sessions: bool = True,
         default_model: Optional[str] = None,
+        expected_pruned_session_ids: Optional[List[str]] = None,
+        expected_active_session_id: Any = _UNSET_ACTIVE_SESSION,
     ) -> Optional[str]:
         """Создание новой сессии с сохранением режима из активной сессии."""
         try:
@@ -596,7 +603,7 @@ class SessionsRepositoryMixin:
                 self._ensure_user(cursor, user_id)  # type: ignore[attr-defined]
                 cursor.execute(
                     """
-                    SELECT context, parse_mode, temperature, max_tokens_percent
+                    SELECT context, parse_mode, temperature, max_tokens_percent, session_id
                     FROM conversation_context
                     WHERE user_id = ? AND is_active = 1
                     ORDER BY updated_at DESC, created_at DESC, rowid DESC
@@ -605,6 +612,9 @@ class SessionsRepositoryMixin:
                     (user_id,),
                 )
                 active_row = cursor.fetchone()
+                active_session_id = active_row["session_id"] if active_row else None
+                if expected_active_session_id is not _UNSET_ACTIVE_SESSION and active_session_id != expected_active_session_id:
+                    raise SessionCandidateChanged()
                 if active_row:
                     parse_mode = active_row["parse_mode"]
                     temperature = active_row["temperature"]
@@ -617,13 +627,15 @@ class SessionsRepositoryMixin:
 
                 pruned_session_ids: List[str] = []
                 if prune_old_sessions:
-                    # Plugin subscribers receive ``on_session_before_delete`` from
-                    # the bot before ``create_session`` is invoked; here we just prune.
+                    # The menu snapshots candidates before replacement and notifies
+                    # plugins only after this transaction succeeds.
                     oldest = self._oldest_session_ids_for_limit(
                         cursor,
                         user_id,
                         max_sessions=max_sessions,
                     )
+                    if expected_pruned_session_ids is not None and oldest != expected_pruned_session_ids:
+                        raise SessionCandidateChanged()
                     if protected_session_ids(user_id):
                         cursor.execute("SELECT COUNT(*) FROM conversation_context WHERE user_id = ?", (user_id,))
                         total = cursor.fetchone()[0]
@@ -678,7 +690,7 @@ class SessionsRepositoryMixin:
             logger.info(f"Создана сессия {new_session_id} для пользователя {user_id}")
             return new_session_id
 
-        except SessionInUseError:
+        except (SessionInUseError, SessionCandidateChanged):
             raise
         except Exception as e:
             logger.error(f"Ошибка при создании сессии: {e}", exc_info=True)
@@ -977,6 +989,8 @@ class SessionsRepositoryMixin:
         openai_helper: Any = None,
         prune_old_sessions: bool = True,
         default_model: Optional[str] = None,
+        expected_pruned_session_ids: Optional[List[str]] = None,
+        expected_active_session_id: Any = _UNSET_ACTIVE_SESSION,
     ) -> Optional[str]:
         return await self._run_db_method(  # type: ignore[attr-defined]
             "create_session",
@@ -987,6 +1001,8 @@ class SessionsRepositoryMixin:
             openai_helper,
             prune_old_sessions,
             default_model,
+            expected_pruned_session_ids,
+            expected_active_session_id,
         )
 
     async def switch_active_session_async(self, user_id: int, session_id: str) -> bool:

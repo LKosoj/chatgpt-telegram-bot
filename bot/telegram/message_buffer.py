@@ -28,7 +28,7 @@ class MessageBufferMixin:
     media_group_lock: asyncio.Lock
     media_group_timeout: float
 
-    async def _queue_vision_media_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def _queue_vision_media_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE, session_id: str | None = None) -> None:
         message = update.message
         image = self._image_attachment_from_message(message)
         if image is None:
@@ -68,21 +68,34 @@ class MessageBufferMixin:
         }
 
         async with self.media_group_lock:
-            buffer_data = self.media_group_buffer.setdefault(key, {"items": [], "timer": None})
+            buffer_data = self.media_group_buffer.get(key)
+            if buffer_data is None:
+                self._remember_inflight_session(get_conversation_key(update), session_id)
+                buffer_data = {"items": [], "timer": None, "session_id": session_id, "update": update}
+                self.media_group_buffer[key] = buffer_data
+            item["session_id"] = buffer_data["session_id"]
             buffer_data["items"].append(item)
             if buffer_data["timer"] is None or buffer_data["timer"].done():
                 buffer_data["timer"] = self._track_task(
                     self._delayed_process_vision_media_group(key),
                     name=f"vision_media_group_{key[0]}_{key[1]}",
                 )
+                def release_album(_task):
+                    if self.media_group_buffer.get(key) is buffer_data:
+                        self.media_group_buffer.pop(key)
+                    album_update = buffer_data.pop("update", None)
+                    if album_update is not None:
+                        self._forget_inflight_session(get_conversation_key(album_update), buffer_data["session_id"])
+                buffer_data["timer"].add_done_callback(release_album)
 
     async def _delayed_process_vision_media_group(self, key) -> None:
-        await asyncio.sleep(getattr(self, "media_group_timeout", getattr(self, "buffer_timeout", 1.0)))
-        async with self.media_group_lock:
-            buffer_data = self.media_group_buffer.pop(key, None)
-        if not buffer_data:
-            return
+        buffer_data = None
         try:
+            await asyncio.sleep(getattr(self, "media_group_timeout", getattr(self, "buffer_timeout", 1.0)))
+            async with self.media_group_lock:
+                buffer_data = self.media_group_buffer.pop(key, None)
+            if not buffer_data:
+                return
             await self._process_vision_media_group(buffer_data["items"])
         except Exception as exc:
             logger.error(

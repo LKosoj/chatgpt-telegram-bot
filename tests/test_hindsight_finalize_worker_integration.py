@@ -206,3 +206,61 @@ async def test_worker_status_becomes_failed_after_max_attempts(db, monkeypatch):
     rows = _job_rows(db)
     assert rows[0]["attempts"] == 2
     assert rows[0]["status"] == "failed"
+
+
+@pytest.mark.parametrize("created_at,expected", [
+    ("2025-01-01 11:59:59", False),
+    ("2025-01-01 12:00:00", False),
+    ("2025-01-01 12:00:01", True),
+    (None, False),
+    ("invalid", False),
+])
+@pytest.mark.asyncio
+async def test_deleted_session_snapshot_respects_memory_clear_time(db, created_at, expected):
+    plugin = _make_plugin(db)
+    with db.get_connection() as conn:
+        conn.execute("INSERT INTO hindsight_memory_clear_state (user_id, clear_generation, cleared_at) VALUES (?, ?, ?)",
+                     (321, 1, "2025-01-01 12:00:00"))
+    await plugin.on_session_before_delete(SessionBeforeDeletePayload(
+        user_id=321, session_id="deleted", was_active=True, session_created_at=created_at,
+        messages=({"role": "user", "content": "remember"},),
+    ))
+    assert bool(_job_rows(db)) is expected
+
+
+@pytest.mark.asyncio
+async def test_existing_session_date_takes_precedence_over_snapshot(db):
+    plugin = _make_plugin(db)
+    session_id = db.create_session(322)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE conversation_context SET created_at = ? WHERE session_id = ?",
+                     ("2025-01-01 11:59:59", session_id))
+        conn.execute("INSERT INTO hindsight_memory_clear_state (user_id, clear_generation, cleared_at) VALUES (?, ?, ?)",
+                     (322, 1, "2025-01-01 12:00:00"))
+    await plugin.on_session_before_delete(SessionBeforeDeletePayload(
+        user_id=322, session_id=session_id, was_active=True, session_created_at="2025-01-01 12:00:01",
+        messages=({"role": "user", "content": "remember"},),
+    ))
+    assert not _job_rows(db)
+
+
+@pytest.mark.parametrize("created_at,expected", [
+    ("2025-01-01 11:59:59", False),
+    ("2025-01-01 12:00:01", True),
+])
+@pytest.mark.asyncio
+async def test_real_deleted_session_snapshot_after_memory_clear(db, created_at, expected):
+    plugin = _make_plugin(db)
+    session_id = db.create_session(323)
+    with db.get_connection() as conn:
+        conn.execute("UPDATE conversation_context SET created_at = ? WHERE session_id = ?", (created_at, session_id))
+        conn.execute("INSERT INTO hindsight_memory_clear_state (user_id, clear_generation, cleared_at) VALUES (?, ?, ?)",
+                     (323, 1, "2025-01-01 12:00:00"))
+    details = db.get_session_details(323, session_id)
+    with db.get_connection() as conn:
+        conn.execute("DELETE FROM conversation_context WHERE session_id = ?", (session_id,))
+    await plugin.on_session_before_delete(SessionBeforeDeletePayload(
+        user_id=323, session_id=session_id, was_active=True, session_created_at=details["created_at"],
+        messages=({"role": "user", "content": "remember"},),
+    ))
+    assert bool(_job_rows(db)) is expected

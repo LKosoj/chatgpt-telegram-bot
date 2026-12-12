@@ -772,3 +772,42 @@ async def test_paused_future_once_can_resume(tmp_path, cron_db):
     await plugin._handle_job_action("resume", job["id"], 100, 42, FakeBot(), SimpleNamespace(reply_text=AsyncMock()))
     stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
     assert not stored["paused"] and stored["next_run_at"] == job["next_run_at"]
+
+@pytest.mark.parametrize('text', ['daily at 9:5', 'завтра в 10:7', 'every 1 hour 30 minutes', 'in 5 minutes extra', 'every 1 hourlygarbage'])
+def test_schedule_rejects_partially_recognized_input(text):
+    assert AgentCronPlugin()._parse_schedule(text) is None
+
+
+def test_next_run_is_human_readable_in_both_languages():
+    from datetime import datetime, timedelta
+    plugin = AgentCronPlugin()
+    now = datetime.now()
+    assert plugin._format_next_run(now.isoformat(), 'en') == f'today {now:%H:%M}'
+    tomorrow = now + timedelta(days=1)
+    assert plugin._format_next_run(tomorrow.isoformat(), 'ru') == f'завтра {tomorrow:%H:%M}'
+    later = now + timedelta(days=2)
+    assert plugin._format_next_run(later.isoformat(), 'en') == f'{later:%d.%m.%Y %H:%M}'
+
+
+@pytest.mark.parametrize('unit', ['min', 'mins', 'minute', 'minutes', 'мин', 'минута', 'минуту', 'минуты', 'минут', 'hour', 'hours', 'час', 'часа', 'часов', 'day', 'days', 'день', 'дня', 'дней'])
+def test_schedule_accepts_supported_units(unit):
+    assert AgentCronPlugin()._parse_schedule(f'in 2 {unit}') is not None
+
+@pytest.mark.parametrize('text', ['2030-01-01 10:7', '2030-01-01T10:7', '01.01.2030 10:7'])
+def test_exact_date_rejects_incomplete_minutes(text):
+    assert AgentCronPlugin()._parse_schedule(text) is None
+
+
+def test_cron_daily_repeats_across_midnight_and_rejects_past(monkeypatch):
+    from datetime import datetime
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2030, 1, 1, 23, 59, tzinfo=tz)
+    monkeypatch.setattr('bot.plugins.agent_cron.datetime', FrozenDateTime)
+    plugin = AgentCronPlugin()
+    parsed = plugin._parse_schedule('daily at 00:01')
+    assert parsed['next_run_at'] == '2030-01-02T00:01:00'
+    plugin._advance_job(parsed)
+    assert parsed['next_run_at'] == '2030-01-02T00:01:00'
+    assert plugin._parse_creation_schedule('2030-01-01 10:00') is None

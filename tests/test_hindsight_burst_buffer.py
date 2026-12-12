@@ -674,3 +674,41 @@ async def test_sweep_flushes_trailing_user_after_fallback_window(monkeypatch):
     assert (1, 1, False) not in plugin._turn_buffers
     flushed_messages = plugin._db_run_sync.call_args.args[3]
     assert flushed_messages == [{"role": "user", "content": "orphaned user message"}]
+
+
+@pytest.mark.parametrize("was_active", [True, False])
+@pytest.mark.asyncio
+async def test_replacement_uses_saved_active_status_without_touching_other_buffers(was_active):
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7)
+    await _full_turn(plugin, user_id=42, chat_id=8)
+    await _full_turn(plugin, user_id=43, chat_id=7)
+    await plugin.on_assistant_response(_autonomous_assistant_payload(user_id=42, chat_id=7))
+    plugin.db_handle.fetch_one = AsyncMock(side_effect=AssertionError("active session was already replaced"))
+    payload = SessionBeforeDeletePayload(
+        user_id=42, session_id="old", chat_id=7, was_active=was_active,
+        messages=({"role": "user", "content": "remember"},),
+    )
+    await plugin.on_session_before_delete(payload)
+    assert ((42, 7, False) in plugin._turn_buffers) is (not was_active)
+    assert (42, 7, True) in plugin._turn_buffers
+    assert (42, 8, False) in plugin._turn_buffers
+    assert (43, 7, False) in plugin._turn_buffers
+    plugin.db_handle.fetch_one.assert_not_awaited()
+
+
+@pytest.mark.parametrize("was_active,cleared", [(True, True), (False, False), (None, False)])
+@pytest.mark.asyncio
+async def test_rejected_replacement_discards_only_known_active_buffer(was_active, cleared):
+    plugin = _make_plugin(hindsight_burst_max_turns=100)
+    await _full_turn(plugin, user_id=42, chat_id=7)
+    await _full_turn(plugin, user_id=42, chat_id=8)
+    await plugin.on_assistant_response(_autonomous_assistant_payload(user_id=42, chat_id=7))
+    plugin._db_run_sync = AsyncMock(return_value=False)
+    await plugin.on_session_before_delete(SessionBeforeDeletePayload(
+        user_id=42, session_id="old", chat_id=7, was_active=was_active,
+        messages=({"role": "user", "content": "remember"},),
+    ))
+    assert ((42, 7, False) not in plugin._turn_buffers) is cleared
+    assert (42, 7, True) in plugin._turn_buffers
+    assert (42, 8, False) in plugin._turn_buffers

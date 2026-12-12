@@ -359,6 +359,7 @@ class HindsightStorageMixin:
     def _enqueue_finalize_job_sync(
         self, db, user_id: int, session_id: str, messages: list[dict[str, Any]],
         kind: str = "session_close", autonomous: bool = False,
+        session_created_at: str | None = None,
     ) -> bool:
         # autonomous defaults False and stays False for every session_close call
         # (on_session_before_delete never passes it): a session mixes live and
@@ -377,13 +378,12 @@ class HindsightStorageMixin:
             ).fetchone()
             clear_generation = self._clear_generation_from_conn(cursor, user_id)
             cleared_jd = self._cleared_julianday_from_conn(cursor, user_id)
-            if cleared_jd is not None and not session_row:
-                return False
             session_jd = None
-            if session_row:
+            created_at = session_row["created_at"] if session_row else session_created_at
+            if created_at is not None:
                 session_jd = cursor.execute(
                     "SELECT julianday(?) AS jd",
-                    (session_row["created_at"],),
+                    (created_at,),
                 ).fetchone()["jd"]
             if cleared_jd is not None and (session_jd is None or session_jd <= cleared_jd):
                 return False

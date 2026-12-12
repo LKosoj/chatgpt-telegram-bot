@@ -18,6 +18,7 @@ from .chat_response_utils import (
     response_prompt_completion_tokens,
     response_total_tokens,
 )
+from .i18n import localized_text
 from .conversation_state import _UNSET
 from .response_images import ResponseImages, prepare_image_answer, render_image_answer
 from .session_logger import get_trace
@@ -503,8 +504,8 @@ class ChatRun:
                 )
                 self._set_usage_split(helper, state_key, None)
                 _record_run_end_once("error")
-                if answer:
-                    yield answer, str(tokens_used)
+                notice = localized_text("stream_interrupted", helper.config.get("bot_language", "en"))
+                yield (answer + "\n\n" + notice if answer else notice), str(tokens_used or 0)
                 return
             finally:
                 close_stream = getattr(response, "aclose", None)

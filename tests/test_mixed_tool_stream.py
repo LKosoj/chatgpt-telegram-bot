@@ -379,7 +379,7 @@ async def test_stream_mid_stream_exception_flushes_pending_and_drops_unclosed_th
         out1 = [item async for item in helper1.get_chat_response_stream(1, "hi", user_id=1)]
     finally:
         clear_trace(token1)
-    assert out1[-1][0] == "ok "
+    assert out1[-1][0] == "ok \n\nResponse interrupted. Please try again."
     assert "secret" not in out1[-1][0]
     assert _run_end_reasons(slog1) == ["error"]
 
@@ -396,7 +396,7 @@ async def test_stream_mid_stream_exception_flushes_pending_and_drops_unclosed_th
         out2 = [item async for item in helper2.get_chat_response_stream(1, "hi", user_id=1)]
     finally:
         clear_trace(token2)
-    assert out2[-1][0] == "1 <"
+    assert out2[-1][0] == "1 <\n\nResponse interrupted. Please try again."
     assert _run_end_reasons(slog2) == ["error"]
 
 

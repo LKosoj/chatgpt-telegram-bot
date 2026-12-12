@@ -97,6 +97,7 @@ def _with_async_db_facade(db):
         "save_conversation_context",
         "get_active_session_id",
         "get_conversation_context",
+        "get_session_details",
     ):
         async def _call(*args, _method_name=method_name, **kwargs):
             return getattr(db, _method_name)(*args, **kwargs)
@@ -116,6 +117,7 @@ def _make_db(active_sessions=None):
         delete_sessions_by_ids=MagicMock(return_value=True),
         save_conversation_context=MagicMock(),
         get_active_session_id=MagicMock(return_value="session-active"),
+        get_session_details=MagicMock(return_value={"created_at": "2026-01-01 10:00:00", "context": {"messages": [{"role": "user", "content": "group history"}]}}),
         get_conversation_context=MagicMock(return_value=(
             {"messages": [{"role": "user", "content": "group history"}]},
             "HTML",
@@ -225,7 +227,6 @@ def _make_bot(active_sessions=None):
         }
     })
     bot._dispatch_session_before_delete = AsyncMock(return_value=10)
-    bot._dispatch_and_delete_oldest_sessions_for_limit = AsyncMock()
     bot.reset = AsyncMock()
     return bot
 
@@ -303,18 +304,13 @@ def test_session_mode_display_name_ignores_malformed_mode_key():
 
 @pytest.mark.asyncio
 async def test_group_prompt_selection_uses_group_conversation_key_for_session_db():
-    bot = _make_bot(active_sessions=[])
-    update = _group_update("prompt:assistant")
+    bot = _make_bot(active_sessions=[{"session_id": "session-active", "is_active": True}])
+    update = _group_update("prompt:d1c00b95b0af4bd6:a39a7ffad4a3013f")
 
     await bot.handle_prompt_selection(update, _make_context())
 
-    bot.db.list_user_sessions.assert_called_once_with(-100123, is_active=1)
-    bot.db.create_session.assert_called_once_with(
-        user_id=-100123,
-        max_sessions=5,
-        default_model=None,
-        prune_old_sessions=False,
-    )
+    bot.db.get_active_session_id.assert_called_once_with(-100123)
+    bot.db.create_session.assert_not_called()
     bot.db.save_conversation_context.assert_called_once()
     assert bot.db.save_conversation_context.call_args.args[0] == -100123
     assert -100123 in bot.openai.conversations
@@ -345,7 +341,7 @@ async def test_group_session_new_uses_group_key_and_lowercase_max_sessions_confi
         user_id=-100123,
         max_sessions=3,
         default_model=None,
-        prune_old_sessions=False,
+        expected_pruned_session_ids=[],
     )
     bot.openai.reset_chat_history.assert_called_once_with(
         chat_id=-100123,
@@ -471,64 +467,33 @@ async def test_dispatch_session_before_delete_swallows_snapshot_read_error():
     bot.openai.plugin_manager.dispatch_blocking.assert_not_awaited()
 
 
+@pytest.mark.parametrize("active", [True, False])
 @pytest.mark.asyncio
-async def test_enqueue_and_delete_oldest_sessions_dispatches_before_delete():
-    order = []
+async def test_group_session_new_prunes_old_sessions_after_hindsight_enqueue(active):
     bot = _make_bot()
-    # Use real _dispatch_session_before_delete so dispatch_blocking is invoked.
-    bot._dispatch_session_before_delete = lambda *args, **kwargs: ChatGPTTelegramBot._dispatch_session_before_delete(bot, *args, **kwargs)
-    bot.db.get_oldest_session_ids_for_limit.return_value = ["old-1", "old-2"]
-
-    async def _dispatch(*_args, **_kwargs):
-        order.append("dispatch")
-    bot.openai.plugin_manager.dispatch_blocking.side_effect = _dispatch
-    bot.db.delete_sessions_by_ids.side_effect = lambda *_args: order.append("delete") or True
-
-    await ChatGPTTelegramBot._dispatch_and_delete_oldest_sessions_for_limit(bot, -100123, 3)
-
-    # Each session triggers one dispatch; delete is a single call after all dispatches.
-    assert order == ["dispatch", "dispatch", "delete"]
-    bot.db.delete_sessions_by_ids.assert_called_once_with(-100123, ["old-1", "old-2"])
-
-
-@pytest.mark.asyncio
-async def test_enqueue_and_delete_oldest_sessions_continues_after_dispatch_failure():
-    bot = _make_bot()
-    bot._dispatch_session_before_delete = lambda *args, **kwargs: ChatGPTTelegramBot._dispatch_session_before_delete(bot, *args, **kwargs)
+    bot.config["max_sessions"] = 1
+    bot.db.count_user_sessions.return_value = 1
+    bot.db.get_active_session_id.return_value = "old-1" if active else "another"
     bot.db.get_oldest_session_ids_for_limit.return_value = ["old-1"]
-    bot.openai.plugin_manager.dispatch_blocking.side_effect = RuntimeError("dispatch failed")
-
-    await ChatGPTTelegramBot._dispatch_and_delete_oldest_sessions_for_limit(bot, -100123, 3)
-
-    bot.db.delete_sessions_by_ids.assert_called_once_with(-100123, ["old-1"])
-
-
-@pytest.mark.asyncio
-async def test_group_session_new_prunes_old_sessions_after_hindsight_enqueue():
-    order = []
-    bot = _make_bot()
-    bot._dispatch_and_delete_oldest_sessions_for_limit = AsyncMock(
-        side_effect=lambda *_: order.append("prune")
-    )
-    bot.db.create_session.side_effect = lambda **_kwargs: order.append("create") or "session-new"
-    bot.config["max_sessions"] = 3
+    bot.db.list_user_sessions.return_value = [{"session_id": "old-1", "session_name": "Old"}]
     update = _group_update("session:new")
-
     await bot.handle_session_callback(update, _make_context())
-
-    assert order == ["prune", "create"]
-    bot._dispatch_and_delete_oldest_sessions_for_limit.assert_awaited_once_with(-100123, 3)
-    bot.db.create_session.assert_called_once_with(
-        user_id=-100123,
-        max_sessions=3,
-        default_model=None,
-        prune_old_sessions=False,
-    )
-    bot.openai.reset_chat_history.assert_called_once_with(
-        chat_id=-100123,
-        content='',
-        session_id="session-new",
-    )
+    bot.db.create_session.assert_not_called()
+    confirm = update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    order = []
+    bot._dispatch_session_before_delete = ChatGPTTelegramBot._dispatch_session_before_delete.__get__(bot)
+    bot.openai.plugin_manager.dispatch_blocking.side_effect = lambda *_args, **_kwargs: order.append("hook")
+    bot.db.create_session.side_effect = lambda **_kwargs: order.append("create") or "session-new"
+    await bot.handle_session_callback(_group_update(confirm), _make_context())
+    assert order == ["create", "hook"]
+    payload = bot.openai.plugin_manager.dispatch_blocking.await_args.args[1]
+    assert payload.session_id == "old-1"
+    assert payload.was_active is active
+    assert payload.session_created_at == "2026-01-01 10:00:00"
+    bot.db.get_session_details.assert_called_once_with(-100123, "old-1")
+    assert payload.messages == ({"role": "user", "content": "group history"},)
+    assert bot.db.create_session.call_args.kwargs["expected_pruned_session_ids"] == ["old-1"]
+    assert bot.db.create_session.call_args.kwargs["expected_active_session_id"] == ("old-1" if active else "another")
 
 
 @pytest.mark.asyncio
@@ -576,9 +541,6 @@ async def test_new_session_at_limit_excludes_busy_session_and_explains_what_to_d
     bot = _make_bot()
     bot.config.update(bot_language="ru", max_sessions=1)
     bot.db.count_user_sessions.return_value = 1
-    bot._dispatch_and_delete_oldest_sessions_for_limit = (
-        ChatGPTTelegramBot._dispatch_and_delete_oldest_sessions_for_limit.__get__(bot)
-    )
     update = _group_update("session:new")
     owner = update.effective_chat.id
     bot._remember_inflight_session(owner, "session-active")
@@ -612,16 +574,17 @@ async def test_mode_change_does_not_copy_cached_history_from_another_session():
     bot = _make_bot(active_sessions=[{"session_id": "session-new", "is_active": True}])
     bot.openai.load_session(-100123, "session-old", [{"role": "user", "content": "old history"}])
     bot.openai.history_session_id = lambda chat_id: bot.openai.loaded_conversation_sessions.get(chat_id)
-    await bot.handle_prompt_selection(_group_update("prompt:assistant"), _make_context())
+    await bot.handle_prompt_selection(_group_update("prompt:d1c00b95b0af4bd6:a39a7ffad4a3013f"), _make_context())
     assert bot.openai.conversations[-100123][-1]["content"] == "group history"
 
 
 @pytest.mark.asyncio
 async def test_mode_change_preserves_warm_history_of_active_session():
     bot = _make_bot(active_sessions=[{"session_id": "session-new", "is_active": True}])
+    bot.db.get_active_session_id.return_value = "session-new"
     bot.openai.load_session(-100123, "session-new", [{"role": "user", "content": "warm history"}])
     bot.openai.history_session_id = lambda chat_id: bot.openai.loaded_conversation_sessions.get(chat_id)
-    await bot.handle_prompt_selection(_group_update("prompt:assistant"), _make_context())
+    await bot.handle_prompt_selection(_group_update("prompt:2c1ca2e48ccf5d78:a39a7ffad4a3013f"), _make_context())
     assert bot.openai.conversations[-100123][-1]["content"] == "warm history"
     bot.db.get_conversation_context.assert_not_called()
 
@@ -730,3 +693,92 @@ async def test_session_preview_empty_history():
     await bot.handle_session_callback(update, _make_context())
     text = update.callback_query.edit_message_text.call_args.args[0]
     assert "Total messages: 0" in text and "hidden" not in text
+
+
+@pytest.mark.asyncio
+async def test_old_mode_menu_does_not_change_new_session():
+    import hashlib
+    from bot.i18n import localized_text
+
+    bot = _make_bot(active_sessions=[{"session_id": "new", "is_active": True}])
+    bot.db.get_active_session_id.return_value = "new"
+    token = lambda value: hashlib.sha256(value.encode()).hexdigest()[:16]
+    update = _group_update(f"prompt:{token('old')}:{token('assistant')}")
+    await bot.handle_prompt_selection(update, _make_context())
+    bot.db.save_conversation_context.assert_not_called()
+    assert update.callback_query.edit_message_text.await_args.args[0] == localized_text("session_mode_stale", "en")
+
+
+@pytest.mark.asyncio
+async def test_mode_selection_creates_first_session():
+    import hashlib
+
+    bot = _make_bot()
+    bot.db.get_active_session_id.return_value = None
+    token = lambda value: hashlib.sha256(value.encode()).hexdigest()[:16]
+    update = _group_update(f"prompt:{token('None')}:{token('assistant')}")
+    await bot.handle_prompt_selection(update, _make_context())
+    assert bot.db.create_session.call_args.kwargs["expected_active_session_id"] is None
+    assert bot.db.create_session.call_args.kwargs["expected_pruned_session_ids"] == []
+
+
+@pytest.mark.asyncio
+async def test_session_replacement_cancel_and_changed_candidate():
+    bot = _make_bot()
+    bot.config["max_sessions"] = 1
+    bot.db.count_user_sessions.return_value = 1
+    bot.db.get_oldest_session_ids_for_limit.return_value = ["old"]
+    bot.db.list_user_sessions.return_value = [{"session_id": "old", "session_name": "Old"}]
+    update = _group_update("session:new")
+    await bot.handle_session_callback(update, _make_context())
+    buttons = update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    await bot.handle_session_callback(_group_update(buttons[1].callback_data), _make_context())
+    bot.db.create_session.assert_not_called()
+    bot.db.get_oldest_session_ids_for_limit.return_value = ["other"]
+    await bot.handle_session_callback(_group_update(buttons[0].callback_data), _make_context())
+    bot.db.create_session.assert_not_called()
+    bot._dispatch_session_before_delete.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.asyncio
+async def test_failed_session_replacement_does_not_notify_plugins(stale):
+    bot = _make_bot()
+    bot.config["max_sessions"] = 1
+    bot.db.count_user_sessions.return_value = 1
+    bot.db.get_oldest_session_ids_for_limit.return_value = ["old"]
+    bot.db.list_user_sessions.return_value = [{"session_id": "old", "session_name": "Old"}]
+    if stale:
+        from bot.db.sessions_repo import SessionCandidateChanged
+        bot.db.create_session.side_effect = SessionCandidateChanged()
+    else:
+        bot.db.create_session.return_value = None
+    bot._dispatch_session_before_delete = ChatGPTTelegramBot._dispatch_session_before_delete.__get__(bot)
+    update = _group_update("session:new")
+    await bot.handle_session_callback(update, _make_context())
+    confirm = update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].callback_data
+    await bot.handle_session_callback(_group_update(confirm), _make_context())
+    bot.openai.plugin_manager.dispatch_blocking.assert_not_awaited()
+
+
+@pytest.mark.parametrize("language,menu_label,preview_label", [
+    ("en", "User messages: 1", "Total messages: 2 (user and bot)"),
+    ("ru", "Сообщений пользователей: 1", "Всего сообщений: 2 (пользователи и бот)"),
+])
+@pytest.mark.asyncio
+async def test_session_menu_and_preview_distinguish_message_counts(language, menu_label, preview_label):
+    sessions = [{"session_id": "s1", "session_name": "One", "is_active": True, "message_count": 1}]
+    bot = _make_bot(active_sessions=sessions)
+    bot.config["bot_language"] = language
+    bot.openai.config = {"model": "model"}
+    bot.openai.get_current_model_async = AsyncMock(return_value="model")
+    update = _group_update("session:back")
+    await ChatGPTTelegramBot.reset(bot, update, _make_context())
+    assert menu_label in update.callback_query.edit_message_text.await_args.kwargs["text"]
+    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "One", "created_at": "today"})
+    bot.db.get_conversation_context.return_value = ({"messages": [
+        {"role": "user", "content": "hello"}, {"role": "assistant", "content": "answer"},
+    ]}, "HTML", 0.1, 80, "s1")
+    update = _group_update("session:preview:s1")
+    await bot.handle_session_callback(update, _make_context())
+    assert preview_label in update.callback_query.edit_message_text.await_args.args[0]

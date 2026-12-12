@@ -59,7 +59,7 @@ from .session_files import (
 )
 from .conversation_key import get_conversation_key
 from .request_context import RequestContext
-from .session_activity import SessionInUseError
+from .session_activity import SessionInUseError, session_activity_lock
 from .steering_router import SteeringDecision
 from .tool_result import direct_result_payload, json_dict
 from .user_settings import USER_LANGUAGE_SETTING
@@ -621,7 +621,7 @@ class ChatGPTTelegramBot(
     ) -> dict[str, Any]:
         entry["cancelled"] = True
         if clear_steering:
-            self._clear_pending_steering_for_chat(entry["chat_id"], entry.get("session_id"))
+            self._clear_pending_steering_for_chat(entry["chat_id"], entry.get("session_id"), entry.get("user_id"))
 
         if detach_busy_status:
             busy_status = entry.get("busy_status")
@@ -650,8 +650,17 @@ class ChatGPTTelegramBot(
             return None
         return self._cancel_turn_entry(entry, clear_steering=clear_steering)
 
-    def _clear_pending_steering_for_chat(self, chat_id: int, session_id: str | None) -> None:
-        self._drain_steering_messages(chat_id, session_id=session_id, exact_session=True)
+    def _clear_pending_steering_for_chat(self, chat_id: int, session_id: str | None, user_id: int | None) -> None:
+        with session_activity_lock:
+            items = self._drain_steering_messages(chat_id)
+            for item in items:
+                if item.session_id == session_id and (item.mode == "steer" or item.user_id in (None, user_id)):
+                    continue
+                self._enqueue_steering_message(
+                    chat_id=chat_id, text=item.text, raw_text=item.raw_text, user_id=item.user_id,
+                    session_id=item.session_id, update=item.update, context=item.context,
+                    message_id=item.message_id, message_timestamp=item.message_timestamp, mode=item.mode,
+                )
 
     def _queued_messages(self, chat_id, session_id, user_id):
         snapshot = getattr(self.openai, "snapshot_steering_messages", None)
@@ -1074,19 +1083,19 @@ class ChatGPTTelegramBot(
                     log_exception_shape(exc),
                 )
 
-    async def _dispatch_session_before_delete(self, user_id: int, session_id: str | None) -> int:
-        """Fire ``on_session_before_delete`` so plugin subscribers can react.
-
-        Returns 1 if a payload was dispatched, 0 if skipped (no session_id /
-        empty context).
-        """
-        if not session_id:
-            return 0
-        pm = getattr(self.openai, "plugin_manager", None)
-        if pm is None:
-            return 0
+    async def _snapshot_session_before_delete(
+        self, user_id: int, session_id: str, *, was_active: bool | None = None,
+    ) -> SessionBeforeDeletePayload | None:
         try:
-            context, _, _, _, _ = await self._db_call("get_conversation_context", user_id, session_id)
+            created_at = None
+            if was_active is not None:
+                details = await self._db_call("get_session_details", user_id, session_id)
+                if details is None:
+                    return None
+                context = details.get("context")
+                created_at = details.get("created_at")
+            else:
+                context, _, _, _, _ = await self._db_call("get_conversation_context", user_id, session_id)
             messages = context.get('messages', []) if isinstance(context, dict) else []
             messages = [dict(message) for message in messages if isinstance(message, dict)]
         except Exception as exc:
@@ -1098,13 +1107,27 @@ class ChatGPTTelegramBot(
             )
             # Policy A: снимок для хука best-effort, само удаление сессии
             # (и prune перед созданием новой) не должно блокироваться отказом чтения.
-            return 0
+            return None
 
-        payload = SessionBeforeDeletePayload(
+        return SessionBeforeDeletePayload(
             user_id=user_id,
             session_id=session_id,
-            messages=tuple(messages), chat_id=user_id, is_deletion=True,
+            messages=tuple(messages), chat_id=user_id, is_deletion=True, was_active=was_active,
+            session_created_at=created_at,
         )
+
+    async def _dispatch_session_before_delete(
+        self, user_id: int, session_id: str | None, *, snapshot: SessionBeforeDeletePayload | None = None,
+    ) -> int:
+        """Notify plugins of a session deletion, using a previously captured snapshot when provided."""
+        if not session_id:
+            return 0
+        pm = getattr(self.openai, "plugin_manager", None)
+        if pm is None:
+            return 0
+        payload = snapshot if snapshot is not None else await self._snapshot_session_before_delete(user_id, session_id)
+        if payload is None:
+            return 0
         try:
             await pm.dispatch_blocking(
                 HookEvent.ON_SESSION_BEFORE_DELETE,
@@ -1197,30 +1220,6 @@ class ChatGPTTelegramBot(
                 await asyncio.sleep(interval)
             except asyncio.CancelledError:
                 break
-
-    async def _dispatch_and_delete_oldest_sessions_for_limit(
-        self,
-        user_id: int,
-        max_sessions: int,
-        exclude_session_ids: list[str] | None = None,
-    ) -> None:
-        protected = self._protected_session_ids(user_id)
-        excluded = sorted(protected.union(exclude_session_ids or ()))
-        session_ids = await self._db_call(
-            "get_oldest_session_ids_for_limit",
-            user_id,
-            max_sessions=max_sessions,
-            exclude_session_ids=excluded or None,
-        )
-        total = await self._db_call("count_user_sessions", user_id)
-        if total - len(session_ids) >= max_sessions:
-            raise SessionInUseError("Session limit reached while requests are running")
-        if not session_ids:
-            return
-        for session_id in session_ids:
-            await self._dispatch_session_before_delete(user_id, session_id)
-        if not await self._db_call("delete_sessions_by_ids", user_id, session_ids):
-            raise RuntimeError(f"Failed to delete old sessions for user {user_id}: {session_ids}")
 
     async def _send_markdown_or_plain(self, update: Update, text: str) -> None:
         """Send `text` chunk-by-chunk, trying Markdown first and falling
@@ -2050,7 +2049,9 @@ class ChatGPTTelegramBot(
                 logger.info('Vision media group coming from group chat with wrong keyword, ignoring...')
                 return
 
-        session_id = await self._ensure_active_session_id(conversation_key)
+        session_id = first_item.get("session_id")
+        if "session_id" not in first_item:
+            session_id = await self._ensure_active_session_id(conversation_key)
 
         for item in items:
             await self._db_call("save_image", item["user_id"], item["chat_id"], item["file_id"])
@@ -2176,8 +2177,8 @@ class ChatGPTTelegramBot(
         try:
             async with conversation_lock:
                 self._remember_inflight_session(conversation_key, session_id)
-                await busy_status.start()
                 try:
+                    await busy_status.start()
                     await _execute()
                 finally:
                     self._forget_inflight_session(conversation_key, session_id)
@@ -2213,7 +2214,7 @@ class ChatGPTTelegramBot(
         await self._db_call("cleanup_old_images")
 
         if getattr(message, "media_group_id", None):
-            await self._queue_vision_media_group(update, context)
+            await self._queue_vision_media_group(update, context, session_id)
             return
 
         prompt = self._normalize_vision_prompt([{
@@ -3249,6 +3250,9 @@ class ChatGPTTelegramBot(
         if steering_reply_text:
             queue_markup = None
             if queued_ack:
+                session = await self._db_call("get_session_details", conversation_key, active_session_id) if active_session_id else None
+                session_name = (session or {}).get("session_name") or active_session_id or "…"
+                steering_reply_text += "\n" + localized_text('steering_queue_session', self.config['bot_language']).format(session_name=session_name)
                 async with self.buffer_lock:
                     count = len(self._queued_messages(chat_id, active_session_id, user_id))
                 steering_reply_text += "\n" + localized_text('steering_queue_count', self.config['bot_language']).format(count=count)
@@ -3427,15 +3431,13 @@ class ChatGPTTelegramBot(
                                 "Failed to flush side exchanges in process_message finally error=%s",
                                 log_exception_shape(e),
                             )
-                        if not completed:
-                            # Preserve pending requests after an error.
-                            try:
-                                await self._flush_steering_to_buffer(flush_chat_id)
-                            except Exception as e:
-                                logger.error(
-                                    "Failed to flush steering after turn failure error=%s",
-                                    log_exception_shape(e),
-                                )
+                        try:
+                            await self._flush_steering_to_buffer(flush_chat_id)
+                        except Exception as e:
+                            logger.error(
+                                "Failed to flush steering after turn error=%s",
+                                log_exception_shape(e),
+                            )
 
     async def _get_conversation_lock(self, conversation_key) -> asyncio.Lock:
         if not hasattr(self, '_conversation_locks'):
@@ -3554,6 +3556,7 @@ class ChatGPTTelegramBot(
         try:
             total_tokens = 0
             usage_recorded = False
+            stream_delivery_failed = False
 
             async def record_usage_once(tokens):
                 nonlocal usage_recorded
@@ -3668,18 +3671,18 @@ class ChatGPTTelegramBot(
                         nonlocal sent_any
                         reply_to = None if sent_any else get_reply_to_message_id(self.config, update)
                         sent_any = True
-                        if markdown:
-                            parts = render_markdown_message_entities(text)
-                            body, entities = parts[0] if parts else (text, None)
-                        else:
-                            body, entities = text, None
-                        return await message.reply_text(
-                            message_thread_id=get_thread_id(update),
-                            reply_to_message_id=reply_to,
-                            text=body,
-                            parse_mode=None,
-                            entities=entities,
-                        )
+                        parts = render_markdown_message_entities(text) if markdown else [(text, None)]
+                        sent = None
+                        for body, entities in parts or [(text, None)]:
+                            sent = await message.reply_text(
+                                message_thread_id=get_thread_id(update),
+                                reply_to_message_id=reply_to,
+                                text=body,
+                                parse_mode=None,
+                                entities=entities,
+                            )
+                            reply_to = None
+                        return sent
 
                     outcome = await stream_to_telegram(
                         suppressed_stream,
@@ -3692,6 +3695,7 @@ class ChatGPTTelegramBot(
                         return
                     assistant_response_text = outcome.final_text
                     total_tokens = outcome.total_tokens
+                    stream_delivery_failed = bool(outcome.final_text) and not outcome.delivered
                 else:
                     i = 0
                     prev = ''
@@ -3702,17 +3706,22 @@ class ChatGPTTelegramBot(
                     last_published_chunk = 0
                     last_stream_content = ''
                     overflow_message_ids: list = []
+                    overflow_errors: list = []
 
                     async def _edit_overflow(message_id, text, markdown):
                         await edit_message_with_retry(
-                            context, chat_id, str(message_id), text,
+                            context, chat_id, str(message_id), text, markdown=markdown,
                         )
 
                     async def _send_overflow(text, markdown):
-                        return await message.reply_text(
-                            message_thread_id=get_thread_id(update),
-                            text=text,
-                        )
+                        parts = render_markdown_message_entities(text) if markdown else [(text, None)]
+                        sent = None
+                        for body, entities in parts or [(text, None)]:
+                            sent = await message.reply_text(
+                                message_thread_id=get_thread_id(update),
+                                text=body, parse_mode=None, entities=entities,
+                            )
+                        return sent
 
                     async def _publish_legacy_stream_snapshot(snapshot: str, token_state) -> None:
                         nonlocal sent_message, last_published_chunk, prev
@@ -3833,9 +3842,13 @@ class ChatGPTTelegramBot(
                             edit=_edit_overflow,
                             send=_send_overflow,
                             message_ids=overflow_message_ids,
+                            delivery_errors=overflow_errors,
                         )
                         if advanced:
-                            continue
+                            if tokens == 'not_finished':
+                                continue
+                            total_tokens = int(tokens)
+                            i = max(i, 1)
 
                         cutoff = get_stream_cutoff_values(update, content)
                         cutoff += backoff
@@ -3859,21 +3872,11 @@ class ChatGPTTelegramBot(
                                     entities=initial_entities,
                                 )
                             except Exception as exc:
+                                stream_delivery_failed = True
                                 logger.error(
                                     "Failed to send initial streaming message error=%s",
                                     log_exception_shape(exc),
                                 )
-                                try:
-                                    await message.reply_text(
-                                        message_thread_id=get_thread_id(update),
-                                        reply_to_message_id=get_reply_to_message_id(self.config, update),
-                                        text=localized_text('chat_fail', self.config['bot_language'])
-                                    )
-                                except Exception as error_reply_exc:
-                                    logger.error(
-                                        "Failed to send streaming error message error=%s",
-                                        log_exception_shape(error_reply_exc),
-                                    )
                                 break
 
                         elif abs(len(content) - len(prev)) > cutoff or tokens != 'not_finished':
@@ -3888,15 +3891,21 @@ class ChatGPTTelegramBot(
                             except RetryAfter as e:
                                 backoff += 5
                                 await asyncio.sleep(retry_after_seconds(e))
+                                if tokens != 'not_finished':
+                                    stream_delivery_failed = True
                                 continue
 
                             except TimedOut:
                                 backoff += 5
                                 await asyncio.sleep(0.5)
+                                if tokens != 'not_finished':
+                                    stream_delivery_failed = True
                                 continue
 
                             except Exception:
                                 backoff += 5
+                                if tokens != 'not_finished':
+                                    stream_delivery_failed = True
                                 continue
 
                             await asyncio.sleep(0.01)
@@ -3905,6 +3914,7 @@ class ChatGPTTelegramBot(
                         if tokens != 'not_finished':
                             total_tokens = int(tokens)
                     assistant_response_text = last_stream_content
+                    stream_delivery_failed = stream_delivery_failed or bool(overflow_errors)
 
             else:
                 async def _reply():
@@ -3998,6 +4008,8 @@ class ChatGPTTelegramBot(
             )
 
             await record_usage_once(total_tokens)
+            if stream_delivery_failed:
+                raise RuntimeError(localized_text('stream_delivery_failed', self.config['bot_language']))
             #if not result:
             #    await self.reset(update, context, True)
 
@@ -4873,12 +4885,18 @@ class ChatGPTTelegramBot(
             if hasattr(self, "media_group_lock"):
                 async with self.media_group_lock:
                     for buffer_data in getattr(self, "media_group_buffer", {}).values():
+                        album_update = buffer_data.pop('update', None)
+                        if album_update is not None:
+                            self._forget_inflight_session(get_conversation_key(album_update), buffer_data.get('session_id'))
                         if buffer_data.get('timer'):
                             tasks.add(buffer_data['timer'])
                     if hasattr(self, "media_group_buffer"):
                         self.media_group_buffer.clear()
             else:
                 for buffer_data in getattr(self, "media_group_buffer", {}).values():
+                    album_update = buffer_data.pop('update', None)
+                    if album_update is not None:
+                        self._forget_inflight_session(get_conversation_key(album_update), buffer_data.get('session_id'))
                     if buffer_data.get('timer'):
                         tasks.add(buffer_data['timer'])
                 if hasattr(self, "media_group_buffer"):

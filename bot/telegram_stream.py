@@ -56,14 +56,7 @@ class StreamOutcome:
     total_tokens: int = 0
     message_ids: list = field(default_factory=list)
     direct_result: Any = None   # сырой content, если стрим завершился direct_result'ом
-    delivered: bool = True      # False, только если финальный чанк не доставлен даже фолбэком
-
-
-async def _swallow(coro: Awaitable[None]) -> None:
-    try:
-        await coro
-    except Exception as exc:
-        logger.debug("stream_to_telegram: swallowed edit error=%s", log_exception_shape(exc))
+    delivered: bool = True      # False, если любая закрытая часть или финальный текст не доставлены
 
 
 async def _swallow_send(
@@ -87,6 +80,7 @@ async def advance_overflow_chunk(
     edit: EditFn,
     send: SendFn,
     message_ids: list,
+    delivery_errors: Optional[list] = None,
 ) -> tuple[str, int, Any, bool]:
     """Handle chunk-size overflow during streaming.
 
@@ -105,20 +99,20 @@ async def advance_overflow_chunk(
     if last_published_chunk == len(chunks) - 1:
         return tail, last_published_chunk, sent_message, False
 
-    last_published_chunk += 1
-    previous_chunk = chunks[-2]
-    if sent_message is not None:
-        await _swallow(edit(sent_message.message_id, previous_chunk, True))
-    else:
-        sent_message = await _swallow_send(
-            send, previous_chunk or "...", False, message_ids, sent_message
-        )
-    # Хвост открывается новым сообщением; при неудаче
-    # sent_message сбрасывается, и следующий чанк (или
-    # гарантия доставки) откроет его заново.
-    sent_message = await _swallow_send(
-        send, tail or "...", False, message_ids, None
-    )
+    for index in range(last_published_chunk, len(chunks) - 1):
+        previous_chunk = chunks[index]
+        try:
+            if index == last_published_chunk and sent_message is not None:
+                await edit(sent_message.message_id, previous_chunk, True)
+            else:
+                msg = await send(previous_chunk or "...", True)
+                message_ids.append(msg.message_id)
+        except Exception as exc:
+            logger.warning("stream_to_telegram: chunk delivery failed error=%s", log_exception_shape(exc))
+            if delivery_errors is not None:
+                delivery_errors.append(True)
+    last_published_chunk = len(chunks) - 1
+    sent_message = await _swallow_send(send, tail or "...", False, message_ids, None)
     return tail, last_published_chunk, sent_message, True
 
 
@@ -159,6 +153,7 @@ async def stream_to_telegram(
     total_tokens = 0
     final_delivered = False
     message_ids: list = []
+    delivery_errors: list = []
 
     async for content, tokens in stream:
         if on_direct_result is not None and is_direct_result(content):
@@ -194,6 +189,7 @@ async def stream_to_telegram(
                 edit=edit,
                 send=send,
                 message_ids=message_ids,
+                delivery_errors=delivery_errors,
             )
             if advanced:
                 pending_content = content
@@ -271,7 +267,7 @@ async def stream_to_telegram(
 
     return StreamOutcome(
         final_text=final_text, total_tokens=total_tokens,
-        message_ids=message_ids, direct_result=None, delivered=final_delivered,
+        message_ids=message_ids, direct_result=None, delivered=final_delivered and not delivery_errors,
     )
 
 

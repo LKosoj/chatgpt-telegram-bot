@@ -263,7 +263,7 @@ async def test_streaming_error_handling_connection_midstream_and_empty():
     finally:
         clear_trace(token)
     assert chunks_mid[0] == ("partial ", "not_finished")
-    assert chunks_mid[-1][0] == "partial "
+    assert chunks_mid[-1][0] == "partial \n\nResponse interrupted. Please try again."
     assert chunks_mid[-1][1] != "not_finished"
     assert [e for e in helper_mid.session_logger.events if e.get("type") == "run_end"] == [
         {"type": "run_end", "reason": "error"}
@@ -463,7 +463,37 @@ async def test_mid_stream_error_resets_chat_request_usage_split():
     ]
 
     assert chunks[0] == ("partial ", "not_finished")
-    assert chunks[-1][0] == "partial "
+    assert chunks[-1][0] == "partial \n\nResponse interrupted. Please try again."
     assert chunks[-1][1] != "not_finished"
     assert helper._chat_request_usage_split[state_key] is None
     assert helper.get_last_chat_usage_split(508) is None
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('partial', ['', 'unfinished'])
+async def test_interrupted_stream_reports_error_without_saving_partial_answer(partial):
+    provider = FakeAIProvider()
+    events = ([AITextDelta(partial)] if partial else []) + [AIProviderError(message='dropped', recoverable=False)]
+    provider.queue_events(tuple(events))
+    helper = _make_helper_with_fake_provider(provider)
+    chunks = [item async for item in helper.get_chat_response_stream(chat_id=910, query='question', user_id=910)]
+    if partial:
+        assert chunks[-1][0].endswith('Response interrupted. Please try again.')
+    else:
+        assert chunks[-1][0].startswith('Error generating response:')
+    assert int(chunks[-1][1]) >= 0
+    history = helper.history_snapshot(910) or []
+    assert not any(m.get('role') == 'assistant' and partial in (m.get('content') or '') for m in history)
+    assert helper.get_last_chat_usage_split(910) is None
+
+@pytest.mark.asyncio
+async def test_next_streamed_turn_accepts_special_token_in_history():
+    provider = FakeAIProvider()
+    for answer in ('first', 'second'):
+        provider.queue_events((AITextDelta(answer), AIResponseEnd(
+            message=AIMessage(role='assistant', content=answer), finish_reason='stop',
+        )))
+    helper = _make_helper_with_fake_provider(provider)
+    first = [item async for item in helper.get_chat_response_stream(chat_id=911, query='hello <|endoftext|>', user_id=911)]
+    second = [item async for item in helper.get_chat_response_stream(chat_id=911, query='next', user_id=911)]
+    assert first[-1][0] == 'first'
+    assert second[-1][0] == 'second'

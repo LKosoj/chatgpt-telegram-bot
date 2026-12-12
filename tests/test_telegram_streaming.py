@@ -67,6 +67,7 @@ _install_module_if_missing("tenacity", _tenacity)
 
 from bot import telegram_bot  # noqa: E402
 from bot.request_context import RequestContext  # noqa: E402
+from bot.i18n import localized_text  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
 from bot.utils import make_usage_tracker  # noqa: E402
 from bot.user_settings import (  # noqa: E402
@@ -1749,7 +1750,8 @@ async def test_forwarded_text_is_passed_as_external_content(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_media_group_images_are_processed_as_one_vision_request(monkeypatch, tmp_path):
+@pytest.mark.parametrize("indicator_failure", [False, True])
+async def test_media_group_images_are_processed_as_one_vision_request(monkeypatch, tmp_path, indicator_failure):
     monkeypatch.setattr(
         telegram_bot,
         "make_usage_tracker",
@@ -1788,14 +1790,22 @@ async def test_media_group_images_are_processed_as_one_vision_request(monkeypatc
     first.caption = "Сделай дизайн-проект"
     first.photo = [SimpleNamespace(file_id="image-1")]
     first.media_group_id = "album-1"
+    if indicator_failure:
+        indicator = SimpleNamespace(start=AsyncMock(side_effect=RuntimeError("start failed")), stop=AsyncMock())
+        bot._build_busy_status = Mock(return_value=indicator)
     second = FakeMessage(message_id=11)
     second.photo = [SimpleNamespace(file_id="image-2")]
     second.media_group_id = "album-1"
 
     await bot.vision(FakeUpdate(first), _make_context())
+    bot.db.get_active_session_id.return_value = "session-2"
     await bot.vision(FakeUpdate(second), _make_context())
     timer = bot.media_group_buffer[(1234, "album-1")]["timer"]
     await asyncio.wait_for(timer, timeout=1)
+    if indicator_failure:
+        indicator.start.assert_awaited_once()
+        assert not bot._protected_session_ids(42)
+        return
 
     assert bot.db.saved_images[0][2] == "image-1"
     assert bot.db.saved_images[1][2] == "image-2"
@@ -2427,3 +2437,46 @@ async def test_chat_usage_recorded_once_when_both_text_sends_fail(monkeypatch):
         await bot.process_message('hello', FakeUpdate(message), _make_context())
     assert message.reply_text.await_count >= 2
     recorded.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_rich_fallback_final_overflow_formats_tail_and_records_usage(monkeypatch):
+    edit = AsyncMock()
+    monkeypatch.setattr(telegram_bot, 'edit_message_with_retry', edit)
+    bot = _make_bot(chunks=[('draft', 'not_finished'), ('start' + 'y' * 200, 'not_finished'), ('x' * 8000, '19')],
+                    conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    bot.config['telegram_rich_messages'] = 'auto'
+    bot.config['telegram_rich_drafts'] = True
+    update = FakeUpdate(FakeMessage())
+    bot._record_chat_usage = AsyncMock()
+    await bot.process_message('hello', update, _make_context(bot=FakeContextBot(error_after=1)))
+    assert edit.await_args_list[-1].kwargs['markdown'] is True
+    bot._record_chat_usage.assert_awaited_once_with(1234, 42, 19)
+
+
+@pytest.mark.asyncio
+async def test_rich_fallback_overflow_failure_reports_delivery_error(monkeypatch):
+    edit = AsyncMock(side_effect=RuntimeError('edit failed'))
+    monkeypatch.setattr(telegram_bot, 'edit_message_with_retry', edit)
+    bot = _make_bot(chunks=[('draft', 'not_finished'), ('start' + 'y' * 200, 'not_finished'), ('x' * 8000, '19')],
+                    conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    bot.config['telegram_rich_messages'] = 'auto'
+    bot.config['telegram_rich_drafts'] = True
+    update = FakeUpdate(FakeMessage())
+    await bot.process_message('hello', update, _make_context(bot=FakeContextBot(error_after=1)))
+    assert localized_text('stream_delivery_failed', bot.config['bot_language']).replace('.', r'\.') in update.effective_message.reply_text_calls[-1]['text']
+
+@pytest.mark.asyncio
+async def test_formatted_send_does_not_drop_later_rendered_parts(monkeypatch):
+    monkeypatch.setattr(telegram_bot, 'render_markdown_message_entities', lambda text: [('one', []), ('two', [])])
+    bot = _make_bot(chunks=[('answer', '7')], conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    update = FakeUpdate(FakeMessage())
+    await bot.process_message('hello', update, _make_context())
+    assert [call['text'] for call in update.effective_message.reply_text_calls] == ['one', 'two']
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_does_not_report_delivery_failure():
+    bot = _make_bot(chunks=[], conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    update = FakeUpdate(FakeMessage())
+    await bot.process_message('hello', update, _make_context())
+    assert update.effective_message.reply_text_calls == []

@@ -621,3 +621,13 @@ def test_compact_old_tool_outputs_accepts_custom_compact_content_fn():
     assert saved > 1900
     assert messages[0]["content"] == '{"result": "compacted_tool_result", "paths": ["/tmp/a.txt"]}'
     assert messages[2]["content"] == recent
+
+@pytest.mark.parametrize('content', ['before <|endoftext|> after', [{'type': 'text', 'text': '<|endoftext|>'}]])
+def test_special_token_strings_are_counted_as_plain_text(content):
+    messages = [{'role': 'user', 'content': content}, {'role': 'user', 'content': 'next turn'}]
+    assert count_messages_tokens(messages, 'gpt-4o') > 0
+
+def test_ordinary_text_token_count_is_unchanged():
+    messages = [{'role': 'user', 'content': 'Hello, world!'}]
+    encoding = encoding_for_model_or_default('gpt-4o')
+    assert count_messages_tokens(messages, 'gpt-4o') == 6 + len(encoding.encode('user')) + len(encoding.encode('Hello, world!'))

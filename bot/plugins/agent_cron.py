@@ -1038,7 +1038,7 @@ class AgentCronPlugin(Plugin):
             is_paused = bool(job.get("paused"))
             status = self._status_key(job)
             schedule = str(job.get("schedule") or "").strip()
-            next_run = str(job.get("next_run_at") or "").strip()
+            next_run = self._format_next_run(job.get("next_run_at"), language) if job.get("next_run_at") else ""
             meta = f"{schedule} · {localized_text('cron_next', language)} {next_run}" if (schedule and next_run) else (schedule or next_run)
             toggle_action = () if self._is_completed_once(job) else ((
                 (resume_label, f"cron_ui:resume:{job_id}")
@@ -1086,7 +1086,7 @@ class AgentCronPlugin(Plugin):
             is_paused = bool(job.get("paused"))
             icon = "⏸️" if is_paused else "▶️"
             state = self._status_text(job, self.get_bot_language())
-            lines.append(f"{idx}. {icon} `{job['id']}` {state}; {self._t('cron_next', 'next')}: {job.get('next_run_at') or '-'}; {prompt}")
+            lines.append(f"{idx}. {icon} `{job['id']}` {state}; {self._t('cron_next', 'next')}: {self._format_next_run(job.get('next_run_at'), self.get_bot_language())}; {prompt}")
         return "\n".join(lines)
 
     def _status_text(self, job: Dict[str, Any], language: str) -> str:
@@ -1111,8 +1111,22 @@ class AgentCronPlugin(Plugin):
     def _is_completed_once(job: Dict[str, Any]) -> bool:
         return job.get("schedule_type") == "once" and not job.get("next_run_at") and bool(job.get("paused"))
 
+    def _format_next_run(self, value: Any, language: str) -> str:
+        when = self._parse_iso(value)
+        if when is None:
+            return "-"
+        now = datetime.now(when.tzinfo)
+        days = (when.date() - now.date()).days
+        if days == 0:
+            date = localized_text("cron_today", language)
+        elif days == 1:
+            date = localized_text("cron_tomorrow", language)
+        else:
+            date = when.strftime("%d.%m.%Y")
+        return f"{date} {when:%H:%M}"
+
     def _format_created(self, job: Dict[str, Any]) -> str:
-        return self._t("cron_created", "Cron job `{job_id}` scheduled.\nNext run: `{next_run}`\nUse `/cron pause {job_id}`, `/cron resume {job_id}`, `/cron run {job_id}`, or `/cron remove {job_id}`.", job_id=job['id'], next_run=job.get('next_run_at'))
+        return self._t("cron_created", "Cron job `{job_id}` scheduled.\nNext run: `{next_run}`\nUse `/cron pause {job_id}`, `/cron resume {job_id}`, `/cron run {job_id}`, or `/cron remove {job_id}`.", job_id=job['id'], next_run=self._format_next_run(job.get('next_run_at'), self.get_bot_language()))
 
     def _usage(self) -> str:
         return self._t("cron_usage", (
@@ -1131,14 +1145,14 @@ class AgentCronPlugin(Plugin):
         if exact:
             return {"schedule_type": "once", "next_run_at": exact.isoformat(timespec="seconds")}
 
-        match = re.search(r"(?:in|через)\s+(\d+)\s+([a-zа-я]+)", text)
+        match = re.fullmatch(r"(?:in|через)\s+(\d+)\s+([a-zа-я]+)", text)
         if match:
             seconds = self._unit_seconds(match.group(2))
             if seconds:
                 next_run = now + timedelta(seconds=int(match.group(1)) * seconds)
                 return {"schedule_type": "once", "next_run_at": next_run.isoformat(timespec="seconds")}
 
-        match = re.search(r"(?:every|каждые|каждый|каждую)\s+(\d+)\s+([a-zа-я]+)", text)
+        match = re.fullmatch(r"(?:every|каждые|каждый|каждую)\s+(\d+)\s+([a-zа-я]+)", text)
         if match:
             seconds = self._unit_seconds(match.group(2))
             if seconds:
@@ -1152,12 +1166,12 @@ class AgentCronPlugin(Plugin):
                     "next_run_at": next_run.isoformat(timespec="seconds"),
                 }
 
-        match = re.search(r"(?:daily|every day|ежедневно|каждый день)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
+        match = re.fullmatch(r"(?:daily|every day|ежедневно|каждый день)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
         if match:
             hour, minute = int(match.group(1)), int(match.group(2) or 0)
             return self._daily_schedule(hour, minute, now)
 
-        match = re.search(r"(?:tomorrow|завтра)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
+        match = re.fullmatch(r"(?:tomorrow|завтра)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
         if match:
             hour, minute = int(match.group(1)), int(match.group(2) or 0)
             if not (0 <= hour <= 23 and 0 <= minute <= 59):
@@ -1165,7 +1179,7 @@ class AgentCronPlugin(Plugin):
             next_run = (now + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
             return {"schedule_type": "once", "next_run_at": next_run.isoformat(timespec="seconds")}
 
-        match = re.search(r"(?:weekly|еженедельно)\s+([a-zа-я]+)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
+        match = re.fullmatch(r"(?:weekly|еженедельно)\s+([a-zа-я]+)(?:\s+(?:at|в))?\s+(\d{1,2})(?::(\d{2}))?", text)
         if match:
             weekday = WEEKDAYS.get(match.group(1))
             if weekday is not None:
@@ -1189,16 +1203,18 @@ class AgentCronPlugin(Plugin):
     @staticmethod
     def _unit_seconds(unit: str) -> int | None:
         unit = unit.lower()
-        if unit.startswith(("min", "мин")):
+        if unit in {"min", "mins", "minute", "minutes", "мин", "минута", "минуту", "минуты", "минут"}:
             return 60
-        if unit.startswith(("hour", "час")):
+        if unit in {"hour", "hours", "час", "часа", "часов"}:
             return 3600
-        if unit.startswith(("day", "дн", "ден")):
+        if unit in {"day", "days", "день", "дня", "дней", "ден"}:
             return 86400
         return None
 
     @staticmethod
     def _parse_exact_datetime(text: str) -> datetime | None:
+        if not re.fullmatch(r"(?:\d{4}-\d{2}-\d{2}[ t]|\d{2}\.\d{2}\.\d{4} )\d{1,2}:\d{2}", text):
+            return None
         for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%d.%m.%Y %H:%M"):
             try:
                 return datetime.strptime(text, fmt)
