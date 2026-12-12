@@ -62,7 +62,8 @@ class AgentCronPlugin(Plugin):
         self.jobs_file = os.path.join(os.path.dirname(__file__), "agent_cron_jobs.json")
         self.db_handle: Any = None
         self._running_tasks: Dict[str, asyncio.Task] = {}
-        self._pending_cron_add: Dict[tuple[int, int], tuple[str, float]] = {}
+        self._claim_lock = asyncio.Lock()
+        self._pending_cron_add: Dict[tuple[int, int], tuple[str, float, int | None]] = {}
 
     def get_source_name(self) -> str:
         return "Agent Cron"
@@ -271,7 +272,7 @@ class AgentCronPlugin(Plugin):
         now = time.time()
         expired = [
             key
-            for key, (_, ts) in self._pending_cron_add.items()
+            for key, (_, ts, _) in self._pending_cron_add.items()
             if now - ts > CRON_UI_PENDING_TTL_SECONDS
         ]
         for key in expired:
@@ -297,10 +298,13 @@ class AgentCronPlugin(Plugin):
         pending = self._pending_cron_add.get(key)
         if not pending:
             return False
+        reply = getattr(message, "reply_to_message", None)
+        if pending[2] is None or getattr(reply, "message_id", None) != pending[2]:
+            return False
         text = str(prompt or "").strip()
         if not text:
             return False
-        schedule, _ = self._pending_cron_add.pop(key)
+        schedule, _, _ = self._pending_cron_add.pop(key)
         parsed = self._parse_creation_schedule(schedule)
         if not parsed:
             await message.reply_text(self._schedule_error(schedule), parse_mode="Markdown")
@@ -334,6 +338,7 @@ class AgentCronPlugin(Plugin):
         action, _, rest = args_text.partition(" ")
         action = action.lower().strip()
         if action == "add":
+            self._pending_cron_add.pop((int(chat_id), int(user_id)), None)
             schedule, sep, prompt = rest.partition("|")
             if not sep or not prompt.strip():
                 await message.reply_text(self._usage(), parse_mode="Markdown")
@@ -458,7 +463,8 @@ class AgentCronPlugin(Plugin):
                     pass
                 return
             self._prune_pending_cron_add()
-            self._pending_cron_add[(chat_id, user_id)] = (schedule, time.time())
+            pending = (schedule, time.time(), None)
+            self._pending_cron_add[(chat_id, user_id)] = pending
             try:
                 await query.answer()
             except TelegramError:
@@ -468,14 +474,20 @@ class AgentCronPlugin(Plugin):
                 "Schedule selected: `{schedule}`.\nReply to this message with the task prompt (or run `/cron add {schedule} | <prompt>`).",
                 schedule=schedule,
             )
-            await message.reply_text(
+            invitation = await message.reply_text(
                 ask_text,
                 parse_mode="Markdown",
                 reply_markup=ForceReply(selective=True),
             )
+            if self._pending_cron_add.get((chat_id, user_id)) is not pending:
+                return
+            self._pending_cron_add[(chat_id, user_id)] = (schedule, pending[1], invitation.message_id)
+            cancel = InlineKeyboardButton(self._t("action_cancel", "Cancel"), callback_data="cron_ui:cancel")
+            await self._safe_edit_message_text(query, schedule, reply_markup=InlineKeyboardMarkup([[cancel]]))
             return
 
-        if action == "refresh":
+        if action in {"refresh", "cancel"}:
+            self._pending_cron_add.pop((chat_id, user_id), None)
             try:
                 await query.answer()
             except TelegramError:
@@ -544,13 +556,14 @@ class AgentCronPlugin(Plugin):
                 )
                 notice = self._t("cron_ui_deleted", "Job deleted.")
             elif action == "run":
-                existing = self._running_tasks.get(job_id)
-                if existing is not None and not existing.done():
-                    notice = self._t("cron_ui_already_running", "Job is already running.")
-                else:
-                    task = asyncio.create_task(self._run_job(context.bot, scope, job_id, manual=True))
-                    self._track_running_task(job_id, task)
-                    notice = self._t("cron_ui_run_queued", "Manual run started.")
+                async with self._claim_lock:
+                    existing = self._running_tasks.get(job_id)
+                    if existing is not None and not existing.done():
+                        notice = self._t("cron_ui_already_running", "Job is already running.")
+                    else:
+                        task = asyncio.create_task(self._run_job(context.bot, scope, job_id, manual=True))
+                        self._track_running_task(job_id, task)
+                        notice = self._t("cron_ui_run_queued", "Manual run started.")
 
             try:
                 await query.answer(notice)
@@ -613,13 +626,15 @@ class AgentCronPlugin(Plugin):
             )
             await message.reply_text(self._t("cron_action_removed", "Cron job `{job_id}` removed.", job_id=job_id), parse_mode="Markdown")
             return
-        existing = self._running_tasks.get(job_id)
-        if existing is not None and not existing.done():
-            await message.reply_text(self._t("cron_action_running", "Cron job `{job_id}` is already running.", job_id=job_id), parse_mode="Markdown")
-            return
-        task = asyncio.create_task(self._run_job(bot, scope, job_id, manual=True))
-        self._track_running_task(job_id, task)
-        await message.reply_text(self._t("cron_action_queued", "Cron job `{job_id}` queued for manual run.", job_id=job_id), parse_mode="Markdown")
+        async with self._claim_lock:
+            existing = self._running_tasks.get(job_id)
+            if existing is not None and not existing.done():
+                notice = self._t("cron_action_running", "Cron job `{job_id}` is already running.", job_id=job_id)
+            else:
+                task = asyncio.create_task(self._run_job(bot, scope, job_id, manual=True))
+                self._track_running_task(job_id, task)
+                notice = self._t("cron_action_queued", "Cron job `{job_id}` queued for manual run.", job_id=job_id)
+        await message.reply_text(notice, parse_mode="Markdown")
 
     def _track_running_task(self, job_id: str, task: asyncio.Task) -> None:
         self._running_tasks[job_id] = task
@@ -633,20 +648,19 @@ class AgentCronPlugin(Plugin):
     async def _check_due_jobs(self, bot) -> None:
         if self.db_handle is None:
             return
-        now_iso, lease_cutoff_iso, worker_id = self._lease_params()
-        # Exclude ids already tracked in _running_tasks (e.g. a manual /cron run
-        # queued moments ago, before it has performed its own DB claim) so the
-        # automatic path never claims a row it isn't going to execute — see W1.
-        claimed = await self.db_handle.run_sync(
-            self._claim_due_jobs_sync, now_iso, lease_cutoff_iso, worker_id,
-            frozenset(self._running_tasks.keys()),
-        )
-        for job in claimed:
-            job_id = job["id"]
-            if job_id in self._running_tasks:
-                continue
-            task = asyncio.create_task(self._run_job(bot, job["scope"], job_id))
-            self._track_running_task(job_id, task)
+        async with self._claim_lock:
+            now_iso, lease_cutoff_iso, worker_id = self._lease_params()
+            # Exclude ids already tracked in _running_tasks (e.g. a manual /cron run
+            # queued moments ago, before it has performed its own DB claim) so the
+            # automatic path never claims a row it isn't going to execute — see W1.
+            claimed = await self.db_handle.run_sync(
+                self._claim_due_jobs_sync, now_iso, lease_cutoff_iso, worker_id,
+                frozenset(self._running_tasks.keys()),
+            )
+            for job in claimed:
+                job_id = job["id"]
+                task = asyncio.create_task(self._run_job(bot, job["scope"], job_id))
+                self._track_running_task(job_id, task)
 
     @staticmethod
     def _lease_params() -> tuple[str, str, str]:
@@ -727,12 +741,13 @@ class AgentCronPlugin(Plugin):
             helper = getattr(self, "openai", None)
             if not helper or not hasattr(helper, "get_chat_response"):
                 raise RuntimeError("OpenAI helper is not available for agent cron")
-            if not manual and await helper.get_user_remaining_budget(int(job["user_id"])) <= 0:
+            if await helper.get_user_remaining_budget(int(job["user_id"])) <= 0:
                 job["status"] = "skipped_budget"
                 job["last_error"] = self._t("cron_budget_exhausted", "Skipped: owner's budget is exhausted.")
                 job["last_finished_at"] = datetime.now().isoformat(timespec="microseconds")
                 job["last_tokens"] = None
-                self._advance_job(job)
+                if not manual:
+                    self._advance_job(job)
                 await self._finish_job(job)
                 return
             # Сессию закрепляем до запуска: и инструменты, и доставка файлов видят одну и ту же

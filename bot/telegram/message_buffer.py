@@ -163,6 +163,10 @@ class MessageBufferMixin:
             message_id=item.message_id, session_id=item.session_id,
         )
         payload["message_timestamp"] = item.message_timestamp
+        if is_group_chat(item.update):
+            # The group trigger was checked before this request entered the queue.
+            payload["text"] = item.text
+            payload["skip_group_trigger_check"] = True
         return payload
 
     def _ensure_buffer_wakeup_event(self) -> asyncio.Event:
@@ -414,7 +418,12 @@ class MessageBufferMixin:
                     previous = combined_messages[-1][-1]
                     same_author = msg["update"].message.from_user.id == previous["update"].message.from_user.id
                     time_diff = msg["message_timestamp"] - previous["message_timestamp"]
-                    if same_author and 0 <= time_diff <= self.buffer_timeout and msg.get("session_id") == previous.get("session_id"):
+                    reply_id = getattr(getattr(msg["update"].message, "reply_to_message", None), "message_id", None)
+                    previous_reply_id = getattr(getattr(previous["update"].message, "reply_to_message", None), "message_id", None)
+                    if (same_author and reply_id == previous_reply_id
+                            and 0 <= time_diff <= self.buffer_timeout
+                            and msg.get("session_id") == previous.get("session_id")
+                            and msg.get("skip_group_trigger_check") == previous.get("skip_group_trigger_check")):
                         combined_messages[-1].append(msg)
                         continue
                 combined_messages.append([msg])
@@ -433,6 +442,7 @@ class MessageBufferMixin:
                         first_msg["context"],
                         request_started_at=first_msg["message_timestamp"],
                         session_id=first_msg.get("session_id"),
+                        skip_group_trigger_check=first_msg.get("skip_group_trigger_check", False),
                     )
                 except Exception as e:
                     logger.error("Error processing buffered message error=%s", log_exception_shape(e))

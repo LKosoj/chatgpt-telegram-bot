@@ -34,8 +34,8 @@ from .utils import is_group_chat, get_thread_id, message_text, wrap_with_indicat
     get_reply_to_message_id, record_chat_tokens_async, record_image_request_async, \
     record_vision_tokens_async, record_tts_request_async, record_transcription_seconds_async, \
     make_usage_tracker, error_handler, \
-    is_direct_result, handle_direct_result, cleanup_intermediate_files, send_long_response_as_file, BusyStatusMessage, \
-    direct_result_inline_fallback_text, should_send_text_as_file, render_markdown_message_entities, \
+    is_direct_result, handle_direct_result, send_long_response_as_file, BusyStatusMessage, \
+    should_send_text_as_file, render_markdown_message_entities, \
     log_exception_shape, log_json_shape, log_value_shape, try_send_rich_markdown_response
 from .telegram_rich import (
     MAX_RICH_MARKDOWN_BYTES,
@@ -208,6 +208,7 @@ class ChatGPTTelegramBot(
         self.commands = [
             BotCommand(command='help', description=localized_text('help_description', bot_language)),
             BotCommand(command='reset', description=localized_text('reset_description', bot_language)),
+            BotCommand(command='sessions', description=localized_text('sessions_description', bot_language)),
             BotCommand(command='stats', description=localized_text('stats_description', bot_language)),
             BotCommand(command='resend', description=localized_text('resend_description', bot_language)),
             BotCommand(command='plugins', description=localized_text('plugins_description', bot_language)),
@@ -1312,21 +1313,24 @@ class ChatGPTTelegramBot(
         if not await self._ensure_allowed(update, context):
             return
 
-        message = require_message(update)
-        if message is None:
+        callback = update.callback_query
+        message = update.effective_message
+        user = update.effective_user
+        if message is None or user is None or update.effective_chat is None:
             return
-        assert message.from_user is not None
-        assert update.effective_chat is not None
+        view = 'summary'
+        if callback:
+            parts = (callback.data or '').split(':')
+            if len(parts) != 3 or parts[2] != str(user.id):
+                await callback.answer(show_alert=True)
+                return
+            view = parts[1]
+            await callback.answer()
 
-        logger.info(f'User {message.from_user.name} (id: {message.from_user.id}) '
-                     'requested their usage statistics')
-
-        user_id = message.from_user.id
-        usage_tracker = await self._ensure_usage_tracker(user_id, message.from_user.name)
+        user_id = user.id
         bot_language = self.config['bot_language']
-
-        # Получаем информацию о сессиях пользователя
-        sessions = await self._db_call("list_user_sessions", user_id)
+        conversation_key = get_conversation_key(update)
+        sessions = await self._db_call("list_user_sessions", conversation_key)
         active_session = next((s for s in sessions if s['is_active']), None)
         
         # Формируем текст о текущей сессии
@@ -1346,13 +1350,13 @@ class ChatGPTTelegramBot(
             # Добавляем информацию о модели сессии
             if active_session.get('model',''):
                 text_current_session += localized_text('stats_session_model', bot_language).format(
-                    model=active_session.get('model', '')
+                    model=escape_markdown(str(active_session['model']))
                 ) + "\n"
             
             mode_name = self._session_mode_display_name(active_session)
             if mode_name:
                 text_current_session += localized_text('stats_session_mode', bot_language).format(
-                    mode=mode_name
+                    mode=escape_markdown(mode_name)
                 ) + "\n"
             
             text_current_session += localized_text('stats_session_temperature', bot_language).format(
@@ -1362,6 +1366,23 @@ class ChatGPTTelegramBot(
                 max_tokens_percent=active_session['max_tokens_percent']
             ) + "\n"
             text_current_session += "----------------------------\n"
+
+        if update.effective_chat.type in (constants.ChatType.GROUP, constants.ChatType.SUPERGROUP):
+            await message.reply_text(text_current_session or localized_text('session_none', bot_language),
+                                     parse_mode=constants.ParseMode.MARKDOWN)
+            return
+
+        buttons = InlineKeyboardMarkup([[InlineKeyboardButton(
+            localized_text('plugins_menu_back', bot_language), callback_data=f'stats_ui:summary:{user_id}',
+        )]])
+        if view == 'parameters':
+            await callback.edit_message_text(
+                text_current_session or localized_text('session_none', bot_language),
+                parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons,
+            )
+            return
+
+        usage_tracker = await self._ensure_usage_tracker(user_id, user.name)
 
         # Формируем текст о всех сессиях
         text_all_sessions = (
@@ -1466,6 +1487,30 @@ class ChatGPTTelegramBot(
                  f"{await self.get_credits()}"
              )
 
+        if view == 'summary':
+            short_session = ''
+            if active_session:
+                short_session = (
+                    localized_text('stats_session_name', bot_language).format(
+                        session_name=escape_markdown(str(active_session.get('session_name') or ''))
+                    ) + "\n" + localized_text('stats_session_messages', bot_language).format(
+                        message_count=active_session['message_count']
+                    ) + "\n"
+                )
+            short_text = (short_session
+                + f"{localized_text('usage_today', bot_language)}: ${current_cost['cost_today']:.2f}\n"
+                + f"{localized_text('usage_month', bot_language)}: ${current_cost['cost_month']:.2f}"
+                + text_budget)
+            buttons = InlineKeyboardMarkup([[
+                InlineKeyboardButton(localized_text('stats_details', bot_language), callback_data=f'stats_ui:details:{user_id}'),
+                InlineKeyboardButton(localized_text('stats_parameters', bot_language), callback_data=f'stats_ui:parameters:{user_id}'),
+            ]])
+            if callback:
+                await callback.edit_message_text(short_text, parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons)
+            else:
+                await message.reply_text(short_text, parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons)
+            return
+
         stats_fragments = await self.openai.plugin_manager.collect_fragments(
             "stats_block",
             StatsBlockPayload(user_id=user_id, chat_id=update.effective_chat.id, bot_language=bot_language),
@@ -1475,7 +1520,7 @@ class ChatGPTTelegramBot(
             text_current_session + text_all_sessions + text_today + text_month + text_budget
             + "".join(stats_fragments)
         )
-        await message.reply_text(usage_text, parse_mode=constants.ParseMode.MARKDOWN)
+        await callback.edit_message_text(usage_text, parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons)
 
     async def get_credits(self):
         api_key = self.config['api_key']
@@ -1511,8 +1556,10 @@ class ChatGPTTelegramBot(
                             ' is not allowed to resend the message')
             return
 
-        chat_id = update.effective_chat.id
-        if chat_id not in self.last_message:
+        conversation_key = get_conversation_key(update)
+        session_id = await self._pinned_session_id(conversation_key, None)
+        key = (conversation_key, msg.from_user.id, session_id)
+        if key not in self.last_message:
             logger.warning(f'User {msg.from_user.name} (id: {msg.from_user.id})'
                             ' does not have anything to resend')
             await msg.reply_text(
@@ -1521,13 +1568,14 @@ class ChatGPTTelegramBot(
             )
             return
 
-        # Update message text, clear self.last_message and send the request to prompt
+        # Restore the saved prompt without the /resend command entities.
         logger.info(f'Resending the last prompt from user: {msg.from_user.name} '
                      f'(id: {msg.from_user.id})')
         with msg._unfrozen() as message:
-            message.text = self.last_message.pop(chat_id)
+            message.text = self.last_message[key]
+            message.entities = ()
 
-        await self.prompt(update=update, context=context)
+        await self.prompt(update=update, context=context, resend=True, session_id=session_id)
 
     def _settings_skills_plugin(self):
         plugin_manager = getattr(self.openai, 'plugin_manager', None)
@@ -2988,7 +3036,10 @@ class ChatGPTTelegramBot(
             if not str(exc).startswith("Message is not modified"):
                 logger.warning("Failed to update side task status message error=%s", log_exception_shape(exc))
 
-    async def prompt(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def prompt(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE, *,
+        resend: bool = False, session_id: str | None = None,
+    ):
         """
         React to incoming messages and respond accordingly.
         """
@@ -3007,10 +3058,15 @@ class ChatGPTTelegramBot(
         if prompt and self._is_forwarded_message(update.message):
             prompt = self._forwarded_text_prompt(prompt)
         message_id = update.message.message_id
+        group = is_group_chat(update)
+        accepted, cleaned_prompt = (True, prompt) if resend else self._should_accept_group_steering(update, context, prompt)
+        if group and not accepted:
+            return
 
         logger.info(f"Prompt handler called for chat_id: {chat_id}, user_id: {user_id}")
 
-        active_session_id = await self._db_call("get_active_session_id", conversation_key)
+        # A resend belongs to the session from which its text was read.
+        active_session_id = session_id if resend else await self._db_call("get_active_session_id", conversation_key)
         steering_reply_text: str | None = None
         queued_ack = False
         should_classify = False
@@ -3023,8 +3079,8 @@ class ChatGPTTelegramBot(
 
         async with self.buffer_lock:
             if self._is_message_processing_locked(chat_id, update):
-                accepted, steering_text = self._should_accept_group_steering(update, context, prompt)
                 if accepted:
+                    steering_text = cleaned_prompt
                     active = self._find_active_turn_for_chat(chat_id)
                     if active is not None and active[1].get("session_id") != active_session_id:
                         self._enqueue_steering_message(
@@ -3054,7 +3110,7 @@ class ChatGPTTelegramBot(
                         if active is not None:
                             original_prompt = str(active[1].get("original_prompt") or "")
                         else:
-                            original_prompt = str(self.last_message.get(chat_id, "") or "")
+                            original_prompt = str(self.last_message.get((conversation_key, user_id, active_session_id), "") or "")
                         in_tool_step = self._is_active_turn_in_tool_step(chat_id)
                         should_classify = True
             else:
@@ -3062,13 +3118,16 @@ class ChatGPTTelegramBot(
                 buffer_data = self._ensure_message_buffer(chat_id)
 
                 # Добавляем сообщение в буфер
-                buffer_data['messages'].append(self._buffer_message_payload(
-                    prompt=prompt,
+                payload = self._buffer_message_payload(
+                    prompt=cleaned_prompt if group else prompt,
                     update=update,
                     context=context,
                     message_id=message_id,
                     session_id=active_session_id,
-                ))
+                )
+                if group:
+                    payload['skip_group_trigger_check'] = True
+                buffer_data['messages'].append(payload)
 
                 # Запускаем таймер обработки буфера, если он не запущен
                 if buffer_data['timer'] is None or buffer_data['timer'].done():
@@ -3371,11 +3430,23 @@ class ChatGPTTelegramBot(
                     # Keep each author's follow-up separate and retain arrival order.
                     groups = []
                     for item in pending_steering:
-                        if groups and groups[-1][-1].user_id == item.user_id:
+                        reply_id = getattr(getattr(getattr(item.update, "message", None), "reply_to_message", None), "message_id", None)
+                        previous_reply_id = (getattr(getattr(getattr(groups[-1][-1].update, "message", None), "reply_to_message", None), "message_id", None)
+                                             if groups else None)
+                        if groups and groups[-1][-1].user_id == item.user_id and reply_id == previous_reply_id:
                             groups[-1].append(item)
                         else:
                             groups.append([item])
+                    buffer_data = self._ensure_message_buffer(chat_id)
+                    pending_payloads = [dict(text=item.raw_text, update=item.update, session_id=item.session_id,
+                                             message_timestamp=item.message_timestamp) for item in pending_steering]
+                    buffer_data.setdefault("pending_messages", []).extend(pending_payloads)
+                    buffer_data["pending_count"] = buffer_data.get("pending_count", 0) + len(pending_payloads)
                     for index, group in enumerate(groups):
+                        for _ in group:
+                            payload = pending_payloads.pop(0)
+                            buffer_data["pending_messages"].remove(payload)
+                            buffer_data["pending_count"] -= 1
                         latest = group[-1]
                         followup_prompt = "\n".join(
                             item.text.strip() for item in group
@@ -3394,6 +3465,9 @@ class ChatGPTTelegramBot(
                             await _post_turn_cleanup(chat_id)
                         except (Exception, asyncio.CancelledError):
                             remaining = [item for group in groups[index + 1:] for item in group]
+                            for payload in pending_payloads:
+                                buffer_data["pending_messages"].remove(payload)
+                                buffer_data["pending_count"] -= 1
                             if remaining:
                                 await self._flush_steering_to_buffer(chat_id, earlier=remaining)
                             raise
@@ -3407,6 +3481,11 @@ class ChatGPTTelegramBot(
                 else:
                     result = await _run_with_steering()
                 completed = True
+                if pinned_session_id is None:
+                    active_session_id = await self._pinned_session_id(conversation_key, None)
+                    initial_key = (conversation_key, update.effective_user.id, None)
+                    if active_session_id and initial_key in self.last_message:
+                        self.last_message[(conversation_key, update.effective_user.id, active_session_id)] = self.last_message.pop(initial_key)
                 return result
             finally:
                 flush_chat_id = getattr(getattr(update, 'effective_chat', None), 'id', None)
@@ -3481,7 +3560,6 @@ class ChatGPTTelegramBot(
         conversation_key = get_conversation_key(update)
         user_id = message.from_user.id
         message_id = message.message_id
-        self.last_message[chat_id] = prompt
         request_id = f"{chat_id}_{message_id}"
         session_id = await self._pinned_session_id(conversation_key, session_id)
         request_started_at = (
@@ -3523,6 +3601,7 @@ class ChatGPTTelegramBot(
                     logger.warning('Message does not start with trigger keyword, ignoring...')
                     return
 
+        self.last_message[(conversation_key, user_id, session_id)] = prompt
         await self._ensure_usage_tracker(user_id, message.from_user.name)
 
         if await self._try_handle_plugin_prompt(
@@ -4267,182 +4346,114 @@ class ChatGPTTelegramBot(
             )
 
     async def handle_callback_inline_query(self, update: Update, context: CallbackContext):
-        """
-        Handle the callback query from the inline query result
-        """
+        """Answer an inline question without accessing the user's conversation."""
         callback_query = require_query(update)
         assert callback_query is not None
         callback_data = callback_query.data
         assert callback_data is not None
         user_id = callback_query.from_user.id
         inline_message_id = callback_query.inline_message_id
-        # inline_message_id гарантированно задан: PTB выставляет его именно для callback'ов
-        # на инлайн-результаты (этот хендлер их и обрабатывает), а не message_id.
         assert inline_message_id is not None
-        name = callback_query.from_user.name
-        callback_data_suffix = "gpt:"
-        query: str | None = ""
         bot_language = self.config['bot_language']
-        answer_tr = localized_text("answer", bot_language)
-        loading_tr = localized_text("loading", bot_language)
+
+        if not await self.check_allowed_and_within_budget(update, context):
+            await callback_query.answer(
+                localized_text('access_denied_command', bot_language), show_alert=True,
+            )
+            return
+
+        query = self.inline_queries_cache.pop(callback_data.partition(':')[2], None)
+        if not query:
+            await callback_query.answer(
+                localized_text('inline_query_expired', bot_language), show_alert=True,
+            )
+            return
+
+        await callback_query.answer()
+        await self._ensure_usage_tracker(user_id, callback_query.from_user.name)
+        answer_label = localized_text('answer', bot_language)
+        truncated = localized_text('inline_answer_truncated', bot_language)
+
+        def render(answer):
+            prefix = f'{query}\n\n{answer_label}:\n'
+            full = prefix + answer
+            if len(full.encode('utf-16-le')) // 2 <= 4096:
+                return full
+            suffix = f'\n{truncated}'
+            budget = max(0, 4096 - len((prefix + suffix).encode('utf-16-le')) // 2)
+            shortened = answer.encode('utf-16-le')[:budget * 2].decode('utf-16-le', errors='ignore')
+            return prefix + shortened + suffix
 
         try:
-            if not await self.check_allowed_and_within_budget(update, context):
-                await callback_query.answer(
-                    localized_text('access_denied_command', bot_language),
-                    show_alert=True,
-                )
-                return
-
-            if callback_data.startswith(callback_data_suffix):
-                unique_id = callback_data.split(':')[1]
-                total_tokens = 0
-
-                # Retrieve the prompt from the cache
-                query = self.inline_queries_cache.get(unique_id)
-                if query:
-                    self.inline_queries_cache.pop(unique_id)
-                    await self._ensure_usage_tracker(user_id, name)
-                else:
-                    error_message = (
-                        f'{localized_text("error", bot_language)}. '
-                        f'{localized_text("try_again", bot_language)}'
+            await edit_message_with_retry(
+                context, chat_id=None, message_id=inline_message_id,
+                text=render(localized_text('loading', bot_language)), markdown=False, is_inline=True,
+            )
+            model = self.openai.config['model']
+            messages = [{'role': 'user', 'content': query}]
+            usage = None
+            with getattr(self.openai, 'suppress_auto_usage_recording', nullcontext)():
+                if self.config.get('stream'):
+                    response_stream = await self.openai.chat_completion(
+                        model=model, messages=messages, stream=True,
+                        usage_user_id=user_id, kind='inline_query',
                     )
-                    await edit_message_with_retry(context, chat_id=None, message_id=inline_message_id,
-                                                  text=f'{query}\n\n_{answer_tr}:_\n{error_message}',
-                                                  is_inline=True)
-                    return
 
-                async def _run_gpt_callback():
-                    nonlocal total_tokens
-                    request_context = RequestContext(chat_id=user_id, user_id=user_id, session_id=inline_session_id)
-                    await self._dispatch_session_reset(user_id, user_id, reason="request_start", session_id=inline_session_id)
+                    async def chunks():
+                        nonlocal usage
+                        content = ''
+                        async for chunk in response_stream:
+                            if getattr(chunk, 'usage', None) is not None:
+                                usage = chunk.usage
+                            if chunk.choices:
+                                content += chunk.choices[0].delta.content or ''
+                                yield content, 'not_finished'
+                        tokens = (usage.total_tokens if usage is not None and usage.total_tokens
+                                  else self.openai.count_tokens(messages + [
+                                      {'role': 'assistant', 'content': content}], model))
+                        yield content if content.strip() else localized_text('chat_fail', bot_language), str(tokens)
 
-                    unavailable_message = localized_text("function_unavailable_in_inline_mode", bot_language)
-                    inline_force_non_stream = await self.openai.prepare_chat_mode(
-                        user_id, query, user_id, inline_session_id
-                    )
-                    if self.config['stream'] and not inline_force_non_stream:
-                        stream_response = self.openai.get_chat_response_stream(
-                            chat_id=user_id,
-                            query=query,
-                            user_id=user_id,
-                            request_context=request_context,
-                            session_id=inline_session_id,
-                            mode_prepared=True,
+                    async def edit(_message_id, text, markdown):
+                        await edit_message_with_retry(
+                            context, chat_id=None, message_id=inline_message_id,
+                            text=render(text), markdown=markdown, is_inline=True,
                         )
-                        # T12: инлайн-режим не умеет открывать новое сообщение —
-                        # send=None, единственная операция — edit уже существующего
-                        # плейсхолдера по inline_message_id. См.
-                        # docs/remediation_2026-09-04/T12-telegram-stream.md.
-                        edited_once = False
 
-                        async def _edit(_message_id, text, markdown):
-                            nonlocal edited_once
-                            if not edited_once:
-                                # Первый успешный edit исторически не оборачивает
-                                # подпись "answer_tr" в divider и не передаёт
-                                # markdown явно (edit_message_with_retry по
-                                # умолчанию markdown=True) — сохраняем как есть.
-                                await edit_message_with_retry(
-                                    context, chat_id=None, message_id=inline_message_id,
-                                    text=f'{query}\n\n{answer_tr}:\n{text}', is_inline=True,
-                                )
-                                edited_once = True
-                                return
-                            divider = '_' if markdown else ''
-                            full_text = f'{query}\n\n{divider}{answer_tr}:{divider}\n{text}'
-                            await edit_message_with_retry(
-                                context, chat_id=None, message_id=inline_message_id,
-                                text=full_text, markdown=markdown, is_inline=True,
-                            )
-
-                        async def _on_direct_result(content, tokens):
-                            fallback_text = direct_result_inline_fallback_text(content, unavailable_message)
-                            cleanup_intermediate_files(content)
-                            await edit_message_with_retry(
-                                context, chat_id=None, message_id=inline_message_id,
-                                text=f'{query}\n\n_{answer_tr}:_\n{fallback_text}', is_inline=True,
-                            )
-
-                        with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
-                            outcome = await stream_to_telegram(
-                                stream_response,
-                                edit=_edit,
-                                send=None,
-                                cutoff_for=lambda content: get_stream_cutoff_values(update, content),
-                                on_direct_result=_on_direct_result,
-                            )
-                        if outcome.direct_result is not None:
-                            await self._record_chat_usage(user_id, user_id, outcome.total_tokens)
-                            return
-                        total_tokens = outcome.total_tokens
-
-                    else:
-                        async def _send_inline_query_response():
-                            nonlocal total_tokens
-                            # Edit the current message to indicate that the answer is being processed
-                            await context.bot.edit_message_text(inline_message_id=inline_message_id,
-                                                                text=f'{escape_markdown(query)}\n\n_{answer_tr}:_\n{loading_tr}',
-                                                                parse_mode=constants.ParseMode.MARKDOWN)
-
-                            logger.info(f'Generating response for inline query by {name}')
-                            with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
-                                response, total_tokens = await self.openai.get_chat_response(
-                                    chat_id=user_id,
-                                    query=query,
-                                    user_id=user_id,
-                                    request_context=request_context,
-                                    session_id=inline_session_id,
-                                    mode_prepared=True,
-                                )
-
-                            if is_direct_result(response):
-                                fallback_text = direct_result_inline_fallback_text(response, unavailable_message)
-                                cleanup_intermediate_files(response)
-                                await edit_message_with_retry(context, chat_id=None,
-                                                              message_id=inline_message_id,
-                                                              text=f'{query}\n\n_{answer_tr}:_\n{fallback_text}',
-                                                              is_inline=True)
-                                return
-
-                            text_content = f'{query}\n\n_{answer_tr}:_\n{response}'
-
-                            # Edit the original message with the generated content
-                            await edit_message_with_retry(context, chat_id=None, message_id=inline_message_id,
-                                                          text=text_content, is_inline=True)
-
-                        await wrap_with_indicator(update, context, _send_inline_query_response,
-                                                  constants.ChatAction.TYPING, is_inline=True)
-
-                    result = await self._record_chat_usage(user_id, user_id, total_tokens)
-                    if not result:
-                        await self.reset(update, context, True)
-
-                # Why: chat_id=user_id здесь — тот же ключ, что и личная переписка пользователя
-                # (get_conversation_key); без лока inline-ответ гонится с process_message того
-                # же пользователя за self.openai.conversations[user_id].
-                conversation_key = get_conversation_key(update)
-                conversation_lock = await self._get_conversation_lock(conversation_key)
-                try:
-                    async with conversation_lock, AsyncExitStack() as activity:
-                        inline_session_id = await self._pinned_session_id(user_id, None)
-                        self._remember_inflight_session(conversation_key, inline_session_id)
-                        activity.callback(self._forget_inflight_session, conversation_key, inline_session_id)
-                        await _run_gpt_callback()
-                finally:
-                    if isinstance(conversation_key, int) and not isinstance(conversation_key, bool):
-                        await self._flush_steering_to_buffer(conversation_key)
-
+                    outcome = await stream_to_telegram(
+                        chunks(), edit=edit, send=None,
+                        cutoff_for=lambda content: get_stream_cutoff_values(update, content),
+                    )
+                    total_tokens = outcome.total_tokens
+                else:
+                    completion = await self.openai.chat_completion(
+                        model=model, messages=messages, usage_user_id=user_id, kind='inline_query',
+                    )
+                    # Match non-streaming chat billing: only charge provider-reported usage.
+                    usage = getattr(completion, 'usage', None)
+                    total_tokens = getattr(usage, 'total_tokens', 0)
+            if total_tokens:
+                await record_chat_tokens_async(
+                    self.usage, self.config, user_id, total_tokens, model=model,
+                    prompt_tokens=getattr(usage, 'prompt_tokens', None),
+                    completion_tokens=getattr(usage, 'completion_tokens', None),
+                )
+            if not self.config.get('stream'):
+                answer = completion.choices[0].message.content or ''
+                if not answer.strip():
+                    answer = localized_text('chat_fail', bot_language)
+                await edit_message_with_retry(
+                    context, chat_id=None, message_id=inline_message_id,
+                    text=render(answer), is_inline=True,
+                )
         except Exception as e:
             logger.error(
                 "Failed to respond to an inline query via button callback error=%s",
                 type(e).__name__,
             )
-            localized_answer = localized_text('chat_fail', self.config['bot_language'])
-            await edit_message_with_retry(context, chat_id=None, message_id=inline_message_id,
-                                          text=f"{query}\n\n_{answer_tr}:_\n{localized_answer} {str(e)}",
-                                          is_inline=True)
+            await edit_message_with_retry(
+                context, chat_id=None, message_id=inline_message_id,
+                text=render(localized_text('chat_fail', bot_language)), markdown=False, is_inline=True,
+            )
 
     def _register_message_tail_handlers(self, application: Application):
         if getattr(self, "_message_tail_handlers_registered", False):
@@ -4991,12 +5002,14 @@ class ChatGPTTelegramBot(
             application.add_handler(TypeHandler(Update, self.prepare_user_language), group=-100)
             application.add_handler(CommandHandler('restart', self.restart))
             application.add_handler(self._authorized_command_handler('reset', self.reset))
+            application.add_handler(self._authorized_command_handler('sessions', self.reset))
             application.add_handler(self._authorized_command_handler('help', self.help))
             application.add_handler(self._authorized_command_handler('settings', self.settings))
             application.add_handler(CommandHandler('image', self.image))
             application.add_handler(CommandHandler('tts', self.tts))
             application.add_handler(self._authorized_command_handler('start', self.help))
             application.add_handler(self._authorized_command_handler('stats', self.stats))
+            application.add_handler(self._authorized_callback_query_handler(self.stats, pattern='^stats_ui:'))
             application.add_handler(self._authorized_command_handler('resend', self.resend))
             application.add_handler(self._authorized_command_handler('tasks', self.tasks_command))
             application.add_handler(CommandHandler('admin', self.admin_command))

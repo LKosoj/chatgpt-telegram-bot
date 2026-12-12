@@ -379,6 +379,7 @@ class TelegramMenusMixin:
         current_value: str | None,
         page_action: str,
         set_action: str,
+        voice_model: str | None = None,
     ) -> InlineKeyboardMarkup:
         page_size = SETTINGS_MENU_PAGE_SIZE
         total_pages = max(1, (len(items) + page_size - 1) // page_size)
@@ -392,10 +393,14 @@ class TelegramMenusMixin:
             for offset, item in enumerate(page_items[index : index + 2]):
                 global_index = start + index + offset
                 prefix = "✓ " if item == current_value else ""
+                callback_data = f"settings:{set_action}:{page}:{global_index}"
+                if voice_model is not None:
+                    token = hashlib.sha256(f"{voice_model}\0{item}".encode()).hexdigest()[:16]
+                    callback_data += f":{token}"
                 row.append(
                     InlineKeyboardButton(
                         f"{prefix}{self._settings_label(item)}",
-                        callback_data=f"settings:{set_action}:{page}:{global_index}",
+                        callback_data=callback_data,
                     )
                 )
             keyboard.append(row)
@@ -512,8 +517,12 @@ class TelegramMenusMixin:
             await query.answer()
             await self._show_tts_model_settings(query, page, user_id)
             return
+        voices = await self.openai.get_available_tts_voices(models[index])
+        current_voice = await self.openai.get_user_tts_voice_async(user_id)
         settings = await self._settings_for_user_async(user_id)
         settings[USER_TTS_MODEL_SETTING] = models[index]
+        if voices and current_voice not in voices:
+            settings[USER_TTS_VOICE_SETTING] = voices[0]
         await self._db_call("save_user_settings", user_id, settings)
         await query.answer(localized_text("settings_tts_model_saved", self.config["bot_language"]))
         await query.edit_message_text(
@@ -534,11 +543,8 @@ class TelegramMenusMixin:
         await query.edit_message_text(
             text=localized_text("settings_tts_voice_choose", self.config["bot_language"]),
             reply_markup=self._build_option_settings_menu(
-                voices,
-                page=page,
-                current_value=current_voice,
-                page_action="tts_voice_page",
-                set_action="tts_voice_set",
+                voices, page=page, current_value=current_voice,
+                page_action="tts_voice_page", set_action="tts_voice_set", voice_model=model,
             ),
         )
 
@@ -548,12 +554,15 @@ class TelegramMenusMixin:
             return
         page = self._settings_page(parts)
         index = self._settings_index(parts)
-        voices = await self.openai.get_available_tts_voices(await self.openai.get_user_tts_model_async(user_id))
-        if index is None or index >= len(voices):
+        model = await self.openai.get_user_tts_model_async(user_id)
+        voices = await self.openai.get_available_tts_voices(model)
+        token = hashlib.sha256(f"{model}\0{voices[index]}".encode()).hexdigest()[:16] if index is not None and index < len(voices) else None
+        settings = await self._settings_for_user_async(user_id)
+        current_model = settings.get(USER_TTS_MODEL_SETTING) or self.openai.config["tts_model"]
+        if current_model != model or token is None or len(parts) != 5 or parts[4] != token:
             await query.answer()
             await self._show_tts_voice_settings(query, page, user_id)
             return
-        settings = await self._settings_for_user_async(user_id)
         settings[USER_TTS_VOICE_SETTING] = voices[index]
         await self._db_call("save_user_settings", user_id, settings)
         await query.answer(localized_text("settings_tts_voice_saved", self.config["bot_language"]))
@@ -1070,7 +1079,7 @@ class TelegramMenusMixin:
                 active_session = next((s for s in sessions if s["is_active"]), None)
                 if active_session:
                     message_text += (
-                        localized_text("session_active_label", self.config["bot_language"]).format(
+                        "🟢 " + localized_text("session_active_label", self.config["bot_language"]).format(
                             session_name=active_session["session_name"]
                         )
                         + "\n"
@@ -1744,7 +1753,7 @@ class TelegramMenusMixin:
         conversation_key = get_conversation_key(update)
         busy_sessions = self._protected_session_ids(conversation_key)
         action, _, session_id = query.data.removeprefix("session:").partition(":")
-        if action == "delete" and session_id in busy_sessions:
+        if action in {"delete", "delete_confirm"} and session_id in busy_sessions:
             await query.message.reply_text(localized_text("session_delete_busy", self.config["bot_language"]))
             return
         create_while_running = False
@@ -1986,9 +1995,22 @@ class TelegramMenusMixin:
                     self.openai.load_session(conversation_key, session_id, current_context["messages"])
                 await self.reset(update, context)  # Обновляем список сессий
 
-            elif action == "delete":
-                # Удаляем сессию
+            elif action in {"delete", "delete_confirm"}:
                 session_id = data[2]
+                session = await self._db_call("get_session_details", conversation_key, session_id)
+                if not session:
+                    await query.edit_message_text(localized_text("session_not_found", self.config["bot_language"]))
+                    return
+                if action == "delete":
+                    language = self.config["bot_language"]
+                    text = (localized_text("session_delete_confirm", language) + "\n"
+                            + localized_text("stats_session_name", language).format(session_name=session.get("session_name", "")) + "\n"
+                            + localized_text("stats_session_messages", language).format(message_count=session.get("message_count", 0)))
+                    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton(localized_text("session_delete_yes", language), callback_data=f"session:delete_confirm:{session_id}"),
+                        InlineKeyboardButton(localized_text("action_cancel", language), callback_data="session:back"),
+                    ]]))
+                    return
                 if session_id in self._protected_session_ids(conversation_key):
                     raise SessionInUseError("The session is in use")
                 await self._dispatch_session_before_delete(conversation_key, session_id)
@@ -2075,7 +2097,7 @@ class TelegramMenusMixin:
         except SessionCandidateChanged:
             await query.edit_message_text(localized_text("session_replace_stale", self.config["bot_language"]))
         except SessionInUseError:
-            key = "session_delete_busy" if action == "delete" else "session_limit_busy"
+            key = "session_delete_busy" if action in {"delete", "delete_confirm"} else "session_limit_busy"
             await query.message.reply_text(localized_text(key, self.config["bot_language"]))
         except Exception as e:
             logger.error("Error in handle_session_callback error=%s", log_exception_shape(e))

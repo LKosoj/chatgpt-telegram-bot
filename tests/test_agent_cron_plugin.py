@@ -811,3 +811,17 @@ def test_cron_daily_repeats_across_midnight_and_rejects_past(monkeypatch):
     plugin._advance_job(parsed)
     assert parsed['next_run_at'] == '2030-01-02T00:01:00'
     assert plugin._parse_creation_schedule('2030-01-01 10:00') is None
+
+
+@pytest.mark.asyncio
+async def test_manual_job_respects_budget_without_advancing(tmp_path, cron_db):
+    plugin = AgentCronPlugin()
+    helper = FakeHelper()
+    helper.get_user_remaining_budget = AsyncMock(return_value=0)
+    plugin.initialize(openai=helper, db=DbHandle(cron_db), storage_root=str(tmp_path))
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="every 1 hour", prompt="check", parsed=plugin._parse_schedule("every 1 hour"))
+    await plugin._run_job(FakeBot(), job["scope"], job["id"], manual=True)
+    stored = await plugin.db_handle.fetch_one("SELECT * FROM agent_cron_jobs WHERE id = ?", (job["id"],))
+    assert stored["next_run_at"] == job["next_run_at"]
+    assert stored["status"] == "skipped_budget"
+    assert not helper.requests

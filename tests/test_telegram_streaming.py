@@ -788,7 +788,7 @@ async def test_help_includes_enabled_plugin_help_text():
         chunks=[],
         conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"),
     )
-    bot.commands = [SimpleNamespace(command="help", description="Show help")]
+    bot.commands = [SimpleNamespace(command="help"), SimpleNamespace(command="sessions")]
     bot.group_commands = []
     bot.openai.plugin_manager.plugin_help_texts = [{
         "plugin_name": "text_document_qa",
@@ -807,7 +807,7 @@ async def test_help_skips_disabled_plugin_help_text():
         chunks=[],
         conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"),
     )
-    bot.commands = [SimpleNamespace(command="help", description="Show help")]
+    bot.commands = [SimpleNamespace(command="help"), SimpleNamespace(command="sessions")]
     bot.group_commands = []
     bot.openai.plugin_manager.plugin_help_texts = [{
         "plugin_name": "text_document_qa",
@@ -2139,6 +2139,19 @@ def _make_inline_bot(chunks, cached_query="hello"):
         "budget_period": "monthly",
     })
     bot.inline_queries_cache = {"cache-key": cached_query}
+    bot.openai.config = {"model": "test-model"}
+    bot.openai.count_tokens = lambda messages, model: 4
+    async def completion(**kwargs):
+        async def generate():
+            previous = ""
+            for content, tokens in chunks:
+                delta = content[len(previous):]
+                previous = content
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=delta))], usage=None)
+                if tokens != "not_finished":
+                    yield SimpleNamespace(choices=[], usage=SimpleNamespace(total_tokens=int(tokens), prompt_tokens=None, completion_tokens=None))
+        return generate()
+    bot.openai.chat_completion = completion
     return bot
 
 
@@ -2154,36 +2167,26 @@ async def test_inline_streaming_delivers_final_answer_via_edit(monkeypatch):
 
     await bot.handle_callback_inline_query(update, _make_context())
 
-    assert edit_message.await_count == 2
-    first_kwargs = edit_message.await_args_list[0].kwargs
-    # Первый успешный edit исторически не оборачивает подпись в divider и не
-    # передаёт markdown явно (edit_message_with_retry по умолчанию markdown=True).
-    assert first_kwargs["text"] == "hello\n\nAnswer:\nHi"
-    assert "markdown" not in first_kwargs
-    second_kwargs = edit_message.await_args_list[1].kwargs
-    assert second_kwargs["text"] == "hello\n\n_Answer:_\nHi there"
-    assert second_kwargs["markdown"] is True
+    assert edit_message.await_count >= 2
+    assert edit_message.await_args.kwargs["text"] == "hello\n\nAnswer:\nHi there"
     assert recorded.call_args.args[3] == 4
 
 
 @pytest.mark.asyncio
-async def test_inline_streaming_direct_result_uses_fallback_text_and_records_once(monkeypatch):
+async def test_inline_streaming_empty_answer_shows_error(monkeypatch):
     edit_message = AsyncMock()
     monkeypatch.setattr(telegram_bot, "edit_message_with_retry", edit_message)
-    recorded = AsyncMock(return_value=True)
+    recorded = AsyncMock()
     monkeypatch.setattr(telegram_bot, "record_chat_tokens_async", recorded)
-
-    direct_payload = {"direct_result": {"kind": "text", "format": "markdown", "value": "Direct answer"}}
-    bot = _make_inline_bot(chunks=[("draft", "not_finished"), (direct_payload, "9")])
-    update = FakeInlineUpdate(FakeCallbackQuery(data="gpt:cache-key"))
-
-    await bot.handle_callback_inline_query(update, _make_context())
-
-    # черновик + фолбэк direct_result, ни одного edit после этого (return сразу)
-    assert edit_message.await_count == 2
-    assert edit_message.await_args.kwargs["text"] == "hello\n\n_Answer:_\nDirect answer"
-    recorded.assert_called_once()
-    assert recorded.call_args.args[3] == 9
+    bot = _make_inline_bot(chunks=[])
+    async def completion(**kwargs):
+        async def generate():
+            yield SimpleNamespace(choices=[], usage=SimpleNamespace(total_tokens=7, prompt_tokens=4, completion_tokens=3))
+        return generate()
+    bot.openai.chat_completion = completion
+    await bot.handle_callback_inline_query(FakeInlineUpdate(FakeCallbackQuery(data="gpt:cache-key")), _make_context())
+    assert telegram_bot.localized_text("chat_fail", "en") in edit_message.await_args.kwargs["text"]
+    assert recorded.await_args.args[3] == 7
 
 
 @pytest.mark.asyncio
@@ -2210,10 +2213,9 @@ async def test_inline_streaming_final_edit_failure_still_records_correct_tokens(
 
     await bot.handle_callback_inline_query(update, _make_context())
 
-    assert attempts[0] == "hello\n\nAnswer:\nHello"
-    assert all("final answer" in a for a in attempts[1:])
-    # 1 попытка в цикле + 3 попытки гарантии = 4 неудачных edit финала
-    assert len(attempts) == 1 + 4
+    assert attempts[0] == "hello\n\nAnswer:\nLoading..."
+    assert "hello\n\nAnswer:\nHello" in attempts
+    assert sum("final answer" in a for a in attempts) == 4
     recorded.assert_called_once()
     assert recorded.call_args.args[3] == 3
 
@@ -2373,13 +2375,14 @@ async def test_help_commands_follow_user_language():
     from bot.i18n import localized_text, reset_current_language, set_current_language
 
     bot = _make_bot(chunks=[], conversation_context=({"messages": []}, "HTML", 0.8, 80, "session-1"))
-    bot.commands = [SimpleNamespace(command="help", description="Show help")]
+    bot.commands = [SimpleNamespace(command="help"), SimpleNamespace(command="sessions")]
     bot.group_commands = []
     message = FakeMessage()
     token = set_current_language("ru")
     try:
         await bot.help(FakeUpdate(message), None)
         assert localized_text("help_description", "ru") in message.reply_text_calls[0]["text"]
+        assert "/sessions - " + localized_text("reset_description", "ru") in message.reply_text_calls[0]["text"]
         set_current_language("en")
         await bot.help(FakeUpdate(message), None)
         assert localized_text("help_description", "en") in message.reply_text_calls[-1]["text"]

@@ -557,9 +557,9 @@ controlled by `Bot.set_my_commands()`.
 | Command | Scope | Purpose |
 |---|---|---|
 | `/start`, `/help` | private + groups | Show the help menu. |
-| `/reset` | private + groups | Open the session-management menu (preview, switch, delete, change mode, export). |
-| `/stats` | private + groups | Token / image / TTS / transcription usage and current session info. |
-| `/resend` | private + groups | Resend the last user prompt. |
+| `/sessions`, `/reset` | private + groups | Open the session menu. Deletion requires confirmation showing the session name and message count. |
+| `/stats` | private + groups | In private, show a spending summary with buttons for details and session parameters. In groups, show only the current group session. |
+| `/resend` | private + groups | Repeat your last prompt in the current session. |
 | `/plugins` | private + groups | Open the paginated plugin menu (commands + button actions). |
 | `/settings` | private + groups | Open user settings: language, TTS model/voice, plugin toggles, skill toggles. |
 | `/image <prompt>` | private + groups | Generate an image (only when `ENABLE_IMAGE_GENERATION=true`). |
@@ -597,9 +597,7 @@ own message filters before the catch-all text handler:
 
 ### Inline Mode
 
-`@<bot> query` triggers an inline-query response with a single "🤖 Answer with
-ChatGPT" button. The reply is generated asynchronously and the inline message
-is patched in place once ready.
+Type `@<bot> query` and press the answer button. The bot answers without using private history, session files or long-term memory. It marks truncated answers and leaves the original question intact if the button expires.
 
 ### Known limitations
 
@@ -836,6 +834,7 @@ The separate `agent_cron` plugin owns scheduled agent tasks:
 `/cron add daily at 09:00 | send me a morning brief`, `/cron list`,
 `/cron pause <job_id>`, `/cron resume <job_id>`, `/cron run <job_id>`, and
 `/cron remove <job_id>`.
+When scheduling from the menu, reply directly to the prompt or use the cancel button. Other messages do not create jobs. The spending limit applies to both manual and scheduled runs.
 
 Every plugin tool call is also recorded in SQLite `tool_call_events` with the
 function name, owning plugin, chat/user/request ids when available, status,

@@ -2407,6 +2407,10 @@ async def test_group_queue_keeps_each_authors_update_and_context_in_order():
                     -100, text, session_id="shared", mode="queue", user_id=author,
                     update=FakeUpdate(message), context=_make_context(bot_id=100 + index),
                 )
+        elif prompt == "task 1":
+            assert bot._queued_messages(-100, "shared", 43) == ["task 2"]
+            assert bot._queued_messages(-100, "shared", 42) == ["task 3"]
+            assert bot.message_buffer[-100]["pending_count"] == 2
 
     bot._process_message_locked = AsyncMock(side_effect=run)
     start = FakeUpdate(FakeMessage(chat_id=-100, user_id=42, text="start", chat_type="group"))
@@ -2516,3 +2520,106 @@ async def test_album_pins_first_session_and_releases_on_cancel():
     await asyncio.gather(data["timer"], return_exceptions=True)
     assert "session-1" not in bot._protected_session_ids(42)
     assert not bot.media_group_buffer
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('addressed_first', [True, False])
+async def test_group_buffer_filters_each_message_before_combining(addressed_first):
+    bot = _make_bot()
+    def no_timer(coro, name=None):
+        coro.close()
+        return SimpleNamespace(done=lambda: False)
+    bot._track_task = no_timer
+    addressed = FakeUpdate(FakeMessage(chat_id=-100, chat_type='group', text='@bot question', message_id=1))
+    unrelated = FakeUpdate(FakeMessage(chat_id=-100, chat_type='group', text='unrelated', message_id=2))
+    for update in ([addressed, unrelated] if addressed_first else [unrelated, addressed]):
+        await bot.prompt(update, _make_context())
+    assert [item['text'] for item in bot.message_buffer[-100]['messages']] == ['question']
+    for item in bot.message_buffer[-100]['messages']:
+        bot._release_buffered_session(item)
+
+@pytest.mark.asyncio
+async def test_resend_uses_author_and_session_and_clears_command_entities():
+    from contextlib import nullcontext
+    bot = _make_bot()
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    bot.last_message = {(42, 42, 'session-1'): 'original exact text', (42, 43, 'session-1'): 'other'}
+    bot.prompt = AsyncMock()
+    msg = FakeMessage(chat_id=42, text='/resend')
+    msg.entities = ('command',)
+    msg._unfrozen = lambda: nullcontext(msg)
+    await bot.resend(FakeUpdate(msg), _make_context())
+    assert msg.text == 'original exact text'
+    assert msg.entities == ()
+    assert bot.last_message[(42, 42, 'session-1')] == 'original exact text'
+    bot.db.get_active_session_id_async.return_value = 'session-2'
+    msg = FakeMessage(chat_id=42, text='/resend')
+    await bot.resend(FakeUpdate(msg), _make_context())
+    assert msg.reply_text_calls
+    bot.prompt.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_resend_first_request_after_session_is_created():
+    from contextlib import nullcontext
+    bot = _make_bot()
+    bot.db.get_active_session_id_async.return_value = None
+    bot._ensure_usage_tracker = AsyncMock()
+    bot._ensure_allowed = AsyncMock(return_value=True)
+
+    async def create_session(*args, **kwargs):
+        bot.db.get_active_session_id_async.return_value = "created-session"
+        return True
+
+    bot._try_handle_plugin_prompt = AsyncMock(side_effect=create_session)
+    initial = FakeUpdate(FakeMessage(chat_id=42, text="first request"))
+    await bot.process_message("first request", initial, _make_context())
+    bot.prompt = AsyncMock()
+    msg = FakeMessage(chat_id=42, text="/resend")
+    msg.entities = ("command",)
+    msg._unfrozen = lambda: nullcontext(msg)
+    await bot.resend(FakeUpdate(msg), _make_context())
+    assert msg.text == "first request"
+    assert msg.entities == ()
+    bot.prompt.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_group_resend_keeps_accepted_text_when_moved_from_queue_to_buffer():
+    from contextlib import nullcontext
+
+    bot = _make_bot()
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    bot.last_message = {(-100, 42, "session-1"): "Привет"}
+    bot.message_buffer[-100] = {"messages": [], "processing": True, "timer": None}
+    bot._find_active_turn_for_chat = lambda chat_id: ("turn", {"session_id": "other"})
+    message = FakeMessage(chat_id=-100, user_id=42, text="/resend", chat_type="group")
+    message._unfrozen = lambda: nullcontext(message)
+    await bot.resend(FakeUpdate(message), _make_context())
+    await bot._flush_steering_to_buffer(-100)
+    bot.message_buffer[-100]["processing"] = False
+    bot.process_message = AsyncMock()
+    await bot.process_buffer(-100)
+    assert bot.process_message.await_args.args[0] == "Привет"
+    assert bot.process_message.await_args.kwargs["skip_group_trigger_check"] is True
+
+
+@pytest.mark.asyncio
+async def test_resend_keeps_original_session_if_switched_during_budget_check():
+    from contextlib import nullcontext
+
+    bot = _make_bot()
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    bot.last_message = {(42, 42, "session-1"): "Покажи погоду"}
+    bot.message_buffer[42] = {"messages": [], "processing": False, "timer": SimpleNamespace(done=lambda: False)}
+    message = FakeMessage(chat_id=42, text="/resend")
+    message._unfrozen = lambda: nullcontext(message)
+
+    async def switch_session(*args):
+        bot.db.get_active_session_id_async.return_value = "session-2"
+        return True
+
+    bot.check_allowed_and_within_budget.side_effect = switch_session
+    await bot.resend(FakeUpdate(message), _make_context())
+    item, = bot.message_buffer[42]["messages"]
+    bot._release_buffered_session(item)
+    assert item["session_id"] == "session-1"
+    assert item["text"] == "Покажи погоду"

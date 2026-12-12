@@ -153,10 +153,8 @@ async def test_inline_callback_loading_message_escapes_cached_query(monkeypatch)
     bot.usage = {42: SimpleNamespace()}
     bot._pinned_session_id = AsyncMock(return_value="session-1")
     bot.openai = SimpleNamespace(
-        plugin_manager=SimpleNamespace(dispatch_observe=AsyncMock()),
-        should_force_non_stream_first_turn_async=AsyncMock(return_value=False),
-        prepare_chat_mode=AsyncMock(return_value=False),
-        get_chat_response=AsyncMock(side_effect=RuntimeError("stop-after-loading-edit")),
+        config={"model": "test"},
+        chat_completion=AsyncMock(side_effect=RuntimeError("stop-after-loading-edit")),
     )
     bot.inline_queries_cache = {"uid-1": "hello_world *bold*"}
 
@@ -164,6 +162,7 @@ async def test_inline_callback_loading_message_escapes_cached_query(monkeypatch)
         data="gpt:uid-1",
         from_user=SimpleNamespace(id=42, name="Alice"),
         inline_message_id="inline-msg-1",
+        answer=AsyncMock(),
     )
     update = SimpleNamespace(
         callback_query=callback_query,
@@ -175,9 +174,8 @@ async def test_inline_callback_loading_message_escapes_cached_query(monkeypatch)
     await bot.handle_callback_inline_query(update, context)
 
     first_call_kwargs = context.bot.edit_message_text.call_args_list[0].kwargs
-    assert first_call_kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-    assert "hello_world *bold*" not in first_call_kwargs["text"]
-    assert "hello\\_world \\*bold\\*" in first_call_kwargs["text"]
+    assert first_call_kwargs.get("parse_mode") is None
+    assert "hello_world *bold*" in first_call_kwargs["text"]
 
 
 def _make_transcribe_bot():

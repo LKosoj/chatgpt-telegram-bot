@@ -828,7 +828,9 @@ async def test_settings_tts_model_selection_saves_user_model():
 async def test_settings_tts_voice_selection_saves_user_voice():
     bot = _make_bot(allowed_user_ids="*")
     bot.db.get_user_settings.return_value = {}
-    update = FakeCallbackUpdate("settings:tts_voice_set:0:1", user_id=999)
+    import hashlib
+    token = hashlib.sha256("tts-a\0bob".encode()).hexdigest()[:16]
+    update = FakeCallbackUpdate(f"settings:tts_voice_set:0:1:{token}", user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -1077,3 +1079,170 @@ async def test_settings_item_callbacks_fit_telegram_limit_for_long_unicode_names
         for row in markup.inline_keyboard:
             for button in row:
                 assert len(button.callback_data.encode("utf-8")) <= 64
+
+
+@pytest.mark.asyncio
+async def test_tts_stale_voice_button_does_not_save():
+    bot = _make_bot(allowed_user_ids="*")
+    update = FakeCallbackUpdate("settings:tts_voice_set:0:1:stale", user_id=999)
+    await bot.handle_settings_callback(update, _make_context())
+    bot.db.save_user_settings.assert_not_called()
+    assert update.callback_query.edit_message_text.await_args is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voices,expected", [(["new"], {"tts_model": "tts-b", "tts_voice": "new"}), ([], {"tts_model": "tts-b"})])
+async def test_tts_model_selects_compatible_voice(voices, expected):
+    bot = _make_bot(allowed_user_ids="*")
+    bot.db.get_user_settings.return_value = {}
+    bot.openai.get_available_tts_voices = AsyncMock(return_value=voices)
+    update = FakeCallbackUpdate("settings:tts_model_set:0:1", user_id=999)
+    await bot.handle_settings_callback(update, _make_context())
+    bot.db.save_user_settings.assert_called_with(999, expected)
+
+@pytest.mark.asyncio
+async def test_inline_expired_keeps_original_message(monkeypatch):
+    bot = _make_bot(allowed_user_ids='999')
+    bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
+    update = FakeInlineCallbackUpdate('gpt:missing')
+    edit = AsyncMock()
+    monkeypatch.setattr('bot.telegram_bot.edit_message_with_retry', edit)
+    await bot.handle_callback_inline_query(update, _make_context())
+    assert update.callback_query.answer.await_args.kwargs['show_alert'] is True
+    edit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('has_usage', [True, False])
+async def test_inline_is_isolated_and_fits_emoji_answer(monkeypatch, has_usage):
+    bot = _make_bot(allowed_user_ids='999')
+    bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
+    bot._ensure_usage_tracker = AsyncMock()
+    bot.inline_queries_cache['abc'] = 'Question?'
+    bot.openai.config = {'model': 'model-a'}
+    completion = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='😀' * 3000))])
+    if has_usage:
+        completion.usage = SimpleNamespace(total_tokens=10, prompt_tokens=4, completion_tokens=6)
+    bot.openai.chat_completion = AsyncMock(return_value=completion)
+    edit = AsyncMock()
+    record = AsyncMock()
+    monkeypatch.setattr('bot.telegram_bot.edit_message_with_retry', edit)
+    monkeypatch.setattr('bot.telegram_bot.record_chat_tokens_async', record)
+    update = FakeInlineCallbackUpdate('gpt:abc')
+    await bot.handle_callback_inline_query(update, _make_context())
+    assert bot.openai.chat_completion.await_args.kwargs['messages'] == [{'role': 'user', 'content': 'Question?'}]
+    bot.openai.get_chat_response.assert_not_called()
+    text = edit.await_args.kwargs['text']
+    assert text.startswith('Question?')
+    assert len(text.encode('utf-16-le')) // 2 <= 4096
+    assert localized_text('inline_answer_truncated', 'en') in text
+    assert record.await_count == int(has_usage)
+    if has_usage:
+        assert record.await_args.kwargs == {'model': 'model-a', 'prompt_tokens': 4, 'completion_tokens': 6}
+
+@pytest.mark.asyncio
+async def test_group_stats_uses_group_session_without_personal_usage():
+    bot = _make_bot(allowed_user_ids='999')
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    bot._db_call = AsyncMock(return_value=[])
+    bot._ensure_usage_tracker = AsyncMock()
+    update = FakeMessageUpdate(user_id=999, chat_id=-1234)
+    update.effective_chat.type = 'group'
+    await bot.stats(update, _make_context())
+    bot._db_call.assert_awaited_once_with('list_user_sessions', -1234)
+    bot._ensure_usage_tracker.assert_not_awaited()
+    update.message.reply_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_stats_callback_rejects_another_user():
+    bot = _make_bot(allowed_user_ids='999')
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    bot._db_call = AsyncMock()
+    update = FakeCallbackUpdate('stats_ui:details:111', user_id=999)
+    await bot.stats(update, _make_context())
+    bot._db_call.assert_not_awaited()
+    assert update.callback_query.answer.await_args.kwargs['show_alert'] is True
+
+@pytest.mark.asyncio
+async def test_inline_stream_without_usage_estimates_and_records_once(monkeypatch):
+    bot = _make_bot(allowed_user_ids='999')
+    bot.config['stream'] = True
+    bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
+    bot._ensure_usage_tracker = AsyncMock()
+    bot.inline_queries_cache['abc'] = 'Question?'
+    bot.openai.config = {'model': 'model-a'}
+    bot.openai.count_tokens = MagicMock(return_value=12)
+
+    async def stream():
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content='Hello'))], usage=None)
+        yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=' world'))], usage=None)
+
+    bot.openai.chat_completion = AsyncMock(return_value=stream())
+    edit, record = AsyncMock(), AsyncMock()
+    monkeypatch.setattr('bot.telegram_bot.edit_message_with_retry', edit)
+    monkeypatch.setattr('bot.telegram_bot.record_chat_tokens_async', record)
+    monkeypatch.setattr('bot.telegram_bot.get_stream_cutoff_values', lambda update, content: 0)
+    await bot.handle_callback_inline_query(FakeInlineCallbackUpdate('gpt:abc'), _make_context())
+    assert bot.openai.chat_completion.await_args.kwargs['stream'] is True
+    assert 'Hello world' in edit.await_args.kwargs['text']
+    assert record.await_count == 1
+    assert record.await_args.args[3] == 12
+    assert record.await_args.kwargs['prompt_tokens'] is None
+
+@pytest.mark.asyncio
+async def test_stats_navigation_preserves_details_and_returns(monkeypatch):
+    bot = _make_bot(allowed_user_ids='999')
+    bot._ensure_allowed = AsyncMock(return_value=True)
+    session = {'is_active': True, 'session_name': 'Test', 'message_count': 3,
+               'temperature': 0.7, 'max_tokens_percent': 50}
+    bot._db_call = AsyncMock(return_value=[session])
+    bot._session_mode_display_name = MagicMock(return_value='')
+    tracker = SimpleNamespace(
+        get_current_token_usage_async=AsyncMock(return_value=(4, 8)),
+        get_current_image_count_async=AsyncMock(return_value=(0, 0)),
+        get_current_transcription_duration_async=AsyncMock(return_value=(0, 0, 0, 0)),
+        get_current_vision_tokens_async=AsyncMock(return_value=(0, 0)),
+        get_current_tts_usage_async=AsyncMock(return_value=(0, 0)),
+        get_current_cost_async=AsyncMock(return_value={'cost_today': 1.0, 'cost_month': 2.0}),
+    )
+    bot._ensure_usage_tracker = AsyncMock(return_value=tracker)
+    bot.config.update(budget_period='monthly', openai_base='example')
+    bot.openai.plugin_manager.collect_fragments = AsyncMock(return_value=['PLUGIN DETAIL'])
+    monkeypatch.setattr('bot.telegram_bot.get_remaining_budget_async', AsyncMock(return_value=5.0))
+    first = FakeMessageUpdate()
+    await bot.stats(first, _make_context())
+    text = first.message.reply_text.await_args.args[0]
+    assert 'Test' in text and '1.00' in text and '2.00' in text and '5.00' in text
+    assert 'PLUGIN DETAIL' not in text
+    details = FakeCallbackUpdate('stats_ui:details:999')
+    await bot.stats(details, _make_context())
+    assert 'PLUGIN DETAIL' in details.callback_query.edit_message_text.await_args.args[0]
+    assert details.callback_query.edit_message_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data == 'stats_ui:summary:999'
+    params = FakeCallbackUpdate('stats_ui:parameters:999')
+    await bot.stats(params, _make_context())
+    assert 'Test' in params.callback_query.edit_message_text.await_args.args[0]
+    assert params.callback_query.edit_message_text.await_args.kwargs['reply_markup'].inline_keyboard[0][0].callback_data == 'stats_ui:summary:999'
+    back = FakeCallbackUpdate('stats_ui:summary:999')
+    await bot.stats(back, _make_context())
+    assert '1.00' in back.callback_query.edit_message_text.await_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_voice_button_does_not_save_if_model_changes_while_loading_voices():
+    bot = _make_bot(allowed_user_ids="*")
+    menu = bot._build_option_settings_menu(
+        ["alice", "bob"], page=0, current_value="alice", page_action="tts_voice_page",
+        set_action="tts_voice_set", voice_model="tts-a",
+    )
+    update = FakeCallbackUpdate(menu.inline_keyboard[0][1].callback_data, user_id=999)
+
+    async def load_voices(model):
+        bot.db.get_user_settings.return_value = {"tts_model": "tts-b"}
+        bot.openai.get_user_tts_model_async.return_value = "tts-b"
+        return ["alice", "bob"] if model == "tts-a" else ["new"]
+
+    bot.openai.get_available_tts_voices.side_effect = load_voices
+    await bot.handle_settings_callback(update, _make_context())
+    bot.db.save_user_settings.assert_not_called()
+    assert update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "new"

@@ -370,7 +370,7 @@ async def test_session_callback_waits_for_conversation_lock():
 @pytest.mark.asyncio
 async def test_group_session_delete_uses_group_conversation_key():
     bot = _make_bot()
-    update = _group_update("session:delete:session-2")
+    update = _group_update("session:delete_confirm:session-2")
 
     await bot.handle_session_callback(update, _make_context())
 
@@ -394,7 +394,7 @@ async def test_group_session_delete_enqueues_hindsight_before_db_delete():
     bot = _make_bot()
     bot._dispatch_session_before_delete = AsyncMock(side_effect=lambda *_: order.append("enqueue") or 10)
     bot.db.delete_session.side_effect = lambda *_args, **_kwargs: order.append("delete")
-    update = _group_update("session:delete:session-2")
+    update = _group_update("session:delete_confirm:session-2")
 
     await bot.handle_session_callback(update, _make_context())
 
@@ -406,7 +406,7 @@ async def test_group_session_delete_continues_when_hook_dispatch_fails():
     bot = _make_bot()
     bot._dispatch_session_before_delete = lambda *args, **kwargs: ChatGPTTelegramBot._dispatch_session_before_delete(bot, *args, **kwargs)
     bot.openai.plugin_manager.dispatch_blocking.side_effect = RuntimeError("dispatch failed")
-    update = _group_update("session:delete:session-2")
+    update = _group_update("session:delete_confirm:session-2")
 
     await bot.handle_session_callback(update, _make_context())
 
@@ -782,3 +782,28 @@ async def test_session_menu_and_preview_distinguish_message_counts(language, men
     update = _group_update("session:preview:s1")
     await bot.handle_session_callback(update, _make_context())
     assert preview_label in update.callback_query.edit_message_text.await_args.args[0]
+
+@pytest.mark.asyncio
+async def test_session_delete_requires_confirmation_and_rechecks_owner():
+    bot = _make_bot()
+    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "Test", "message_count": 4})
+    update = _group_update("session:delete:session-2")
+    await bot.handle_session_callback(update, _make_context())
+    bot.db.delete_session.assert_not_called()
+    args = update.callback_query.edit_message_text.await_args
+    assert "Test" in args.args[0]
+    buttons = args.kwargs["reply_markup"].inline_keyboard[0]
+    assert buttons[0].callback_data == "session:delete_confirm:session-2"
+    assert buttons[1].callback_data == "session:back"
+    bot.db.get_session_details_async.return_value = None
+    await bot.handle_session_callback(_group_update(buttons[0].callback_data), _make_context())
+    bot.db.delete_session.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_confirmed_session_delete_rechecks_busy():
+    bot = _make_bot()
+    bot._protected_session_ids = lambda _key: {"session-2"}
+    update = _group_update("session:delete_confirm:session-2")
+    await bot.handle_session_callback(update, _make_context())
+    bot.db.delete_session.assert_not_called()
+    update.callback_query.message.reply_text.assert_awaited_once()

@@ -199,6 +199,7 @@ async def test_cron_add_menu_preset_and_prompt_reply(tmp_path, cron_db):
 
     # Pick a preset -> sends ForceReply and stores pending state
     upd_preset = _make_callback_update("cron_ui:add_preset:daily 09:00", chat_id=100, user_id=42)
+    upd_preset.callback_query.message.reply_text.return_value = SimpleNamespace(message_id=123)
     await plugin.handle_cron_callback(upd_preset, ctx)
     reply_kwargs = upd_preset.callback_query.message.reply_text.await_args.kwargs
     assert isinstance(reply_kwargs["reply_markup"], ForceReply)
@@ -206,6 +207,8 @@ async def test_cron_add_menu_preset_and_prompt_reply(tmp_path, cron_db):
 
     # User replies with prompt -> creates job
     upd_reply = _make_command_update("check metrics", chat_id=100, user_id=42)
+    assert not await plugin.handle_cron_add_prompt(prompt="check metrics", update=upd_reply, context=ctx)
+    upd_reply.message.reply_to_message = SimpleNamespace(message_id=123)
     handled = await plugin.handle_cron_add_prompt(prompt="check metrics", update=upd_reply, context=ctx)
     assert handled is True
     assert (100, 42) not in plugin._pending_cron_add
@@ -363,3 +366,50 @@ async def test_background_callbacks_enforce_scope_isolation(tmp_path):
     await plugin.handle_background_callback(upd_group, ctx)
     assert upd_group.callback_query.answer.await_args.kwargs.get("show_alert") is True
     upd_group.callback_query.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exit_action", ["cancel", "refresh", "command", "expiry"])
+async def test_cron_cancel_clears_pending(tmp_path, cron_db, exit_action):
+    plugin = AgentCronPlugin()
+    plugin.initialize(db=DbHandle(cron_db), storage_root=str(tmp_path))
+    ctx = SimpleNamespace(bot=SimpleNamespace())
+    preset = _make_callback_update("cron_ui:add_preset:daily 09:00")
+    preset.callback_query.message.reply_text.return_value = SimpleNamespace(message_id=123)
+    await plugin.handle_cron_callback(preset, ctx)
+    assert "cron_ui:cancel" in _flatten_callbacks(preset.callback_query.edit_message_text.await_args.kwargs["reply_markup"])
+    if exit_action == "command":
+        await plugin.handle_cron_command(_make_command_update("/cron add daily 10:00 | new task"), ctx)
+        assert len(await plugin._list_jobs(100, 42)) == 1
+    elif exit_action == "expiry":
+        plugin._pending_cron_add[(100, 42)] = ("daily 09:00", 0, 123)
+    else:
+        await plugin.handle_cron_callback(_make_callback_update(f"cron_ui:{exit_action}"), ctx)
+    reply = _make_command_update("task")
+    reply.message.reply_to_message = SimpleNamespace(message_id=123)
+    assert not await plugin.handle_cron_add_prompt(prompt="task", update=reply, context=ctx)
+    assert (100, 42) not in plugin._pending_cron_add
+
+
+@pytest.mark.asyncio
+async def test_cron_cancel_while_invitation_is_sending(tmp_path, cron_db):
+    plugin = AgentCronPlugin()
+    plugin.initialize(db=DbHandle(cron_db), storage_root=str(tmp_path))
+    ctx = SimpleNamespace(bot=SimpleNamespace())
+    started, release = asyncio.Event(), asyncio.Event()
+    preset = _make_callback_update("cron_ui:add_preset:daily 09:00")
+
+    async def send(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(message_id=123)
+
+    preset.callback_query.message.reply_text.side_effect = send
+    task = asyncio.create_task(plugin.handle_cron_callback(preset, ctx))
+    await started.wait()
+    reply = _make_command_update("unrelated")
+    assert not await plugin.handle_cron_add_prompt(prompt="unrelated", update=reply, context=ctx)
+    await plugin.handle_cron_callback(_make_callback_update("cron_ui:cancel"), ctx)
+    release.set()
+    await task
+    assert (100, 42) not in plugin._pending_cron_add

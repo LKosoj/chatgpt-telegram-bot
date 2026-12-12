@@ -510,15 +510,16 @@ async def test_vision_media_group_serializes_with_process_message(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_inline_callback_serializes_with_process_message_same_user(monkeypatch):
-    # T13 §3.2: handle_callback_inline_query must take the same per-conversation lock
-    # as process_message. chat_id=user_id here matches get_conversation_key for the
-    # user's own private chat, so an inline callback answer and a plain text message
-    # from the same user race over self.openai.conversations[user_id] without the lock.
+async def test_inline_callback_is_independent_of_private_process_message(monkeypatch):
+    # Both requests belong to the same user. Only the private turn touches the conversation.
     monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _run_without_indicator)
     bot, db, openai = _make_bot()
     bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
     bot.inline_queries_cache = {"unique-1": "inline question"}
+    openai.config = {"model": "test"}
+    openai.chat_completion = AsyncMock(return_value=SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="isolated answer"))], usage=None,
+    ))
 
     inline_update = FakeInlineCallbackUpdate("gpt:unique-1", user_id=42)
     inline_context = SimpleNamespace(bot=SimpleNamespace(id=999, edit_message_text=AsyncMock()))
@@ -531,4 +532,6 @@ async def test_inline_callback_serializes_with_process_message_same_user(monkeyp
         bot.process_message("hello", text_update, _make_context()),
     )
 
+    assert openai.chat_completion.await_args.kwargs["messages"] == [{"role": "user", "content": "inline question"}]
+    assert "isolated answer" in inline_context.bot.edit_message_text.await_args.kwargs["text"]
     assert db.overlaps == []

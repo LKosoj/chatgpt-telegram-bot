@@ -389,3 +389,40 @@ async def test_format_jobs_orders_active_scheduled_before_paused_and_completed(c
     assert idx_active < idx_done
     assert idx_active < idx_paused
 
+
+
+@pytest.mark.asyncio
+async def test_manual_run_during_due_claim_starts_only_once():
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    plugin = AgentCronPlugin()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    running = asyncio.Event()
+    finish = asyncio.Event()
+    job = {"id": "due", "scope": "scope", "chat_id": 1, "user_id": 1}
+
+    async def claim(*args):
+        started.set()
+        await release.wait()
+        return [job]
+
+    async def run(*args, **kwargs):
+        running.set()
+        await finish.wait()
+
+    plugin.db_handle = SimpleNamespace(run_sync=claim, fetch_one=AsyncMock(return_value=job))
+    plugin._run_job = AsyncMock(side_effect=run)
+    message = SimpleNamespace(reply_text=AsyncMock())
+    automatic = asyncio.create_task(plugin._check_due_jobs(None))
+    await started.wait()
+    manual = asyncio.create_task(plugin._handle_job_action("run", "due", 1, 1, None, message))
+    await asyncio.sleep(0)
+    release.set()
+    await automatic
+    await running.wait()
+    await manual
+    assert plugin._run_job.await_count == 1
+    finish.set()
+    await asyncio.gather(*plugin._running_tasks.values())
