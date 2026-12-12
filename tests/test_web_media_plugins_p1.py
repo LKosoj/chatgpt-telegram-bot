@@ -265,7 +265,8 @@ async def test_auto_tts_validation_format_and_error(monkeypatch):
 
     helper.generate_speech = AsyncMock(side_effect=RuntimeError("tts down"))
     err = await plugin.execute("text_to_speech", helper, text="hello")
-    assert err == {"error": "Exception: tts down"}
+    assert err == {"error": plugin.t("tts_fail")}
+    assert "tts down" not in err["error"]
 
 
 def test_auto_tts_write_temp_audio_cleans_up_on_write_error(monkeypatch, tmp_path):

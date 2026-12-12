@@ -2183,6 +2183,43 @@ async def test_buffer_keeps_sessions_separate_and_combines_same_session():
     assert [(call.args[0], call.kwargs['session_id']) for call in bot.process_message.await_args_list] == [('one two', 'a'), ('three', 'b'), ('four', 'a')]
 
 @pytest.mark.asyncio
+async def test_queued_messages_keep_topics_separate():
+    bot = _make_bot()
+    context = _make_context()
+    received = []
+
+    async def run(prompt, update, context, **kwargs):
+        received.append(prompt)
+        if len(received) == 1:
+            for i, topic in enumerate((10, 10, 20)):
+                message = FakeMessage(message_id=i + 10, text=str(i))
+                message.is_topic_message = True
+                message.message_thread_id = topic
+                bot._enqueue_steering_message(chat_id=1234, text=str(i), raw_text=str(i), user_id=42,
+                    session_id="session-1", update=FakeUpdate(message), context=context, message_id=i + 10, mode="queue")
+
+    bot._process_message_locked = AsyncMock(side_effect=run)
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, text="start"))
+    await bot.process_message("start", update, context, session_id="session-1")
+    assert received == ["start", "0\n1", "2"]
+
+@pytest.mark.asyncio
+async def test_buffer_keeps_topics_separate_and_combines_same_topic():
+    bot = _make_bot()
+    bot.buffer_timeout = 1
+    bot.process_message = AsyncMock()
+    messages = []
+    for i, topic in enumerate((10, 10, 20)):
+        message = FakeMessage(message_id=i + 1, text=str(i), timestamp=1000 + i * 0.1)
+        message.is_topic_message = True
+        message.message_thread_id = topic
+        messages.append({'text': str(i), 'update': FakeUpdate(message), 'context': _make_context(),
+                         'message_id': i + 1, 'message_timestamp': 1000 + i * 0.1, 'session_id': 'a'})
+    bot.message_buffer[1234] = {'messages': messages, 'processing': False, 'timer': None}
+    await bot.process_buffer(1234)
+    assert [call.args[0] for call in bot.process_message.await_args_list] == ['0 1', '2']
+
+@pytest.mark.asyncio
 async def test_prompt_pins_session_when_message_enters_buffer():
     bot = _make_bot()
     def no_timer(coro, name=None):

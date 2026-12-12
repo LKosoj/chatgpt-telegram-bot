@@ -824,3 +824,18 @@ async def test_admin_group_tasks_dashboard_only_shows_current_users_group(tmp_pa
         private = await plugin.contribute_prompt_fragment('tasks_dashboard', SimpleNamespace(scope='all', user_id=42, chat_id=42))
     assert [item.item_id for item in group] == ['own']
     assert len(private) == 4
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frequency", ["none", "daily"])
+async def test_reminder_utc_ignores_current_seconds(tmp_path, reminders_db, frequency):
+    plugin = _make_plugin(tmp_path, reminders_db)
+    with patch.object(plugin, "t", side_effect=lambda key, **kw: key), patch("bot.plugins.reminders.datetime") as mock_dt:
+        mock_dt.strptime = datetime.strptime
+        mock_dt.now.side_effect = lambda tz=None: (
+            datetime(2030, 1, 1, 9, 34, 55, 123456, tzinfo=timezone.utc) if tz is not None
+            else datetime(2030, 1, 1, 12, 34, 55)
+        )
+        result = await plugin.execute("set_reminder", helper=None, user_id="42", chat_id="42", time="2030-01-01 13:00", message="test", integration="telegram", current_time="2030-01-01 12:34", repeat_frequency=frequency)
+    assert "error" not in result
+    rows = await plugin.db_handle.fetch_all("SELECT fire_at_utc FROM reminders WHERE owner_id = ?", ("42",))
+    assert rows[0]["fire_at_utc"] == "2030-01-01T10:00:00"

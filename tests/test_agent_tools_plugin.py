@@ -1959,7 +1959,7 @@ async def test_background_job_failure_uses_rich_config(tmp_path):
             {
                 "chat_id": 100,
                 "rich_message": {
-                    "markdown": f"Background job `{job['id']}` failed: background failed"
+                    "markdown": f"Background job `{job['id']}` failed: {plugin.t('generic_error_try_again')}"
                 },
                 "reply_parameters": {"message_id": 555, "allow_sending_without_reply": True},
             },
@@ -5162,3 +5162,62 @@ async def test_goal_dashboard_cancel_reports_change(tmp_path, agent_db):
     update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42))
     assert await plugin.handle_background_callback(update, None) is True
     assert await plugin.handle_background_callback(update, None) is None
+
+@pytest.mark.asyncio
+async def test_goal_budget_exhaustion_preserves_actual_context_usage(tmp_path, agent_db):
+    from bot.request_context import GoalTokenBudgetExceeded, RequestContext
+
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    helper = FakeGoalRunHelper(agent_db, "unused")
+    async def exhausted(**kwargs):
+        context = kwargs["request_context"]
+        assert isinstance(context, RequestContext)
+        assert context.token_budget == 100
+        context.token_usage["used"] = 73
+        raise GoalTokenBudgetExceeded("exhausted")
+    helper.get_chat_response = exhausted
+    plugin.openai = helper
+    started = await plugin.execute("manage_goal_runs", helper, chat_id=10, user_id=42, action="start", prompt="test", limits={"token_budget": 100}, definition_of_done={"goal": "test", "success_criteria": ["done"], "verification": ["checked"]})
+    run_id = started["goal_run"]["run_id"]
+    await plugin._run_goal_run(SimpleNamespace(bot=None), run_id)
+    row = await plugin.db_handle.fetch_one("SELECT status, tokens_used FROM agent_goal_runs WHERE run_id = ?", (run_id,))
+    assert row["status"] == "budget_exhausted"
+    assert row["tokens_used"] == 73
+
+
+@pytest.mark.asyncio
+async def test_goal_exact_limit_and_helper_returned_usage(tmp_path, agent_db):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    helper = FakeGoalRunHelper(agent_db, "done")
+    async def completed(**kwargs):
+        assert kwargs["request_context"].token_budget == 100
+        return "done", 100
+    helper.get_chat_response = completed
+    plugin.openai = helper
+    started = await plugin.execute("manage_goal_runs", helper, chat_id=10, user_id=42, action="start", prompt="test", limits={"token_budget": 100}, definition_of_done={"goal": "test", "success_criteria": ["done"], "verification": ["checked"]})
+    run_id = started["goal_run"]["run_id"]
+    await plugin._run_goal_run(SimpleNamespace(bot=None), run_id)
+    row = await plugin.db_handle.fetch_one("SELECT status, tokens_used FROM agent_goal_runs WHERE run_id = ?", (run_id,))
+    assert row["status"] == "completed"
+    assert row["tokens_used"] == 100
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure, expected", [(TimeoutError(), "budget_exhausted"), (RuntimeError("failure"), "failed"), (asyncio.CancelledError(), "cancelled")])
+async def test_goal_failure_preserves_spent_tokens(tmp_path, agent_db, failure, expected):
+    plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
+    helper = FakeGoalRunHelper(agent_db, "unused")
+    async def failing(**kwargs):
+        kwargs["request_context"].token_usage["used"] = 37
+        raise failure
+    helper.get_chat_response = failing
+    plugin.openai = helper
+    started = await plugin.execute("manage_goal_runs", helper, chat_id=10, user_id=42, action="start", prompt="test", limits={"token_budget": 100}, definition_of_done={"goal": "test", "success_criteria": ["done"], "verification": ["checked"]})
+    run_id = started["goal_run"]["run_id"]
+    if isinstance(failure, asyncio.CancelledError):
+        with pytest.raises(asyncio.CancelledError):
+            await plugin._run_goal_run(SimpleNamespace(bot=None), run_id)
+    else:
+        await plugin._run_goal_run(SimpleNamespace(bot=None), run_id)
+    row = await plugin.db_handle.fetch_one("SELECT status, tokens_used FROM agent_goal_runs WHERE run_id = ?", (run_id,))
+    assert row["status"] == expected
+    assert row["tokens_used"] == 37

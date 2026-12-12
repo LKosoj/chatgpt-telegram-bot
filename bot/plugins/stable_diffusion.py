@@ -373,6 +373,9 @@ class StableDiffusionPlugin(Plugin):
                 return {"direct_result": direct_result}
 
             image_value, image_format = await self._generate_image(helper, prompt)
+            recorder = getattr(helper, "record_media_usage", None)
+            if callable(recorder):
+                await recorder(user_id, 1, kind="image", model=helper.config.get("image_size", "1024x1024"))
             short_id, cached_path = await self._register_and_cache_result(
                 helper,
                 session_id=session_id,
@@ -403,4 +406,4 @@ class StableDiffusionPlugin(Plugin):
 
         except Exception as e:
             logger.error("LLMGateway image error: %s", e, exc_info=True)
-            return {"error": f"Error: {str(e)}"}
+            return {"error": self.t("image_fail")}

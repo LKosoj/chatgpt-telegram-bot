@@ -15,7 +15,7 @@ from telegram.ext import ContextTypes
 from ...agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
 from ...session_activity import forget_session, remember_session
 from ...i18n import localized_text
-from ...request_context import RequestContext
+from ...request_context import GoalTokenBudgetExceeded, RequestContext
 from ...tool_result import json_dict
 from ...utils import compute_scope_key, get_thread_id, message_text
 from ..hooks import DashboardTaskItem
@@ -440,6 +440,10 @@ class _BackgroundRunsMixin:
             await message.reply_text(self._clear_background_jobs(chat_id, user_id), parse_mode="Markdown")
             return
 
+        if await self.openai.get_user_remaining_budget(user_id) <= 0:
+            await message.reply_text(localized_text("budget_limit", self.openai.config["bot_language"]))
+            return
+
         job = self._create_background_job(
             chat_id=chat_id,
             user_id=user_id,
@@ -572,7 +576,7 @@ class _BackgroundRunsMixin:
         if job.get("result_preview"):
             lines.append(self._bg_t("bg_result_preview", "Result preview: {result}", result=job["result_preview"]))
         if job.get("error"):
-            lines.append(self._bg_t("bg_error", "Error: {error}", error=job["error"]))
+            lines.append(self._bg_t("bg_error", "Error: {error}", error=self.t("generic_error_try_again")))
         return "\n".join(lines)
 
     async def _cancel_background_job(self, chat_id: int, user_id: int, job_id: str) -> str:
@@ -681,7 +685,7 @@ class _BackgroundRunsMixin:
             await send_text_chunks(
                 bot,
                 chat_id=int(job["chat_id"]),
-                text=self._bg_t("bg_failed", "Background job `{job_id}` failed: {error}", job_id=job_id, error=exc),
+                text=self._bg_t("bg_failed", "Background job `{job_id}` failed: {error}", job_id=job_id, error=self.t("generic_error_try_again")),
                 reply_to_message_id=job.get("reply_to_message_id"),
                 message_thread_id=job.get("message_thread_id"),
                 config=getattr(locals().get("helper"), "config", None),
@@ -950,7 +954,7 @@ class _BackgroundRunsMixin:
         if row.get("result_preview"):
             lines.append(self._bg_t("bg_result_preview", "Result preview: {result}", result=row.get("result_preview")))
         if row.get("error"):
-            lines.append(self._bg_t("bg_error", "Error: {error}", error=row.get("error")))
+            lines.append(self._bg_t("bg_error", "Error: {error}", error=self.t("generic_error_try_again")))
         return "\n".join(lines)
 
     async def _goal_runs_tick(self, *, application=None) -> None:
@@ -1030,6 +1034,7 @@ class _BackgroundRunsMixin:
         chat_id = int(row["chat_id"])
         session_id = None
         response = total_tokens = preview = None
+        request_context = None
         try:
             helper = getattr(self, "openai", None)
             if not helper or not hasattr(helper, "get_chat_response"):
@@ -1051,6 +1056,7 @@ class _BackgroundRunsMixin:
                 background=True,
                 session_id=session_id,
                 runtime_limit_seconds=max_runtime_seconds,
+                token_budget=limits.get("token_budget"),
             )
             response, total_tokens = await asyncio.wait_for(
                 helper.get_chat_response(
@@ -1062,6 +1068,8 @@ class _BackgroundRunsMixin:
                 ),
                 timeout=max_runtime_seconds,
             )
+            if "used" in request_context.token_usage:
+                total_tokens = request_context.token_usage["used"]
             preview = self._background_result_preview(response)
             current = await self.db_handle.fetch_one("SELECT cancel_requested FROM agent_goal_runs WHERE run_id = ?", (run_id,))
             if current and int(current.get("cancel_requested") or 0):
@@ -1104,16 +1112,18 @@ class _BackgroundRunsMixin:
                 run_id, status, tokens_used=total_tokens, result_preview=preview,
                 final_result=response, error=delivery_error,
             )
+        except GoalTokenBudgetExceeded as exc:
+            await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", 0), error=str(exc))
         except asyncio.TimeoutError:
-            await self._finish_goal_run(run_id, "budget_exhausted", error="Goal run exceeded max_runtime_seconds")
+            await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, error="Goal run exceeded max_runtime_seconds")
         except asyncio.CancelledError:
             await self._finish_goal_run(
-                run_id, "cancelled", tokens_used=total_tokens, result_preview=preview, final_result=response,
+                run_id, "cancelled", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, result_preview=preview, final_result=response,
             )
             raise
         except Exception as exc:
             logging.exception("Goal run %s failed", run_id)
-            await self._finish_goal_run(run_id, "failed", error=str(exc))
+            await self._finish_goal_run(run_id, "failed", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, error=str(exc))
         finally:
             forget_session(chat_id, session_id)
 

@@ -1,6 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+
+class GoalTokenBudgetExceeded(Exception):
+    pass
 
 
 @dataclass(frozen=True)
@@ -19,6 +23,9 @@ class RequestContext:
     background: bool = False
     # Опциональный лимит времени выполнения (секунды), чтобы [meter] мог показывать модели остаток до таймаута.
     runtime_limit_seconds: float | None = None
+
+    token_budget: int | None = None
+    token_usage: dict = field(default_factory=dict, compare=False)
 
     @property
     def plugin_chat_id(self) -> int:

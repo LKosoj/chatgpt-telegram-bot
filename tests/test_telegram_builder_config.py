@@ -934,6 +934,37 @@ async def test_post_init_starts_retention_cleanup_task_when_enabled():
 
 
 @pytest.mark.asyncio
+async def test_post_init_registers_unique_localized_commands_for_groups_and_private_chats():
+    from telegram import BotCommand
+    from unittest.mock import AsyncMock
+    from bot.i18n import set_current_language, reset_current_language
+
+    bot = _make_bot({"retention_cleanup_interval_seconds": 0})
+    bot.openai.plugin_manager = PostInitPluginManager()
+    bot.commands = [BotCommand("help", "Help")]
+    bot.group_commands = [BotCommand("chat", "Chat"), *bot.commands]
+    application = FakeApplication()
+    application.bot = PostInitAppBot()
+    bot.buffer_data_checker = AsyncMock()
+    token = set_current_language("ru")
+    try:
+        await bot.post_init(application)
+        calls = application.bot.set_my_commands_calls
+        localized = [(args[0], kwargs) for args, kwargs in calls if "language_code" in kwargs]
+        keys = [(kwargs["language_code"], "scope" in kwargs) for _, kwargs in localized]
+        assert len(keys) == len(set(keys))
+        en = next(commands for commands, kw in localized if kw["language_code"] == "en" and "scope" not in kw)
+        ru = next(commands for commands, kw in localized if kw["language_code"] == "ru" and "scope" not in kw)
+        assert en[0].description != ru[0].description
+        assert all(len(code) == 2 for code, _ in keys)
+        assert {group for code, group in keys if code == "ru"} == {False, True}
+    finally:
+        reset_current_language(token)
+        for task in bot._background_tasks:
+            task.cancel()
+        await asyncio.gather(*bot._background_tasks, return_exceptions=True)
+
+@pytest.mark.asyncio
 async def test_post_init_skips_retention_cleanup_task_when_disabled():
     bot = _make_bot({"retention_cleanup_interval_seconds": 0})
     plugin_manager = PostInitPluginManager()

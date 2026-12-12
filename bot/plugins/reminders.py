@@ -712,7 +712,7 @@ class RemindersPlugin(Plugin):
                 return {"error": self.t("reminders_time_past")}
             if local_now is not None:
                 try:
-                    utc_now = datetime.now(timezone.utc).replace(tzinfo=None)
+                    utc_now = datetime.now(timezone.utc).replace(tzinfo=None, second=0, microsecond=0)
                     offset = local_now - utc_now
                     fire_at_utc = (reminder_time - offset).isoformat()
                 except (ValueError, TypeError):

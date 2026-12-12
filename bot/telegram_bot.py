@@ -49,7 +49,7 @@ from .telegram_stream import advance_overflow_chunk, retry_after_seconds, stream
 from .openai_helper import OpenAIHelper
 from .chat_modes_registry import ChatModesRegistry
 from .plugins.hooks import AssistantResponsePayload, HookEvent, SessionBeforeDeletePayload, SessionResetPayload, SideTaskPayload, StatsBlockPayload, UserMessagePayload
-from .i18n import DEFAULT_LANGUAGE, is_auto_language, localized_text, normalize_language, set_current_language
+from .i18n import DEFAULT_LANGUAGE, is_auto_language, localized_text, normalize_language, set_current_language, reset_current_language, supported_languages
 from .database import Database
 from .agent_delivery import send_agent_response
 from .session_files import (
@@ -207,7 +207,7 @@ class ChatGPTTelegramBot(
         bot_language = self.config['bot_language']
         self.commands = [
             BotCommand(command='help', description=localized_text('help_description', bot_language)),
-            BotCommand(command='reset', description=localized_text('reset_description', bot_language)),
+            BotCommand(command='tasks', description=localized_text('tasks_description', bot_language)),
             BotCommand(command='sessions', description=localized_text('sessions_description', bot_language)),
             BotCommand(command='stats', description=localized_text('stats_description', bot_language)),
             BotCommand(command='resend', description=localized_text('resend_description', bot_language)),
@@ -1033,6 +1033,11 @@ class ChatGPTTelegramBot(
                 except ValueError:
                     pass
         await self._ensure_usage_tracker(user_id, str(user_id))
+        if kind in {"image", "tts"}:
+            await get_remaining_budget_for_user_async(self.config, self.usage, user_id)
+            if kind == "image":
+                return await record_image_request_async(self.usage, self.config, user_id, model)
+            return await record_tts_request_async(self.usage, self.config, user_id, total_tokens, model)
         if source == "vision" or kind == "vision":
             return await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
         return await record_chat_tokens_async(
@@ -1268,7 +1273,11 @@ class ChatGPTTelegramBot(
         commands = self.group_commands if is_group_chat(update) else self.commands
         commands_description = [
             f'/{command.command} - {localized_text(command.command + "_description", self.config["bot_language"])}'
-            for command in commands
+            for command in commands if command.command not in {"image", "tts"}
+        ]
+        additional_commands = [
+            f'/{command.command} - {localized_text(command.command + "_description", self.config["bot_language"])}'
+            for command in commands if command.command in {"image", "tts"}
         ]
         bot_language = self.config['bot_language']
         user_id = getattr(getattr(update, 'effective_user', None), 'id', None)
@@ -1283,8 +1292,9 @@ class ChatGPTTelegramBot(
             + localized_text('help_additional', bot_language) + ':\n'
             + ((localized_text('help_text', bot_language)[1] + '\n\n')
                if self.config.get('enable_transcription') and not (is_group_chat(update) and self.config.get('ignore_group_transcriptions')) else '')
+            + (('\n'.join(additional_commands) + '\n\n') if additional_commands else '')
+            + ((plugin_help_text + '\n\n') if plugin_help_text else '')
             + localized_text('help_text', bot_language)[2]
-            + (('\n\n' + plugin_help_text) if plugin_help_text else '')
             + '\n\n'
             + localized_text('help_extra', bot_language)
         )
@@ -1681,6 +1691,7 @@ class ChatGPTTelegramBot(
                 self._remember_inflight_session(conversation_key, session_id)
 
                 image_url, image_size = await self.openai.generate_image(prompt=image_query)
+                await record_image_request_async(self.usage, self.config, user_id, image_size)
 
                 short_id: str | None = None
                 send_source: Any = image_url
@@ -1785,14 +1796,13 @@ class ChatGPTTelegramBot(
                             "Failed to record /image turn in conversation history error=%s",
                             log_exception_shape(hist_exc),
                         )
-                await record_image_request_async(self.usage, self.config, user_id, image_size)
 
             except Exception as e:
                 logger.error("Image generation failed error=%s", log_exception_shape(e))
                 await message.reply_text(
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update),
-                    text=f"{localized_text('image_fail', self.config['bot_language'])}: {escape_markdown(str(e))}",
+                    text=localized_text('image_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language']),
                     parse_mode=constants.ParseMode.MARKDOWN
                 )
             finally:
@@ -1832,7 +1842,8 @@ class ChatGPTTelegramBot(
             try:
                 user_id = message.from_user.id
                 tts_model = await self.openai.get_user_tts_model_async(user_id)
-                speech_file, text_length = await self.openai.generate_speech(text=tts_query, user_id=user_id)
+                speech_file, text_length = await self.openai.generate_speech(text=tts_query, user_id=user_id, model=tts_model)
+                await record_tts_request_async(self.usage, self.config, user_id, text_length, tts_model)
 
                 audio_format = self.openai.config.get('tts_response_format', 'wav')
                 reply_args = {
@@ -1850,14 +1861,13 @@ class ChatGPTTelegramBot(
                         filename=f"speech.{audio_format}"
                     )
                 speech_file.close()
-                await record_tts_request_async(self.usage, self.config, user_id, text_length, tts_model)
 
             except Exception as e:
                 logger.error("Speech generation failed error=%s", log_exception_shape(e))
                 await message.reply_text(
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update),
-                    text=f"{localized_text('tts_fail', self.config['bot_language'])}: {escape_markdown(str(e))}",
+                    text=localized_text('tts_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language']),
                     parse_mode=constants.ParseMode.MARKDOWN
                 )
 
@@ -1932,8 +1942,8 @@ class ChatGPTTelegramBot(
                             message_thread_id=get_thread_id(update),
                             reply_to_message_id=get_reply_to_message_id(self.config, update),
                             text=(
-                                f"{localized_text('media_download_fail', bot_language)[0]}: "
-                                f"{escape_markdown(str(e))}. {localized_text('media_download_fail', bot_language)[1]}"
+                                f"{localized_text('media_download_fail', bot_language)[0]}. "
+                                f"{localized_text('media_download_fail', bot_language)[1]}"
                             ),
                             parse_mode=constants.ParseMode.MARKDOWN
                         )
@@ -2051,7 +2061,7 @@ class ChatGPTTelegramBot(
                 await message.reply_text(
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update),
-                    text=f"{localized_text('transcribe_fail', bot_language)}: {escape_markdown(str(e))}",
+                    text=localized_text('transcribe_fail', bot_language) + '. ' + localized_text('try_again', bot_language),
                     parse_mode=constants.ParseMode.MARKDOWN
                 )
             finally:
@@ -2194,7 +2204,7 @@ class ChatGPTTelegramBot(
                     await update.effective_message.reply_text(
                         message_thread_id=get_thread_id(update),
                         reply_to_message_id=get_reply_to_message_id(self.config, update),
-                        text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                        text=localized_text('vision_fail', bot_language) + '. ' + localized_text('try_again', bot_language)
                     )
                     return
 
@@ -2227,7 +2237,7 @@ class ChatGPTTelegramBot(
                     await update.effective_message.reply_text(
                         message_thread_id=get_thread_id(update),
                         reply_to_message_id=get_reply_to_message_id(self.config, update),
-                        text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                        text=localized_text('vision_fail', bot_language) + '. ' + localized_text('try_again', bot_language)
                     )
                 await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
 
@@ -2379,8 +2389,8 @@ class ChatGPTTelegramBot(
                         message_thread_id=get_thread_id(update),
                         reply_to_message_id=get_reply_to_message_id(self.config, update),
                         text=(
-                            f"{localized_text('media_download_fail', bot_language)[0]}: "
-                            f"{escape_markdown(str(e))}. {localized_text('media_download_fail', bot_language)[1]}"
+                            f"{localized_text('media_download_fail', bot_language)[0]}. "
+                            f"{localized_text('media_download_fail', bot_language)[1]}"
                         ),
                         parse_mode=constants.ParseMode.MARKDOWN
                     )
@@ -2508,19 +2518,19 @@ class ChatGPTTelegramBot(
                                 except Exception as e:
                                     logger.error(
                                         "Vision stream fallback reply failed error=%s",
-                                        log_exception_shape(e),
+                                        type(e).__name__,
                                     )
                                     await message.reply_text(
                                         message_thread_id=get_thread_id(update),
                                         reply_to_message_id=get_reply_to_message_id(self.config, update),
-                                        text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                                        text=localized_text('vision_fail', bot_language) + '. ' + localized_text('try_again', bot_language)
                                     )
                         except Exception as e:
                             logger.error("Vision stream reply failed error=%s", log_exception_shape(e))
                             await message.reply_text(
                                 message_thread_id=get_thread_id(update),
                                 reply_to_message_id=get_reply_to_message_id(self.config, update),
-                                text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                                text=localized_text('vision_fail', bot_language) + '. ' + localized_text('try_again', bot_language)
                             )
                     await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
 
@@ -3475,7 +3485,8 @@ class ChatGPTTelegramBot(
                         reply_id = getattr(getattr(getattr(item.update, "message", None), "reply_to_message", None), "message_id", None)
                         previous_reply_id = (getattr(getattr(getattr(groups[-1][-1].update, "message", None), "reply_to_message", None), "message_id", None)
                                              if groups else None)
-                        if groups and groups[-1][-1].user_id == item.user_id and reply_id == previous_reply_id:
+                        if (groups and groups[-1][-1].user_id == item.user_id and reply_id == previous_reply_id
+                                and get_thread_id(groups[-1][-1].update) == get_thread_id(item.update)):
                             groups[-1].append(item)
                         else:
                             groups.append([item])
@@ -4150,12 +4161,11 @@ class ChatGPTTelegramBot(
             raise
         except Exception as e:
             logger.error("Chat message processing failed error=%s", type(e).__name__)
-            from .utils import escape_markdown
-            error_message = escape_markdown(str(e))
             await message.reply_text(
                 message_thread_id=get_thread_id(update),
                 reply_to_message_id=get_reply_to_message_id(self.config, update),
-                text=f"{localized_text('chat_fail', self.config['bot_language'])} {error_message}",
+                text=(localized_text('stream_delivery_failed', self.config['bot_language']) if stream_delivery_failed
+                      else localized_text('chat_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language'])),
                 parse_mode=constants.ParseMode.MARKDOWN
             )
         finally:
@@ -4545,10 +4555,21 @@ class ChatGPTTelegramBot(
         Post initialization hook for the bot.
         """
         await application.bot.set_my_commands(self.commands)
-        await application.bot.set_my_commands(
-            self.group_commands,
-            scope=BotCommandScopeAllGroupChats()
-        )
+        await application.bot.set_my_commands(self.group_commands, scope=BotCommandScopeAllGroupChats())
+        languages = {}
+        for language in supported_languages():
+            code = language.split('-', 1)[0]
+            if len(code) == 2 and (code not in languages or language == code):
+                languages[code] = language
+        for code, language in languages.items():
+            token = set_current_language(language)
+            try:
+                commands = [BotCommand(command=cmd.command, description=localized_text(cmd.command + '_description', language)) for cmd in self.commands]
+                group_commands = [BotCommand(command='chat', description=localized_text('chat_description', language))] + commands
+            finally:
+                reset_current_language(token)
+            await application.bot.set_my_commands(commands, language_code=code)
+            await application.bot.set_my_commands(group_commands, scope=BotCommandScopeAllGroupChats(), language_code=code)
         if not self._background_tasks:
             self._background_tasks = [
                 asyncio.create_task(self.buffer_data_checker(), name="buffer_data_checker"),
@@ -4593,13 +4614,6 @@ class ChatGPTTelegramBot(
 
         self._register_plugin_message_handlers(application, "post_init")
         self._register_message_tail_handlers(application)
-
-        # Обновляем команды бота
-        await application.bot.set_my_commands(self.commands)
-        await application.bot.set_my_commands(
-            self.group_commands,
-            scope=BotCommandScopeAllGroupChats()
-        )
 
         # Регистрируем стандартные обработчики callback_query
         application.add_handler(self._authorized_callback_query_handler(
@@ -4783,9 +4797,7 @@ class ChatGPTTelegramBot(
             message = update.effective_message or (require_accessible_message(update.callback_query) if update.callback_query else None)
             if message:
                 await message.reply_text(
-                    localized_text('plugin_command_error', self.config['bot_language']).format(
-                        error=str(e)
-                    )
+                    localized_text('chat_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language'])
                 )
 
     async def dispatch_callback_turn(

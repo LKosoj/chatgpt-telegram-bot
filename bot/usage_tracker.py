@@ -530,7 +530,7 @@ class UsageTracker:
             events.append({
                 "event_type": "vision_tokens",
                 "amount": tokens,
-                "cost": round(tokens * self.prices["vision_token_price"] / 1000, 2),
+                "cost": round(tokens * self.prices["vision_token_price"] / 1000, 6),
                 "metadata": {},
                 "event_date": str(event_date),
             })
@@ -552,7 +552,7 @@ class UsageTracker:
             events.append({
                 "event_type": "transcription_seconds",
                 "amount": seconds,
-                "cost": round(seconds * self.prices["transcription_price"] / 60, 2),
+                "cost": round(seconds * self.prices["transcription_price"] / 60, 6),
                 "metadata": {},
                 "event_date": str(event_date),
             })
@@ -563,7 +563,7 @@ class UsageTracker:
                 events.append({
                     "event_type": "tts_characters",
                     "amount": characters,
-                    "cost": round(characters * price / 1000, 2),
+                    "cost": round(characters * price / 1000, 6),
                     "metadata": {"model": tts_model},
                     "event_date": str(event_date),
                 })
@@ -768,7 +768,7 @@ class UsageTracker:
         if vision_token_price is None:
             vision_token_price = self.prices['vision_token_price']
         today = date.today()
-        token_price = round(tokens * vision_token_price / 1000, 2)
+        token_price = round(tokens * vision_token_price / 1000, 6)
         self._record_usage_event("vision_tokens", int(tokens), token_price, event_date=str(today))
 
     def get_current_vision_tokens(self):
@@ -805,7 +805,7 @@ class UsageTracker:
             tts_prices = self.prices['tts_prices']
         price = self._tts_price_for_model(tts_model, tts_prices)
         today = date.today()
-        tts_price = round(text_length * price / 1000, 2)
+        tts_price = round(text_length * price / 1000, 6)
         self._record_usage_event(
             "tts_characters",
             int(text_length),
@@ -849,7 +849,7 @@ class UsageTracker:
         if minute_price is None:
             minute_price = self.prices['transcription_price']
         today = date.today()
-        transcription_price = round(seconds * minute_price / 60, 2)
+        transcription_price = round(seconds * minute_price / 60, 6)
         self._record_usage_event(
             "transcription_seconds",
             int(seconds),
@@ -918,16 +918,16 @@ class UsageTracker:
         image_cost = sum([count * price for count, price in zip(total_images, image_prices_list, strict=False)])
 
         total_transcription_seconds = sum(self.usage['usage_history']['transcription_seconds'].values())
-        transcription_cost = round(total_transcription_seconds * minute_price / 60, 2)
+        transcription_cost = round(total_transcription_seconds * minute_price / 60, 6)
 
         total_vision_tokens = sum(self.usage['usage_history']['vision_tokens'].values())
-        vision_cost = round(total_vision_tokens * vision_token_price / 1000, 2)
+        vision_cost = round(total_vision_tokens * vision_token_price / 1000, 6)
 
         tts_prices_list = [float(x) for x in tts_prices.split(',')]
         tts_cost = round(sum(
             sum(model_usage.values()) * self._tts_price_for_model(tts_model, tts_prices_list) / 1000
             for tts_model, model_usage in self.usage['usage_history']['tts_characters'].items()
-        ), 2)
+        ), 6)
 
         all_time_cost = token_cost + transcription_cost + image_cost + vision_cost + tts_cost
         return all_time_cost

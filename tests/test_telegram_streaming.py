@@ -1865,7 +1865,7 @@ async def test_vision_media_download_failure_escapes_markdown_error(monkeypatch,
     ]
     assert error_calls
     assert "bad_chars: `_*[]" not in error_calls[0]["text"]
-    assert "\\_\\*\\[\\]" in error_calls[0]["text"]
+    assert "bad_chars" not in error_calls[0]["text"]
     assert bot.openai.image_requests == []
 
 
@@ -2368,7 +2368,8 @@ async def test_vision_non_stream_failure_reports_error_and_records_zero_tokens(
     await bot.vision(update, _make_context())
 
     calls = _non_busy_reply_calls(message)
-    assert any("boom" in call["text"] for call in calls), calls
+    assert all("boom" not in call["text"] for call in calls)
+    assert any(localized_text("try_again", bot.config["bot_language"]) in call["text"] for call in calls)
     assert sum(bot.usage[42].usage["usage_history"]["vision_tokens"].values()) == 0
 
 @pytest.mark.asyncio
@@ -2467,7 +2468,7 @@ async def test_rich_fallback_overflow_failure_reports_delivery_error(monkeypatch
     bot.config['telegram_rich_drafts'] = True
     update = FakeUpdate(FakeMessage())
     await bot.process_message('hello', update, _make_context(bot=FakeContextBot(error_after=1)))
-    assert localized_text('stream_delivery_failed', bot.config['bot_language']).replace('.', r'\.') in update.effective_message.reply_text_calls[-1]['text']
+    assert localized_text('stream_delivery_failed', bot.config['bot_language']) in update.effective_message.reply_text_calls[-1]['text']
 
 @pytest.mark.asyncio
 async def test_formatted_send_does_not_drop_later_rendered_parts(monkeypatch):
@@ -2521,3 +2522,22 @@ async def test_help_transcription_hint_follows_setting(chat_type, enabled, ignor
         localized_text("help_additional", language)
     )
     assert (localized_text("help_text", language)[1] in text) == visible
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('enabled', [False, True])
+async def test_help_places_optional_commands_in_additional_section(enabled):
+    bot = _make_bot(chunks=[], conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    commands = [SimpleNamespace(command='help'), SimpleNamespace(command='tasks')]
+    if enabled:
+        commands += [SimpleNamespace(command='image'), SimpleNamespace(command='tts')]
+    bot.commands = bot.group_commands = commands
+    update = FakeUpdate(FakeMessage())
+    await bot.help(update, None)
+    text = update.message.reply_text_calls[-1]['text']
+    additional = text.index(localized_text('help_additional', 'en'))
+    assert text.index('/tasks') < additional
+    for command in ('/image', '/tts'):
+        assert (command in text) == enabled
+        if enabled:
+            assert sum(line.startswith(command + " - ") for line in text.splitlines()) == 1
+            assert text.index(command) > additional

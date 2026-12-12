@@ -593,3 +593,14 @@ def test_dashboard_status_symbols_counts_and_callback_lengths():
         assert icon in text
     assert any("(0)" in button.text for row in markup.inline_keyboard for button in row)
     assert all(len(callback.encode()) <= 64 for callback in _flatten_callbacks(markup))
+
+
+def test_running_count_on_all_tasks_button():
+    bot = _DummyBot(_build_plugin_manager_with({}))
+    items = [DashboardTaskItem(source="test", category="background", item_id=str(i), title="test",
+                               status=status, schedule_or_meta="", actions=())
+             for i, status in enumerate(("running", "completed", "queued"))]
+    _, markup = bot._render_tasks_dashboard(items, bot_language="en")
+    assert markup.inline_keyboard[0][0].text.endswith(" 1")
+    _, empty_markup = bot._render_tasks_dashboard([], bot_language="en")
+    assert empty_markup.inline_keyboard[0][0].text.endswith(" 0")

@@ -963,6 +963,7 @@ class TelegramMenusMixin:
             conversation_key = get_conversation_key(update)
             # Получаем список сессий текущего conversation key
             sessions = await self._db_call("list_user_sessions", conversation_key)
+            sessions.sort(key=lambda session: not session["is_active"])
             page = 0
             if is_callback and update.callback_query.data.startswith("session:page:"):
                 try:
@@ -1103,11 +1104,10 @@ class TelegramMenusMixin:
                     )
 
                     current_mode = self._localized_session_mode_display_name(active_session, bot_language)
-                    if current_mode:
-                        message_text += (
-                            localized_text("session_mode_label", self.config["bot_language"]).format(mode=current_mode)
-                            + "\n"
-                        )
+                    message_text += (
+                        localized_text("session_mode_label", self.config["bot_language"]).format(mode=current_mode or "—")
+                        + "\n"
+                    )
 
                 message_text += "\n" + localized_text("stats_sessions_total", self.config["bot_language"]).format(
                     current=len(sessions),
@@ -1115,6 +1115,9 @@ class TelegramMenusMixin:
                 )
             else:
                 message_text += localized_text("session_no_active", self.config["bot_language"])
+                current_model = await self.openai.get_current_model_async(conversation_key, session_id=None)
+                message_text += "\n" + localized_text("session_model_label", self.config["bot_language"]).format(model=current_model)
+                message_text += "\n" + localized_text("session_mode_label", self.config["bot_language"]).format(mode="—")
                 message_text += "\n\n" + localized_text("stats_sessions_total", self.config["bot_language"]).format(
                     current=0, maximum=self.config.get("max_sessions", 5),
                 )
@@ -1273,7 +1276,11 @@ class TelegramMenusMixin:
         conversation_lock = await self._get_conversation_lock(conversation_key)
         try:
             async with conversation_lock:
-                await self._handle_prompt_selection_locked(update, context, query, conversation_key)
+                if query.data.startswith("prompt:"):
+                    async with self.openai.session_history_lock(conversation_key):
+                        await self._handle_prompt_selection_locked(update, context, query, conversation_key)
+                else:
+                    await self._handle_prompt_selection_locked(update, context, query, conversation_key)
         finally:
             # Why: steering, принятый пока кнопка держала лок, иначе остался бы в очереди.
             await self._flush_steering_to_buffer(update.effective_chat.id)
@@ -1407,7 +1414,7 @@ class TelegramMenusMixin:
         except Exception as e:
             logger.error("Error in handle_prompt_selection error=%s", log_exception_shape(e))
             await query.edit_message_text(
-                text=localized_text("error_with_details", self.config["bot_language"]).format(error=str(e))
+                text=localized_text("generic_error_try_again", self.config["bot_language"])
             )
 
     async def handle_plugins_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1597,7 +1604,7 @@ class TelegramMenusMixin:
             await self.handle_plugin_command(update, context, cmd)
         except Exception as e:
             logger.error("Plugin menu command failed error=%s", log_exception_shape(e))
-            await query.edit_message_text(localized_text("plugins_menu_error", bot_language).format(error=str(e)))
+            await query.edit_message_text(localized_text("generic_error_try_again", bot_language))
 
     async def handle_plugin_menu_args_reply(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """Обработчик ответов на запрос параметров команд плагинов."""
@@ -1754,6 +1761,8 @@ class TelegramMenusMixin:
         conversation_key = get_conversation_key(update)
         busy_sessions = self._protected_session_ids(conversation_key)
         action, _, session_id = query.data.removeprefix("session:").partition(":")
+        action = "delete_confirm" if action == "delok" else action
+        session_id = session_id.split(":", 1)[0]
         if action in {"delete", "delete_confirm"} and session_id in busy_sessions:
             await query.message.reply_text(localized_text("session_delete_busy", self.config["bot_language"]))
             return
@@ -1767,6 +1776,8 @@ class TelegramMenusMixin:
                 if not create_while_running:
                     conversation_lock = await self._get_conversation_lock(conversation_key)
                     await locks.enter_async_context(conversation_lock)
+                if action in {"switch", "delete_confirm"}:
+                    await locks.enter_async_context(self.openai.session_history_lock(conversation_key))
                 return await self._handle_session_callback_locked(
                     update,
                     context,
@@ -1833,7 +1844,7 @@ class TelegramMenusMixin:
         create_while_running: bool = False,
     ):
         data = query.data.split(":")
-        action = data[1]
+        action = "delete_confirm" if data[1] == "delok" else data[1]
 
         # Существующие действия...
         if action == "preview":
@@ -1928,7 +1939,11 @@ class TelegramMenusMixin:
                 total = await self._db_call("count_user_sessions", conversation_key)
                 if total - len(session_ids) >= max_sessions:
                     raise SessionInUseError("Session limit reached while requests are running")
-                token = hashlib.sha256(":".join(session_ids).encode()).hexdigest()[:16]
+                details = [await self._db_call("get_session_details", conversation_key, sid) for sid in session_ids]
+                if any(detail is None for detail in details):
+                    raise SessionCandidateChanged()
+                versions = {sid: detail["version"] for sid, detail in zip(session_ids, details)}
+                token = hashlib.sha256(repr(sorted(versions.items())).encode()).hexdigest()[:16]
                 if action == "new" and session_ids:
                     sessions = await self._db_call("list_user_sessions", conversation_key)
                     names = {session["session_id"]: session["session_name"] for session in sessions}
@@ -1957,6 +1972,7 @@ class TelegramMenusMixin:
                     max_sessions=max_sessions,
                     default_model=self._default_model(),
                     expected_pruned_session_ids=session_ids,
+                    expected_pruned_versions=versions,
                     **({"expected_active_session_id": active_session_id} if session_ids else {}),
                 )
 
@@ -1986,11 +2002,8 @@ class TelegramMenusMixin:
                 if not await self._db_call("switch_active_session", conversation_key, session_id):
                     await query.edit_message_text(localized_text("session_not_found", self.config["bot_language"]))
                     return
-                # Загружаем контекст выбранной сессии
                 current_context, parse_mode, temperature, max_tokens_percent, _ = await self._db_call(
-                    "get_conversation_context",
-                    conversation_key,
-                    session_id,
+                    "get_conversation_context", conversation_key, session_id,
                 )
                 if current_context and "messages" in current_context:
                     self.openai.load_session(conversation_key, session_id, current_context["messages"])
@@ -2002,20 +2015,34 @@ class TelegramMenusMixin:
                 if not session:
                     await query.edit_message_text(localized_text("session_not_found", self.config["bot_language"]))
                     return
-                if action == "delete":
+                async def show_delete_confirmation(details, stale=False):
                     language = self.config["bot_language"]
-                    text = (localized_text("session_delete_confirm", language) + "\n"
-                            + localized_text("stats_session_name", language).format(session_name=session.get("session_name", "")) + "\n"
-                            + localized_text("stats_session_messages", language).format(message_count=session.get("message_count", 0)))
+                    text = (localized_text("session_delete_stale", language) + "\n" if stale else "")
+                    text += (localized_text("session_delete_confirm", language) + "\n"
+                             + localized_text("stats_session_name", language).format(session_name=details.get("session_name", "")) + "\n"
+                             + localized_text("stats_session_messages", language).format(message_count=details.get("message_count", 0)))
+                    token = hashlib.sha256(str(details["version"]).encode()).hexdigest()[:12]
                     await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton(localized_text("session_delete_yes", language), callback_data=f"session:delete_confirm:{session_id}"),
+                        InlineKeyboardButton(localized_text("session_delete_yes", language), callback_data=f"session:delok:{session_id}:{token}"),
                         InlineKeyboardButton(localized_text("action_cancel", language), callback_data="session:back"),
                     ]]))
+
+                token = hashlib.sha256(str(session["version"]).encode()).hexdigest()[:12]
+                if action == "delete" or len(data) != 4 or data[3] != token:
+                    await show_delete_confirmation(session, stale=action == "delete_confirm")
                     return
                 if session_id in self._protected_session_ids(conversation_key):
                     raise SessionInUseError("The session is in use")
                 await self._dispatch_session_before_delete(conversation_key, session_id)
-                await self._db_call("delete_session", conversation_key, session_id, default_model=self._default_model())
+                try:
+                    await self._db_call("delete_session", conversation_key, session_id, default_model=self._default_model(), expected_version=session["version"])
+                except SessionCandidateChanged:
+                    session = await self._db_call("get_session_details", conversation_key, session_id)
+                    if not session:
+                        await query.edit_message_text(localized_text("session_not_found", self.config["bot_language"]))
+                        return
+                    await show_delete_confirmation(session, stale=True)
+                    return
                 # Получаем контекст активной сессии
                 session_id = await self._db_call("get_active_session_id", conversation_key)
                 current_context, _, _, _, _ = await self._db_call(
@@ -2049,9 +2076,19 @@ class TelegramMenusMixin:
                 models = self._configured_openai_models()
                 matches = [model for model in models if len(data) == 4 and data[2] == session_token
                            and hashlib.sha256(model.encode()).hexdigest()[:16] == data[3]]
-                if not session_id or len(matches) != 1:
+                if len(matches) != 1:
                     await self._show_session_model_selection(query, conversation_key)
                     return
+                if not session_id:
+                    session_id = await self._db_call(
+                        "create_session", user_id=conversation_key,
+                        max_sessions=self.config.get("max_sessions", 5),
+                        default_model=self._default_model(),
+                        expected_pruned_session_ids=[], expected_active_session_id=None,
+                    )
+                    if not session_id:
+                        await query.edit_message_text(localized_text("session_create_failed", self.config["bot_language"]))
+                        return
                 await self._db_call("save_user_model", conversation_key, matches[0])
                 await self.reset(update, context)
 
@@ -2103,5 +2140,5 @@ class TelegramMenusMixin:
         except Exception as e:
             logger.error("Error in handle_session_callback error=%s", log_exception_shape(e))
             await query.edit_message_text(
-                text=localized_text("error_with_details", self.config["bot_language"]).format(error=str(e))
+                text=localized_text("session_management_error", self.config["bot_language"])
             )

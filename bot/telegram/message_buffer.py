@@ -11,7 +11,7 @@ from telegram.ext import ContextTypes
 from ..conversation_key import get_conversation_key
 from ..session_activity import forget_session, protected_session_ids, remember_session, session_activity_lock
 from ..steering import SteeringMessage, SteeringMode, SteeringQueue
-from ..utils import is_group_chat, log_exception_shape
+from ..utils import get_thread_id, is_group_chat, log_exception_shape
 
 logger = logging.getLogger(__name__)
 
@@ -420,7 +420,8 @@ class MessageBufferMixin:
                     time_diff = msg["message_timestamp"] - previous["message_timestamp"]
                     reply_id = getattr(getattr(msg["update"].message, "reply_to_message", None), "message_id", None)
                     previous_reply_id = getattr(getattr(previous["update"].message, "reply_to_message", None), "message_id", None)
-                    if (same_author and reply_id == previous_reply_id
+                    if (same_author and get_thread_id(msg["update"]) == get_thread_id(previous["update"])
+                            and reply_id == previous_reply_id
                             and 0 <= time_diff <= self.buffer_timeout
                             and msg.get("session_id") == previous.get("session_id")
                             and msg.get("skip_group_trigger_check") == previous.get("skip_group_trigger_check")):

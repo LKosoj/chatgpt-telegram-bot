@@ -90,7 +90,7 @@ async def test_auto_tts_handles_generation_exception():
 
     result = await plugin.execute("text_to_speech", helper, text="Hello", user_id=9)
 
-    assert result == {"error": "Exception: TTS backend unavailable"}
+    assert result == {"error": plugin.t("tts_fail")}
 
 
 def test_write_temp_audio_cleans_up_on_write_error(tmp_path, monkeypatch):
@@ -123,3 +123,16 @@ def test_write_temp_audio_cleans_up_on_write_error(tmp_path, monkeypatch):
 
     assert created_paths == [real_named_temp]
     assert not os.path.exists(real_named_temp)
+
+async def test_auto_tts_records_only_successful_generation():
+    plugin = AutoTextToSpeech()
+    helper = _make_helper()
+    helper.get_user_tts_model_async = AsyncMock(return_value="tts-1")
+    helper.record_media_usage = AsyncMock()
+    result = await plugin.execute("text_to_speech", helper, text="Hello", user_id=42)
+    helper.record_media_usage.assert_awaited_once_with(42, len(b"RIFFfakewav"), kind="tts", model="tts-1")
+    os.remove(result["direct_result"]["value"])
+    helper.record_media_usage.reset_mock()
+    helper.generate_speech.side_effect = RuntimeError("failed")
+    await plugin.execute("text_to_speech", helper, text="Hello", user_id=42)
+    helper.record_media_usage.assert_not_awaited()

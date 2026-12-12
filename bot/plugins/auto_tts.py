@@ -51,10 +51,14 @@ class AutoTextToSpeech(Plugin):
             return {"error": "Text is required"}
 
         try:
-            audio_buffer, _text_length = await helper.generate_speech(
-                text=text,
-                user_id=kwargs.get('user_id'),
-            )
+            recorder = getattr(helper, 'record_media_usage', None)
+            speech_args = {'text': text, 'user_id': kwargs.get('user_id')}
+            if callable(recorder):
+                model = await helper.get_user_tts_model_async(kwargs.get('user_id'))
+                speech_args['model'] = model
+            audio_buffer, _text_length = await helper.generate_speech(**speech_args)
+            if callable(recorder):
+                await recorder(kwargs.get('user_id'), _text_length, kind='tts', model=model)
             fmt = (helper.config.get('tts_response_format') or 'wav').lstrip('.') or 'wav'
             suffix = "." + fmt
             temp_file_path = await asyncio.to_thread(
@@ -64,7 +68,7 @@ class AutoTextToSpeech(Plugin):
             )
         except Exception as e:
             logger.exception("TTS generation failed")
-            return {"error": f"Exception: {e}"}
+            return {"error": self.t("tts_fail")}
         return {
             'direct_result': {
                 'kind': 'file',

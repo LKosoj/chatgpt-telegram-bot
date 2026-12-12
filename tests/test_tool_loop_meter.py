@@ -468,3 +468,14 @@ class TestToolLoopMeterConfig:
         assert disabled_cfg.openai.tool_loop_meter_enabled is False
         disabled_openai_dict, _ = disabled_cfg.to_dicts()
         assert disabled_openai_dict["tool_loop_meter_enabled"] is False
+
+@pytest.mark.asyncio
+async def test_goal_budget_exception_propagates_through_reentry():
+    from bot.request_context import GoalTokenBudgetExceeded
+    helper = _make_fake_helper()
+    async def exhausted(**kwargs):
+        raise GoalTokenBudgetExceeded("exhausted")
+    helper.chat_completion = exhausted
+    state = ToolLoopState(chat_id=1, times=0, model_to_use="gpt-test")
+    with pytest.raises(GoalTokenBudgetExceeded):
+        await _request_reentry_completion(helper, state, completed_tool_calls_count=1)

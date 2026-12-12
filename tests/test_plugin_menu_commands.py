@@ -67,3 +67,20 @@ async def test_cron_opens_list(callback):
 
     plugin._format_jobs.assert_awaited_once_with(123, 42, jobs=[])
     update.message.reply_text.assert_awaited_once_with("jobs", reply_markup=ANY)
+
+@pytest.mark.parametrize("remaining", [0, -0.01])
+async def test_background_budget_blocks_start_but_not_status_or_cancel(remaining):
+    plugin = AgentToolsPlugin()
+    plugin.openai = SimpleNamespace(config={"bot_language": "en"}, get_user_remaining_budget=AsyncMock(return_value=remaining))
+    plugin._create_background_job = Mock()
+    update = make_update("/background do work", callback=False)
+    await plugin.handle_background_command(update, SimpleNamespace())
+    plugin._create_background_job.assert_not_called()
+    plugin.openai.get_user_remaining_budget.assert_awaited_once_with(42)
+    plugin._format_background_job_status = AsyncMock(return_value="status")
+    plugin._cancel_background_job = AsyncMock(return_value="cancelled")
+    await plugin.handle_background_command(make_update("/background status abc", callback=False), SimpleNamespace())
+    await plugin.handle_background_command(make_update("/background cancel abc", callback=False), SimpleNamespace())
+    plugin._format_background_job_status.assert_awaited_once_with(123, 42, "abc")
+    plugin._cancel_background_job.assert_awaited_once_with(123, 42, "abc")
+    plugin.openai.get_user_remaining_budget.assert_awaited_once()

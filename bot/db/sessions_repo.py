@@ -587,6 +587,7 @@ class SessionsRepositoryMixin:
         default_model: Optional[str] = None,
         expected_pruned_session_ids: Optional[List[str]] = None,
         expected_active_session_id: Any = _UNSET_ACTIVE_SESSION,
+        expected_pruned_versions: Optional[Dict[str, int]] = None,
     ) -> Optional[str]:
         """Создание новой сессии с сохранением режима из активной сессии."""
         try:
@@ -636,6 +637,12 @@ class SessionsRepositoryMixin:
                     )
                     if expected_pruned_session_ids is not None and oldest != expected_pruned_session_ids:
                         raise SessionCandidateChanged()
+                    if expected_pruned_versions is not None:
+                        for old_session_id in oldest:
+                            cursor.execute("SELECT version FROM conversation_context WHERE user_id = ? AND session_id = ?", (user_id, old_session_id))
+                            row = cursor.fetchone()
+                            if row is None or row[0] != expected_pruned_versions.get(old_session_id):
+                                raise SessionCandidateChanged()
                     if protected_session_ids(user_id):
                         cursor.execute("SELECT COUNT(*) FROM conversation_context WHERE user_id = ?", (user_id,))
                         total = cursor.fetchone()[0]
@@ -696,7 +703,14 @@ class SessionsRepositoryMixin:
             logger.error(f"Ошибка при создании сессии: {e}", exc_info=True)
             return None
 
-    def list_user_sessions(self, user_id: int, is_active: int = 0) -> List[Dict[str, Any]]:
+    @staticmethod
+    def _session_context_for_list(raw):
+        try:
+            return json.loads(raw) if raw is not None else {"messages": []}
+        except (ValueError, TypeError):
+            return None
+
+    def list_user_sessions(self, user_id: int, is_active: int = 0, *, strict: bool = False) -> List[Dict[str, Any]]:
         """Получение списка сессий пользователя"""
         try:
             with self.get_connection() as conn:  # type: ignore[attr-defined]
@@ -728,7 +742,7 @@ class SessionsRepositoryMixin:
                         "is_active": bool(session[2]),
                         "message_count": session[3],
                         "updated_at": session[4],
-                        "context": json.loads(session[5]) if session[5] else {},
+                        "context": self._session_context_for_list(session[5]),
                         "parse_mode": session[6],
                         "temperature": session[7],
                         "max_tokens_percent": session[8],
@@ -738,6 +752,8 @@ class SessionsRepositoryMixin:
                 ]
         except Exception as e:
             logger.error(f"Ошибка получения списка сессий: {e}", exc_info=True)
+            if strict:
+                raise
             return []
 
     def switch_active_session(self, user_id: int, session_id: str) -> bool:
@@ -786,6 +802,7 @@ class SessionsRepositoryMixin:
         session_id: str,
         openai_helper: Any = None,
         default_model: Optional[str] = None,
+        expected_version: Optional[int] = None,
     ) -> None:
         """Удаление сессии"""
         try:
@@ -799,11 +816,16 @@ class SessionsRepositoryMixin:
                     raise SessionInUseError("The session is in use")
                 cursor = conn.cursor()
                 cursor.execute(
-                    "SELECT 1 FROM conversation_context WHERE user_id = ? AND session_id = ? LIMIT 1",
+                    "SELECT version FROM conversation_context WHERE user_id = ? AND session_id = ? LIMIT 1",
                     (user_id, session_id),
                 )
-                if cursor.fetchone() is None:
+                row = cursor.fetchone()
+                if row is None:
+                    if expected_version is not None:
+                        raise SessionCandidateChanged()
                     return
+                if expected_version is not None and row[0] != expected_version:
+                    raise SessionCandidateChanged()
 
                 session_count = self.count_user_sessions(user_id)
 
@@ -866,7 +888,8 @@ class SessionsRepositoryMixin:
                         is_active,
                         message_count,
                         created_at,
-                        context
+                        context,
+                        version
                     FROM conversation_context
                     WHERE user_id = ? AND session_id = ?
                     """,
@@ -881,7 +904,8 @@ class SessionsRepositoryMixin:
                         "is_active": bool(result[2]),
                         "message_count": result[3],
                         "created_at": result[4],
-                        "context": json.loads(result[5]) if result[5] else {},
+                        "context": self._session_context_for_list(result[5]),
+                        "version": result[6],
                     }
                 return None
         except Exception as e:
@@ -891,7 +915,10 @@ class SessionsRepositoryMixin:
     def export_sessions_to_yaml(self, user_id: int) -> Optional[str]:
         """Экспорт всех сессий пользователя в YAML-файл."""
         try:
-            sessions = self.list_user_sessions(user_id)
+            sessions = self.list_user_sessions(user_id, strict=True)
+
+            if any(session["context"] is None for session in sessions):
+                raise ValueError("Invalid session context")
 
             export_data: Dict[str, Any] = {
                 "user_id": user_id,
@@ -991,6 +1018,7 @@ class SessionsRepositoryMixin:
         default_model: Optional[str] = None,
         expected_pruned_session_ids: Optional[List[str]] = None,
         expected_active_session_id: Any = _UNSET_ACTIVE_SESSION,
+        expected_pruned_versions: Optional[Dict[str, int]] = None,
     ) -> Optional[str]:
         return await self._run_db_method(  # type: ignore[attr-defined]
             "create_session",
@@ -1003,6 +1031,7 @@ class SessionsRepositoryMixin:
             default_model,
             expected_pruned_session_ids,
             expected_active_session_id,
+            expected_pruned_versions,
         )
 
     async def switch_active_session_async(self, user_id: int, session_id: str) -> bool:
@@ -1014,6 +1043,7 @@ class SessionsRepositoryMixin:
         session_id: str,
         openai_helper: Any = None,
         default_model: Optional[str] = None,
+        expected_version: Optional[int] = None,
     ) -> None:
         return await self._run_db_method(  # type: ignore[attr-defined]
             "delete_session",
@@ -1021,6 +1051,7 @@ class SessionsRepositoryMixin:
             session_id,
             openai_helper,
             default_model,
+            expected_version,
         )
 
     async def get_session_details_async(

@@ -117,7 +117,7 @@ def _make_db(active_sessions=None):
         delete_sessions_by_ids=MagicMock(return_value=True),
         save_conversation_context=MagicMock(),
         get_active_session_id=MagicMock(return_value="session-active"),
-        get_session_details=MagicMock(return_value={"created_at": "2026-01-01 10:00:00", "context": {"messages": [{"role": "user", "content": "group history"}]}}),
+        get_session_details=MagicMock(return_value={"version": 0, "created_at": "2026-01-01 10:00:00", "context": {"messages": [{"role": "user", "content": "group history"}]}}),
         get_conversation_context=MagicMock(return_value=(
             {"messages": [{"role": "user", "content": "group history"}]},
             "HTML",
@@ -196,6 +196,7 @@ def _make_openai(db):
         conversations=conversations,
         loaded_conversation_sessions=loaded_conversation_sessions,
         reset_chat_history=AsyncMock(),
+        session_history_lock=lambda chat_id: asyncio.Lock(),
         plugin_manager=plugin_manager,
         history_snapshot=history_snapshot,
         history_session_id=lambda chat_id: loaded_conversation_sessions.get(chat_id),
@@ -342,6 +343,7 @@ async def test_group_session_new_uses_group_key_and_lowercase_max_sessions_confi
         max_sessions=3,
         default_model=None,
         expected_pruned_session_ids=[],
+        expected_pruned_versions={},
     )
     bot.openai.reset_chat_history.assert_called_once_with(
         chat_id=-100123,
@@ -370,7 +372,7 @@ async def test_session_callback_waits_for_conversation_lock():
 @pytest.mark.asyncio
 async def test_group_session_delete_uses_group_conversation_key():
     bot = _make_bot()
-    update = _group_update("session:delete_confirm:session-2")
+    update = _group_update("session:delok:session-2:5feceb66ffc8")
 
     await bot.handle_session_callback(update, _make_context())
 
@@ -378,7 +380,7 @@ async def test_group_session_delete_uses_group_conversation_key():
     bot.db.delete_session.assert_called_once_with(
         -100123,
         "session-2",
-        default_model=None,
+        default_model=None, expected_version=0,
     )
     bot.db.get_active_session_id.assert_called_once_with(-100123)
     bot.db.get_conversation_context.assert_called_once_with(
@@ -394,7 +396,7 @@ async def test_group_session_delete_enqueues_hindsight_before_db_delete():
     bot = _make_bot()
     bot._dispatch_session_before_delete = AsyncMock(side_effect=lambda *_: order.append("enqueue") or 10)
     bot.db.delete_session.side_effect = lambda *_args, **_kwargs: order.append("delete")
-    update = _group_update("session:delete_confirm:session-2")
+    update = _group_update("session:delok:session-2:5feceb66ffc8")
 
     await bot.handle_session_callback(update, _make_context())
 
@@ -406,14 +408,14 @@ async def test_group_session_delete_continues_when_hook_dispatch_fails():
     bot = _make_bot()
     bot._dispatch_session_before_delete = lambda *args, **kwargs: ChatGPTTelegramBot._dispatch_session_before_delete(bot, *args, **kwargs)
     bot.openai.plugin_manager.dispatch_blocking.side_effect = RuntimeError("dispatch failed")
-    update = _group_update("session:delete_confirm:session-2")
+    update = _group_update("session:delok:session-2:5feceb66ffc8")
 
     await bot.handle_session_callback(update, _make_context())
 
     bot.db.delete_session.assert_called_once_with(
         -100123,
         "session-2",
-        default_model=None,
+        default_model=None, expected_version=0,
     )
 
 
@@ -490,7 +492,8 @@ async def test_group_session_new_prunes_old_sessions_after_hindsight_enqueue(act
     assert payload.session_id == "old-1"
     assert payload.was_active is active
     assert payload.session_created_at == "2026-01-01 10:00:00"
-    bot.db.get_session_details.assert_called_once_with(-100123, "old-1")
+    assert bot.db.get_session_details.call_count == 3
+    bot.db.get_session_details.assert_called_with(-100123, "old-1")
     assert payload.messages == ({"role": "user", "content": "group history"},)
     assert bot.db.create_session.call_args.kwargs["expected_pruned_session_ids"] == ["old-1"]
     assert bot.db.create_session.call_args.kwargs["expected_active_session_id"] == ("old-1" if active else "another")
@@ -640,7 +643,7 @@ async def test_session_menu_pages_and_marks_active_session():
     buttons = [button for row in markup.inline_keyboard for button in row]
     assert any(button.callback_data == "session:page:0" for button in buttons)
     assert any(button.callback_data == "session:preview:11" and "Active " in button.text for button in buttons)
-    assert any(button.callback_data == "session:switch:11" and button.text.startswith("✓ ") for button in buttons)
+    assert not any(button.callback_data == "session:switch:11" for button in buttons)
 
 @pytest.mark.asyncio
 async def test_session_menu_shows_model_choice_and_busy_state():
@@ -786,14 +789,14 @@ async def test_session_menu_and_preview_distinguish_message_counts(language, men
 @pytest.mark.asyncio
 async def test_session_delete_requires_confirmation_and_rechecks_owner():
     bot = _make_bot()
-    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "Test", "message_count": 4})
+    bot.db.get_session_details_async = AsyncMock(return_value={"session_name": "Test", "message_count": 4, "version": 0})
     update = _group_update("session:delete:session-2")
     await bot.handle_session_callback(update, _make_context())
     bot.db.delete_session.assert_not_called()
     args = update.callback_query.edit_message_text.await_args
     assert "Test" in args.args[0]
     buttons = args.kwargs["reply_markup"].inline_keyboard[0]
-    assert buttons[0].callback_data == "session:delete_confirm:session-2"
+    assert buttons[0].callback_data == "session:delok:session-2:5feceb66ffc8"
     assert buttons[1].callback_data == "session:back"
     bot.db.get_session_details_async.return_value = None
     await bot.handle_session_callback(_group_update(buttons[0].callback_data), _make_context())
@@ -807,3 +810,150 @@ async def test_confirmed_session_delete_rechecks_busy():
     await bot.handle_session_callback(update, _make_context())
     bot.db.delete_session.assert_not_called()
     update.callback_query.message.reply_text.assert_awaited_once()
+
+@pytest.mark.asyncio
+async def test_switch_waits_for_model_history_before_loading_other_session():
+    bot = _make_bot()
+    model_lock = asyncio.Lock()
+    bot.openai.session_history_lock = lambda _chat: model_lock
+    bot.db.switch_active_session.return_value = True
+    bot.reset = AsyncMock()
+    await model_lock.acquire()
+    task = asyncio.create_task(bot.handle_session_callback(_group_update("session:switch:session-2"), _make_context()))
+    await asyncio.sleep(0.01)
+    bot.db.switch_active_session.assert_not_called()
+    model_lock.release()
+    await task
+    bot.db.switch_active_session.assert_called_once_with(-100123, "session-2")
+    assert bot.openai.history_session_id(-100123) == "session-2"
+
+
+@pytest.mark.asyncio
+async def test_delete_stale_confirmation_does_not_dispatch_or_delete():
+    bot = _make_bot()
+    update = _group_update("session:delok:session-2:stale")
+    await bot.handle_session_callback(update, _make_context())
+    bot.db.delete_session.assert_not_called()
+    bot._dispatch_session_before_delete.assert_not_awaited()
+    buttons = update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0]
+    assert buttons[0].callback_data == "session:delok:session-2:5feceb66ffc8"
+
+@pytest.mark.asyncio
+async def test_first_model_choice_creates_session():
+    import hashlib
+
+    bot = _make_bot()
+    bot.db.get_active_session_id.return_value = None
+    bot._configured_openai_models = lambda: ["model-a"]
+    bot.db.save_user_model = MagicMock()
+    bot.db.save_user_model_async = AsyncMock(side_effect=bot.db.save_user_model)
+    bot.reset = AsyncMock()
+    session_token = hashlib.sha256(b"None").hexdigest()[:16]
+    model_token = hashlib.sha256(b"model-a").hexdigest()[:16]
+    await bot.handle_session_callback(_group_update(f"session:set_model_id:{session_token}:{model_token}"), _make_context())
+    bot.db.create_session.assert_called_once()
+    bot.db.save_user_model.assert_called_once_with(-100123, "model-a")
+
+@pytest.mark.asyncio
+async def test_real_helper_keeps_both_histories_when_switch_waits_for_model():
+    import copy
+    from tests.test_openai_helper_tool_calls import DummyDB, DummyPluginManager, _make_helper
+
+    class SessionDB(DummyDB):
+        def __init__(self):
+            super().__init__()
+            self.histories = {
+                "A": [{"role": "user", "content": "history A"}],
+                "B": [{"role": "user", "content": "history B"}],
+            }
+            self.active = "A"
+
+        async def get_conversation_context_async(self, chat_id, session_id=None, **kwargs):
+            session_id = session_id or self.active
+            return {"messages": copy.deepcopy(self.histories[session_id])}, "HTML", 0.1, 80, session_id
+
+        async def save_conversation_context_async(self, chat_id, context, parse_mode, temperature, percent, session_id, helper):
+            self.histories[session_id] = copy.deepcopy(context["messages"])
+            return None
+
+        async def switch_active_session_async(self, chat_id, session_id):
+            self.active = session_id
+            return True
+
+    db = SessionDB()
+    helper = _make_helper(DummyPluginManager({}), db=db)
+    helper.load_session(-100123, "A", db.histories["A"])
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def model_reply(chat_id, query, session_id, **kwargs):
+        await helper._add_to_history(chat_id, "user", query, session_id)
+        if session_id == "A":
+            started.set()
+            await release.wait()
+        answer = f"answer {session_id}"
+        await helper._add_to_history(chat_id, "assistant", answer, session_id)
+        return answer, 1
+
+    helper._get_chat_response_locked = model_reply
+    bot = _make_bot()
+    bot.openai = helper
+    bot.db = db
+    bot.reset = AsyncMock()
+    response = asyncio.create_task(helper.get_chat_response(-100123, "question A", user_id=42, session_id="A"))
+    await started.wait()
+    switch = asyncio.create_task(bot.handle_session_callback(_group_update("session:switch:B"), _make_context()))
+    await asyncio.sleep(0.01)
+    assert db.active == "A"
+    release.set()
+    await response
+    await switch
+    assert [m["content"] for m in db.histories["A"]] == ["history A", "question A", "answer A"]
+    assert [m["content"] for m in db.histories["B"]] == ["history B"]
+    assert helper.history_session_id(-100123) == "B"
+    await helper.get_chat_response(-100123, "question B", user_id=42, session_id="B")
+    assert [m["content"] for m in db.histories["A"]] == ["history A", "question A", "answer A"]
+    assert [m["content"] for m in db.histories["B"]] == ["history B", "question B", "answer B"]
+
+@pytest.mark.asyncio
+async def test_delete_waits_for_model_before_reading_version_and_dispatching():
+    bot = _make_bot()
+    model_lock = asyncio.Lock()
+    bot.openai.session_history_lock = lambda _chat: model_lock
+    await model_lock.acquire()
+    task = asyncio.create_task(bot.handle_session_callback(_group_update("session:delok:session-2:5feceb66ffc8"), _make_context()))
+    await asyncio.sleep(0.01)
+    bot.db.get_session_details.assert_not_called()
+    bot._dispatch_session_before_delete.assert_not_awaited()
+    model_lock.release()
+    await task
+    bot._dispatch_session_before_delete.assert_awaited_once()
+    bot.db.delete_session.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_replacement_confirmation_rejects_changed_history():
+    bot = _make_bot()
+    bot.db.get_oldest_session_ids_for_limit.return_value = ["old"]
+    bot.db.count_user_sessions.return_value = 5
+    bot.db.list_user_sessions.return_value = [{"session_id": "old", "session_name": "Old"}]
+    bot.db.get_session_details.return_value = {"version": 1}
+    first = _group_update("session:new")
+    await bot.handle_session_callback(first, _make_context())
+    button = first.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    bot.db.get_session_details.return_value = {"version": 2}
+    await bot.handle_session_callback(_group_update(button.callback_data), _make_context())
+    bot.db.create_session.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_mode_selection_waits_for_model_history():
+    bot = _make_bot()
+    model_lock = asyncio.Lock()
+    bot.openai.session_history_lock = lambda _chat: model_lock
+    await model_lock.acquire()
+    update = _group_update("prompt:d1c00b95b0af4bd6:a39a7ffad4a3013f")
+    task = asyncio.create_task(bot.handle_prompt_selection(update, _make_context()))
+    await asyncio.sleep(0.01)
+    bot.db.get_conversation_context.assert_not_called()
+    model_lock.release()
+    await task
+    bot.db.get_conversation_context.assert_called()

@@ -579,3 +579,18 @@ async def test_record_generated_image_turn_without_db_initializes_history():
     assert history is not None
     assert history[-2] == {"role": "user", "content": "/image sunset"}
     assert "F1" in history[-1]["content"]
+
+@pytest.mark.asyncio
+async def test_generation_usage_recorded_once_and_only_on_success(isolated_db, tmp_path):
+    db, storage_root = isolated_db
+    helper = _make_helper(db, storage_root)
+    helper.record_media_usage = AsyncMock()
+    plugin = StableDiffusionPlugin()
+    plugin._generate_image = AsyncMock(return_value=("https://example.com/image.png", "url"))
+    result = await plugin.execute("stable_diffusion", helper, prompt="cat", chat_id=100, user_id=42)
+    assert "direct_result" in result
+    helper.record_media_usage.assert_awaited_once_with(42, 1, kind="image", model="1024x1024")
+    helper.record_media_usage.reset_mock()
+    plugin._generate_image.side_effect = RuntimeError("failed")
+    assert "error" in await plugin.execute("stable_diffusion", helper, prompt="cat", chat_id=100, user_id=42)
+    helper.record_media_usage.assert_not_awaited()

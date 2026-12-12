@@ -110,7 +110,7 @@ def _make_bot():
 
 
 @pytest.mark.asyncio
-async def test_image_generation_failure_escapes_markdown(monkeypatch):
+async def test_image_generation_failure_hides_exception(monkeypatch):
     monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
     bot = _make_bot()
     bot.openai = SimpleNamespace(generate_image=AsyncMock(side_effect=Exception("bad[chars]_here*")))
@@ -121,12 +121,12 @@ async def test_image_generation_failure_escapes_markdown(monkeypatch):
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
     assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-    assert "bad[chars]_here*" not in kwargs["text"]
-    assert "bad\\[chars\\]\\_here\\*" in kwargs["text"]
+    assert "bad" not in kwargs["text"]
+    assert telegram_bot.localized_text("image_fail", "en") in kwargs["text"]
 
 
 @pytest.mark.asyncio
-async def test_tts_generation_failure_escapes_markdown(monkeypatch):
+async def test_tts_generation_failure_hides_exception(monkeypatch):
     monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
     bot = _make_bot()
     bot.openai = SimpleNamespace(
@@ -141,8 +141,8 @@ async def test_tts_generation_failure_escapes_markdown(monkeypatch):
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
     assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-    assert "bad[chars]_here*" not in kwargs["text"]
-    assert "bad\\[chars\\]\\_here\\*" in kwargs["text"]
+    assert "bad" not in kwargs["text"]
+    assert telegram_bot.localized_text("tts_fail", "en") in kwargs["text"]
 
 
 @pytest.mark.asyncio
@@ -201,7 +201,7 @@ def _make_audio_update():
 
 
 @pytest.mark.asyncio
-async def test_transcribe_download_failure_escapes_markdown(monkeypatch):
+async def test_transcribe_download_failure_hides_exception(monkeypatch):
     # T13 finding 2c: media_download_fail in transcribe() is sent with MARKDOWN.
     monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
     monkeypatch.setattr(telegram_bot.asyncio, "sleep", AsyncMock())
@@ -217,13 +217,13 @@ async def test_transcribe_download_failure_escapes_markdown(monkeypatch):
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
     assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-    assert "bad[chars]_here*" not in kwargs["text"]
-    assert "bad\\[chars\\]\\_here\\*" in kwargs["text"]
+    assert "bad" not in kwargs["text"]
+    assert telegram_bot.localized_text("media_download_fail", "en")[0] in kwargs["text"]
     bot.openai.transcribe.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_transcribe_response_failure_escapes_markdown(monkeypatch):
+async def test_transcribe_response_failure_hides_exception(monkeypatch):
     # T13 finding 2d: transcribe_fail reply is sent with MARKDOWN.
     monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
 
@@ -247,5 +247,5 @@ async def test_transcribe_response_failure_escapes_markdown(monkeypatch):
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
     assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
-    assert "bad[chars]_here*" not in kwargs["text"]
-    assert "bad\\[chars\\]\\_here\\*" in kwargs["text"]
+    assert "bad" not in kwargs["text"]
+    assert telegram_bot.localized_text("transcribe_fail", "en") in kwargs["text"]

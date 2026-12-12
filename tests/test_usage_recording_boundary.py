@@ -411,3 +411,35 @@ async def test_background_llm_telemetry_logs_without_session_logger(caplog):
     assert len(err_logs) == 1
     assert "user_id=123" in err_logs[0]
     assert "source=hindsight" in err_logs[0]
+
+def test_small_media_costs_are_preserved(tmp_path):
+    short = UsageTracker(41, "short", logs_dir=str(tmp_path))
+    minute = UsageTracker(42, "minute", logs_dir=str(tmp_path))
+    for _ in range(6):
+        short.add_transcription_seconds(10)
+    minute.add_transcription_seconds(60)
+    assert short.get_current_cost()["cost_all_time"] == pytest.approx(0.006)
+    assert minute.get_current_cost()["cost_all_time"] == pytest.approx(0.006)
+    short.add_vision_tokens(10)
+    short.add_tts_request(10, "tts-1")
+    assert short.get_current_cost()["cost_all_time"] == pytest.approx(0.00625)
+
+
+@pytest.mark.asyncio
+async def test_media_usage_records_user_and_guest(tmp_path, monkeypatch):
+    bot = object.__new__(ChatGPTTelegramBot)
+    bot.config = dict(_make_config(allowed="777"), admin_user_ids="", user_budgets="1", budget_period="monthly", guest_budget=1)
+    bot.usage = {}
+    monkeypatch.setattr("bot.telegram_bot.make_usage_tracker", lambda cfg, uid, name: UsageTracker(uid, name, logs_dir=str(tmp_path)))
+    monkeypatch.setattr("bot.utils.make_usage_tracker", lambda cfg, uid, name: UsageTracker(uid, name, logs_dir=str(tmp_path)))
+    await bot._record_background_usage(42, 1, kind="image", model="1024x1024")
+    await bot._record_background_usage(42, 10, kind="tts", model="tts-1")
+    assert bot.usage[42].get_current_cost()["cost_all_time"] == pytest.approx(0.02015)
+    assert bot.usage["guests"].get_current_cost()["cost_all_time"] == pytest.approx(0.02015)
+
+def test_legacy_all_time_media_cost_keeps_six_decimal_places(tmp_path):
+    tracker = UsageTracker(43, "legacy", logs_dir=str(tmp_path))
+    tracker.usage["usage_history"]["transcription_seconds"] = {"2020-01-01": 10}
+    tracker.usage["usage_history"]["vision_tokens"] = {"2020-01-01": 10}
+    tracker.usage["usage_history"]["tts_characters"] = {"tts-1": {"2020-01-01": 10}}
+    assert tracker.initialize_all_time_cost() == pytest.approx(0.00125)

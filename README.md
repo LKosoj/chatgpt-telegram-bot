@@ -557,7 +557,8 @@ controlled by `Bot.set_my_commands()`.
 | Command | Scope | Purpose |
 |---|---|---|
 | `/start`, `/help` | private + groups | Show the help menu. |
-| `/sessions`, `/reset` | private + groups | Open the session menu. Deletion requires confirmation showing the session name and message count. |
+| `/sessions`, `/reset` | private + groups | Open the session menu. If the history changes after the deletion prompt, the bot asks for confirmation again. |
+| `/tasks` | private + groups | View your tasks and reminders in this chat. The All button shows how many tasks are running. |
 | `/stats` | private + groups | In private, show a spending summary with buttons for details and session parameters. In groups, show only the current group session. |
 | `/resend` | private + groups | Repeat your last prompt in the current session. |
 | `/plugins` | private + groups | Open the paginated plugin menu (commands + button actions). |
@@ -825,8 +826,8 @@ the background task starts, so the tools and the file delivery see the same one.
 
 Telegram UX:
 
-- `/background <prompt>` starts an agent job outside the current request path
-  and delivers the result back to the same chat.
+- `/background <prompt>` starts a background job and delivers the result to the same chat.
+  When your budget runs out, you can still view and cancel jobs.
 - `/background list`, `/background status <job_id>`,
   `/background cancel <job_id>`, and `/background clear` manage those jobs.
 

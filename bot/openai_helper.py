@@ -52,6 +52,7 @@ from .context_compaction import (
     count_conversational_messages,
     count_messages_tokens,
     count_vision_tokens,
+    encoding_for_model_or_default,
     deterministic_summary_text,
     is_conversational_message,
     safe_cut_index,
@@ -106,7 +107,7 @@ from .steering_router import (
 )
 from .openai_tool_handler import DELIVERY_TOOL_NAME, handle_function_call
 from .i18n import get_current_language, language_name, localized_text
-from .request_context import RequestContext
+from .request_context import GoalTokenBudgetExceeded, RequestContext
 from .response_images import (
     ResponseImages,
     extract_response_images,
@@ -645,6 +646,15 @@ class OpenAIHelper:
 
     def set_usage_recorder(self, recorder) -> None:
         self._usage_recorder = recorder
+
+    async def record_media_usage(self, user_id, amount, *, kind, model):
+        recorder = getattr(self, "_usage_recorder", None)
+        if recorder is None or user_id is None:
+            return
+        try:
+            await recorder(user_id, amount, kind=kind, model=model)
+        except Exception as exc:
+            logger.error("Failed to record media usage error=%s", type(exc).__name__)
 
     @contextmanager
     def suppress_auto_usage_recording(self):
@@ -1262,11 +1272,33 @@ class OpenAIHelper:
             usage_kwargs["usage_user_id"] = usage_user_id
         if usage_source is not None:
             usage_kwargs["usage_source"] = usage_source
-        return await self._timed_create_via_ai_provider(
+        stats = _TURN_STATS.get()
+        budget = stats.get("goal_token_budget") if stats else None
+        usage_context = _USAGE_CONTEXT.get()
+        budgeted = budget is not None and kind in {"main", "empty_retry", "chat_completion", "auto_chat_mode", "summary"} and not (usage_context and usage_context[1] == "plugin")
+        if budgeted:
+            encoding = encoding_for_model_or_default(kwargs.get("model") or "")
+            input_tokens = self.count_tokens(kwargs.get("messages") or [], kwargs.get("model"))
+            if kwargs.get("tools"):
+                input_tokens += len(encoding.encode(json.dumps(kwargs["tools"], ensure_ascii=False)))
+            remaining = budget - stats["goal_token_usage"].get("used", 0) - input_tokens
+            if remaining < 1:
+                raise GoalTokenBudgetExceeded("Goal token budget exhausted")
+            kwargs["max_tokens"] = min(kwargs.get("max_tokens") or remaining, remaining)
+        response = await self._timed_create_via_ai_provider(
             kind=kind,
             **usage_kwargs,
             **kwargs,
         )
+        if budgeted:
+            _, _, total = _extract_usage_counts(getattr(response, "usage", None))
+            if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
+                output = getattr(response, "text", "") or ""
+                calls = getattr(response, "tool_calls", None) or ()
+                output += "".join(str(getattr(call, "name", "")) + str(getattr(call, "arguments", "")) for call in calls)
+                total = input_tokens + len(encoding.encode(output))
+            stats["goal_token_usage"]["used"] = stats["goal_token_usage"].get("used", 0) + total
+        return response
 
     async def _save_conversation_context(
         self,
@@ -1558,6 +1590,10 @@ class OpenAIHelper:
             conversation_state_key,
             autonomous=bool(getattr(request_context, 'autonomous', False)),
         )
+        if request_context is not None and getattr(request_context, "token_budget", None) is not None:
+            stats = _TURN_STATS.get()
+            stats["goal_token_budget"] = request_context.token_budget
+            stats["goal_token_usage"] = request_context.token_usage
         try:
             if self._chat_lock_bypass_enabled(chat_id):
                 result = await self._get_chat_response_locked(
@@ -2177,6 +2213,9 @@ class OpenAIHelper:
                 logger.debug(f'_______________________Response choices: {len(response.choices)}')
                 return response
     
+        except GoalTokenBudgetExceeded:
+            raise
+
         except ProviderRateLimitError as e:
             self._raise_provider_rate_limit_or_bad_request(e, bot_language)
 
@@ -3265,10 +3304,11 @@ class OpenAIHelper:
         voice = str(settings.get(USER_TTS_VOICE_SETTING) or "").strip()
         return voice or str(self.config['tts_voice']).lower()
 
-    async def generate_speech(self, text: str, user_id: int | None = None) -> tuple[Any, int]:
+    async def generate_speech(self, text: str, user_id: int | None = None, *, model: str | None = None) -> tuple[Any, int]:
         """Generates an audio from the given text using TTS model."""
         return await self._get_media_service().generate_speech(
             text,
+            model=model,
             resolve_model=lambda: self.get_user_tts_model_async(user_id),
             resolve_voice=lambda: self.get_user_tts_voice_async(user_id),
         )
@@ -4725,6 +4765,10 @@ class OpenAIHelper:
         """
         cached = self.conversations.get(self._chat_state_key(chat_id))
         return None if cached is None else list(cached)
+
+    def session_history_lock(self, chat_id):
+        """Serialize session switching with requests using the same history."""
+        return self._acquire_chat_lock(chat_id)
 
     def load_session(self, chat_id, session_id: str | None, messages: list[dict]) -> list[dict]:
         """(Re)fills the history cache for chat_id with messages (usually just

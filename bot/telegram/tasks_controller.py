@@ -172,11 +172,13 @@ class TasksDashboardMixin:
         if not selected:
             lines.extend(["", translate("tasks_dashboard_empty")])
         keyboard: list[list[InlineKeyboardButton]] = []
+        running_count = sum(item.status in {"running", "processing", "sending"} for item in items)
         tab_buttons = [InlineKeyboardButton(
-            ("✓ " if key == tab else "") + translate('tasks_tab_' + key) + f" ({len(items) if key == 'all' else len(grouped[key])})",
+            ("✓ " if key == tab else "") + translate('tasks_tab_' + key) + f" ({len(items) if key == 'all' else len(grouped[key])})"
+            + (f" · {translate('tasks_tab_running')} {running_count}" if key == "all" else ""),
             callback_data=f"tasks_ui:tab:{key}",
         ) for key in _FILTER_TABS]
-        keyboard.extend([tab_buttons[:3], tab_buttons[3:]])
+        keyboard.extend([tab_buttons[:1], tab_buttons[1:3], tab_buttons[3:]])
         previous_category = None
         statuses = {"queued", "running", "waiting", "waiting_for_input", "completed", "failed",
                     "cancelled", "cancelling", "interrupted", "paused", "active", "delivery_failed",

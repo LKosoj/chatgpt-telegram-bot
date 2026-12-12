@@ -116,8 +116,9 @@ def get_thread_id(update: Update) -> int | None:
     """
     Gets the message thread id for the update, if any
     """
-    if update.effective_message and update.effective_message.is_topic_message:
-        return update.effective_message.message_thread_id
+    message = getattr(update, "effective_message", None) or getattr(update, "message", None)
+    if getattr(message, "is_topic_message", False):
+        return message.message_thread_id
     return None
 
 

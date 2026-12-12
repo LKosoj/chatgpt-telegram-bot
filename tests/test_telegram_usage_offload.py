@@ -260,3 +260,23 @@ async def test_transcribe_routes_add_transcription_seconds_through_to_thread(tmp
 
     assert "add_transcription_seconds" in calls
     assert sum(bot.usage[42].usage["usage_history"]["transcription_seconds"].values()) == 61
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["image", "tts"])
+async def test_media_cost_recorded_when_delivery_fails(tmp_path, monkeypatch, kind):
+    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _immediate_indicator)
+    bot = _make_bot(tmp_path)
+    message = FakeMessage(text="test")
+    if kind == "image":
+        bot.openai = SimpleNamespace(generate_image=AsyncMock(return_value=("http://example.com/img.png", "1024x1024")))
+        message.reply_photo.side_effect = RuntimeError("delivery failed")
+    else:
+        bot.openai = SimpleNamespace(get_user_tts_model_async=AsyncMock(return_value="tts-1"), generate_speech=AsyncMock(return_value=(SimpleNamespace(close=lambda: None), 123)), config={"tts_response_format": "wav"})
+        message.reply_audio.side_effect = RuntimeError("delivery failed")
+    await getattr(bot, kind)(FakeUpdate(message), SimpleNamespace())
+    history = bot.usage[42].usage["usage_history"]
+    if kind == "image":
+        assert sum(sum(x) for x in history["number_images"].values()) == 1
+    else:
+        assert sum(history["tts_characters"]["tts-1"].values()) == 123
+        bot.openai.generate_speech.assert_awaited_once_with(text="test", user_id=42, model="tts-1")
