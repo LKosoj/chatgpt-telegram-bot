@@ -2216,6 +2216,7 @@ async def test_inline_streaming_final_edit_failure_still_records_correct_tokens(
     assert attempts[0] == "hello\n\nAnswer:\nLoading..."
     assert "hello\n\nAnswer:\nHello" in attempts
     assert sum("final answer" in a for a in attempts) == 4
+    assert localized_text('stream_delivery_failed', bot.config['bot_language']) in attempts[-1]
     recorded.assert_called_once()
     assert recorded.call_args.args[3] == 3
 
@@ -2483,3 +2484,40 @@ async def test_empty_stream_does_not_report_delivery_failure():
     update = FakeUpdate(FakeMessage())
     await bot.process_message('hello', update, _make_context())
     assert update.effective_message.reply_text_calls == []
+
+@pytest.mark.asyncio
+async def test_vision_failed_delivery_warns_and_records_once(monkeypatch, tmp_path):
+    async def failed(stream, **kwargs):
+        await stream.aclose()
+        return SimpleNamespace(direct_result=None, final_text='answer', total_tokens=7, delivered=False)
+    monkeypatch.setattr(telegram_bot, 'stream_to_telegram', failed)
+    recorded = AsyncMock()
+    monkeypatch.setattr(telegram_bot, 'record_vision_tokens_async', recorded)
+    bot = _make_streaming_vision_bot([], monkeypatch, tmp_path)
+    update, message = _make_vision_update()
+    await bot.vision(update, _make_context())
+    assert any(call['text'] == localized_text('stream_delivery_failed', bot.config['bot_language']) for call in message.reply_text_calls)
+    recorded.assert_awaited_once()
+    assert recorded.await_args.args[3] == 7
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_type, enabled, ignore_groups, visible", [
+    ("private", False, False, False),
+    ("private", True, True, True),
+    ("group", True, True, False),
+    ("supergroup", True, False, True),
+])
+async def test_help_transcription_hint_follows_setting(chat_type, enabled, ignore_groups, visible):
+    bot = _make_bot(chunks=[], conversation_context=({'messages': []}, 'HTML', 0.8, 80, 'session-1'))
+    bot.commands = bot.group_commands = [SimpleNamespace(command="help")]
+    update = FakeUpdate(FakeMessage())
+    update.effective_chat.type = chat_type
+    bot.config.update(enable_transcription=enabled, ignore_group_transcriptions=ignore_groups)
+    await bot.help(update, None)
+    text = update.message.reply_text_calls[-1]["text"]
+    language = bot.config["bot_language"]
+    assert text.index(localized_text("help_main_commands", language)) < text.index("/help") < text.index(
+        localized_text("help_additional", language)
+    )
+    assert (localized_text("help_text", language)[1] in text) == visible

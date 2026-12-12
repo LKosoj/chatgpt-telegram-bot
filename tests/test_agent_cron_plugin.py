@@ -138,7 +138,7 @@ async def test_agent_cron_failure_uses_rich_config(tmp_path, cron_db):
             {
                 "chat_id": 100,
                 "rich_message": {
-                    "markdown": f"Cron job `{job['id']}` failed: cron failed"
+                    "markdown": f"Cron job `{job['id']}` failed: Task failed"
                 },
                 "reply_parameters": {"message_id": 77, "allow_sending_without_reply": True},
             },
@@ -825,3 +825,27 @@ async def test_manual_job_respects_budget_without_advancing(tmp_path, cron_db):
     assert stored["next_run_at"] == job["next_run_at"]
     assert stored["status"] == "skipped_budget"
     assert not helper.requests
+
+@pytest.mark.asyncio
+async def test_cron_timeout_uses_same_safe_reason_in_notification_and_list(tmp_path, cron_db):
+    class FailingHelper(FakeHelper):
+        async def get_chat_response(self, **kwargs):
+            raise TimeoutError("secret token")
+
+    plugin = AgentCronPlugin()
+    plugin.initialize(openai=FailingHelper(), db=DbHandle(cron_db), storage_root=str(tmp_path))
+    bot = FakeBot()
+    job = await plugin._create_job(chat_id=100, user_id=42, schedule="daily at 09:30", prompt="brief",
+                                   parsed=plugin._parse_schedule("daily at 09:30"), reply_to_message_id=77)
+    await plugin._run_job(bot, job["scope"], job["id"], manual=True)
+    text = await plugin._format_jobs(100, 42)
+    notification = str(bot.messages) + str(bot.posts)
+    assert "secret token" not in text + notification
+    assert "timed out" in text.lower()
+    assert "timed out" in notification.lower()
+
+    plugin.openai = FakeHelper()
+    await plugin._run_job(bot, job["scope"], job["id"], manual=True)
+    text = await plugin._format_jobs(100, 42)
+    assert "timed out" not in text.lower()
+    assert "Error time" not in text

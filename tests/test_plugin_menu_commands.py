@@ -65,5 +65,5 @@ async def test_cron_opens_list(callback):
 
     await plugin.handle_cron_command(update, None)
 
-    plugin._format_jobs.assert_awaited_once_with(123, 42)
+    plugin._format_jobs.assert_awaited_once_with(123, 42, jobs=[])
     update.message.reply_text.assert_awaited_once_with("jobs", reply_markup=ANY)

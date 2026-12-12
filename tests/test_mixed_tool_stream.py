@@ -433,3 +433,25 @@ async def test_stream_aclose_raising_after_direct_result_does_not_double_emit_ru
 
     assert out[0][0] == direct
     assert _run_end_reasons(slog) == ["direct_result"]
+
+@pytest.mark.parametrize('partial', ['', 'visible'])
+async def test_vision_stream_interruption_reports_notice(monkeypatch, partial):
+    import bot.openai_helper as oh_mod
+    from bot.i18n import localized_text
+
+    monkeypatch.setattr(oh_mod, 'encode_image', lambda _: 'data:image/png;base64,AA==')
+    helper = _make_helper(DummyPluginManager({}))
+    helper.config['enable_functions'] = False
+
+    async def broken():
+        if partial:
+            yield FakeStreamItem(content=partial)
+        raise RuntimeError('connection lost')
+
+    async def response(*args, **kwargs):
+        return broken()
+
+    monkeypatch.setattr(helper, '_OpenAIHelper__common_get_chat_response_vision', response)
+    chunks = [item async for item in helper.interpret_image_stream(1, b'img', prompt='describe', user_id=1)]
+    assert chunks[-1][0] == (partial + '\n\n' if partial else '') + localized_text('stream_interrupted', helper.config.get('bot_language', 'en'))
+    assert chunks[-1][1] != 'not_finished'

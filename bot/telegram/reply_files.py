@@ -11,9 +11,10 @@ from typing import Any
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from ..db.sessions_repo import SessionCandidateChanged
 from ..session_files import session_file_path
 from ..tool_result import direct_result_payload
-from ..utils import log_exception_shape
+from ..utils import localized_text, log_exception_shape
 
 logger = logging.getLogger(__name__)
 
@@ -443,13 +444,32 @@ class ReplyFilesMixin:
         if session_id:
             return session_id
         if callable(getattr(db, "create_session_async", None)):
-            session_id = await self._db_call(
-                "create_session",
-                user_id=conversation_key,
-                max_sessions=self.config.get("max_sessions", 5),
-                default_model=self._default_model(),
-            )
+            try:
+                session_id = await self._db_call(
+                    "create_session", user_id=conversation_key,
+                    max_sessions=self.config.get("max_sessions", 5),
+                    default_model=self._default_model(), expected_active_session_id=None,
+                )
+            except SessionCandidateChanged:
+                session_id = await self._pinned_session_id(conversation_key, None)
         return session_id
+
+    async def _file_received_text(self, conversation_key, session_id, entries):
+        session = await self._db_call("get_session_details", conversation_key, session_id)
+        language = self.config["bot_language"]
+        if not session:
+            return localized_text("error", language)
+        name = session.get("session_name")
+        if not name or name == "...":
+            name = session_id
+        lines = [localized_text("file_received_session", language).format(session_name=name)]
+        lines.extend(
+            localized_text("file_received_item", language).format(
+                file_name=file_name, short_id=entry["short_id"]
+            )
+            for file_name, entry in entries if entry
+        )
+        return "\n".join(lines)
 
     async def _register_session_file_best_effort(
         self,

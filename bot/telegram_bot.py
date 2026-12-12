@@ -290,13 +290,14 @@ class ChatGPTTelegramBot(
             language = normalize_language(language)
         elif self._is_auto_language_enabled():
             language = self._detect_user_language(update)
-            settings[USER_LANGUAGE_SETTING] = language
-            await self._db_call("save_user_settings", user_id, settings)
+            language = await self._db_call(
+                "update_user_settings", user_id,
+                lambda current: current.setdefault(USER_LANGUAGE_SETTING, language),
+            )
         else:
             language = self._configured_language()
 
-        self._user_language_cache[user_id] = language
-        return language
+        return self._user_language_cache.setdefault(user_id, language)
 
     async def prepare_user_language(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         set_current_language(await self._get_user_language_async(update))
@@ -530,6 +531,7 @@ class ChatGPTTelegramBot(
             tool_active_provider=lambda: self._is_active_turn_in_tool_step(chat_id),
             interval=min(plan_interval, 5.0),
             stop_callback_data=stop_callback_data,
+            stop_button_text=localized_text("stop_button", self.config["bot_language"]),
         )
 
     def _register_active_turn(
@@ -709,7 +711,7 @@ class ChatGPTTelegramBot(
 
         if entry is None or entry.get("cancelled"):
             try:
-                await query.answer("Выполнение уже завершено.")
+                await query.answer(localized_text("stop_already_finished", self.config["bot_language"]))
             except Exception:
                 pass
             try:
@@ -734,7 +736,7 @@ class ChatGPTTelegramBot(
         if not (chat_matches and user_matches):
             try:
                 await query.answer(
-                    "⛔ Остановить может только автор запроса или администратор.",
+                    localized_text("steering_stop_forbidden", self.config["bot_language"]),
                     show_alert=True,
                 )
             except Exception:
@@ -746,12 +748,12 @@ class ChatGPTTelegramBot(
             self._cancel_side_tasks_for_session(entry["chat_id"], entry.get("session_id"))
 
         try:
-            await query.answer("⏹️ Останавливаю...")
+            await query.answer(localized_text("stop_stopping", self.config["bot_language"]))
         except Exception:
             pass
         try:
             await query.edit_message_text(
-                text="⏹️ Выполнение остановлено.",
+                text=localized_text("steering_stopped", self.config["bot_language"]),
                 reply_markup=None,
             )
         except BadRequest as exc:
@@ -1275,10 +1277,12 @@ class ChatGPTTelegramBot(
         help_text = (
             localized_text('help_text', bot_language)[0]
             + '\n\n'
+            + localized_text('help_main_commands', bot_language) + ':\n'
             + '\n'.join(commands_description)
             + '\n\n'
-            + localized_text('help_text', bot_language)[1]
-            + '\n\n'
+            + localized_text('help_additional', bot_language) + ':\n'
+            + ((localized_text('help_text', bot_language)[1] + '\n\n')
+               if self.config.get('enable_transcription') and not (is_group_chat(update) and self.config.get('ignore_group_transcriptions')) else '')
             + localized_text('help_text', bot_language)[2]
             + (('\n\n' + plugin_help_text) if plugin_help_text else '')
             + '\n\n'
@@ -2098,141 +2102,151 @@ class ChatGPTTelegramBot(
                 return
 
         session_id = first_item.get("session_id")
-        if "session_id" not in first_item:
+        if not session_id:
             session_id = await self._ensure_active_session_id(conversation_key)
 
-        for item in items:
-            await self._db_call("save_image", item["user_id"], item["chat_id"], item["file_id"])
-            item_file_name = item.get("file_name") or f"photo_{item['message_id']}.jpg"
-            item["session_file_name"] = item_file_name
-            item["session_file_entry"] = await self._register_session_file_best_effort(
-                session_id=session_id,
-                chat_id=item["chat_id"],
-                user_id=item["user_id"],
-                kind="image",
-                origin="user_upload",
-                telegram_file_id=item["file_id"],
-                telegram_message_id=item["message_id"],
-                file_name=item_file_name,
-                mime_type=item.get("mime_type") or "image/jpeg",
-                size_bytes=item.get("file_size"),
-            )
-
-        if not self.config['enable_vision']:
-            return
-
-        if not prompt:
+        self._remember_inflight_session(conversation_key, session_id)
+        try:
             for item in items:
-                entry = item.get("session_file_entry")
-                if entry and session_id:
-                    await self._download_to_session_cache(
-                        context,
-                        session_id,
-                        entry["short_id"],
-                        item["file_id"],
-                        item.get("session_file_name"),
+                await self._db_call("save_image", item["user_id"], item["chat_id"], item["file_id"])
+                item_file_name = item.get("file_name") or f"photo_{item['message_id']}.jpg"
+                item["session_file_name"] = item_file_name
+                item["session_file_entry"] = await self._register_session_file_best_effort(
+                    session_id=session_id,
+                    chat_id=item["chat_id"],
+                    user_id=item["user_id"],
+                    kind="image",
+                    origin="user_upload",
+                    telegram_file_id=item["file_id"],
+                    telegram_message_id=item["message_id"],
+                    file_name=item_file_name,
+                    mime_type=item.get("mime_type") or "image/jpeg",
+                    size_bytes=item.get("file_size"),
+                )
+
+            if not self.config['enable_vision']:
+                return
+
+            if not prompt:
+                if not any(item.get("session_file_entry") for item in items):
+                    await update.effective_message.reply_text(
+                        message_thread_id=get_thread_id(update),
+                        text=localized_text("error", self.config["bot_language"]),
                     )
-            await update.effective_message.reply_text(
-                message_thread_id=get_thread_id(update),
-                text=localized_text('image_received', self.config['bot_language'])
-            )
-            return
-
-        request_id = f"{chat_id}_{first_item['message_id']}"
-        await self._dispatch_user_message(
-            chat_id, user_id,
-            request_id=request_id,
-            text=prompt,
-            has_image=True,
-            has_voice=False,
-            is_command=False,
-            ts=first_item["message_timestamp"],
-        )
-        await self._dispatch_session_reset(chat_id, user_id, reason="request_start", session_id=session_id)
-
-        async def _execute():
-            bot_language = self.config['bot_language']
-            fileobjs = []
-            image_file_ids = []
-            try:
-                telegram_api = self.application.bot if self.application else context.bot
+                    return
                 for item in items:
-                    media_file = await telegram_api.get_file(item["file_id"])
-                    raw_bytes = bytes(await media_file.download_as_bytearray())
                     entry = item.get("session_file_entry")
                     if entry and session_id:
-                        await self._cache_session_file_bytes(
+                        await self._download_to_session_cache(
+                            context,
                             session_id,
                             entry["short_id"],
+                            item["file_id"],
                             item.get("session_file_name"),
-                            raw_bytes,
                         )
-                    temp_file = io.BytesIO(raw_bytes)
-                    temp_file_png = io.BytesIO()
-                    def _convert_media_group_image(_src=temp_file, _dst=temp_file_png):
-                        img = Image.open(_src)
-                        img.save(_dst, format='PNG')
-                    await asyncio.to_thread(_convert_media_group_image)
-                    fileobjs.append(temp_file_png)
-                    image_file_ids.append(item["file_id"])
-            except Exception as e:
-                logger.error("Vision media group download/convert failed error=%s", log_exception_shape(e))
                 await update.effective_message.reply_text(
                     message_thread_id=get_thread_id(update),
-                    reply_to_message_id=get_reply_to_message_id(self.config, update),
-                    text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                    text=await self._file_received_text(conversation_key, session_id, [
+                        (item.get("session_file_name"), item.get("session_file_entry")) for item in items
+                    ])
                 )
                 return
 
-            await self._ensure_usage_tracker(user_id, update.message.from_user.name)
+            request_id = f"{chat_id}_{first_item['message_id']}"
+            await self._dispatch_user_message(
+                chat_id, user_id,
+                request_id=request_id,
+                text=prompt,
+                has_image=True,
+                has_voice=False,
+                is_command=False,
+                ts=first_item["message_timestamp"],
+            )
+            await self._dispatch_session_reset(chat_id, user_id, reason="request_start", session_id=session_id)
 
-            total_tokens = 0
-            try:
-                interpret_images = getattr(self.openai, "interpret_images", None)
-                if callable(interpret_images):
-                    with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
-                        interpretation, total_tokens = await interpret_images(
-                            chat_id,
-                            fileobjs,
-                            prompt=prompt,
-                            user_id=user_id,
-                            image_file_ids=image_file_ids,
-                            session_id=session_id,
-                        )
-                else:
-                    raise RuntimeError("OpenAI helper does not support multi-image vision requests")
-
-                if is_direct_result(interpretation):
-                    await self._handle_direct_result(update, interpretation, session_id=session_id)
-                    await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
+            async def _execute():
+                bot_language = self.config['bot_language']
+                fileobjs = []
+                image_file_ids = []
+                try:
+                    telegram_api = self.application.bot if self.application else context.bot
+                    for item in items:
+                        media_file = await telegram_api.get_file(item["file_id"])
+                        raw_bytes = bytes(await media_file.download_as_bytearray())
+                        entry = item.get("session_file_entry")
+                        if entry and session_id:
+                            await self._cache_session_file_bytes(
+                                session_id,
+                                entry["short_id"],
+                                item.get("session_file_name"),
+                                raw_bytes,
+                            )
+                        temp_file = io.BytesIO(raw_bytes)
+                        temp_file_png = io.BytesIO()
+                        def _convert_media_group_image(_src=temp_file, _dst=temp_file_png):
+                            img = Image.open(_src)
+                            img.save(_dst, format='PNG')
+                        await asyncio.to_thread(_convert_media_group_image)
+                        fileobjs.append(temp_file_png)
+                        image_file_ids.append(item["file_id"])
+                except Exception as e:
+                    logger.error("Vision media group download/convert failed error=%s", log_exception_shape(e))
+                    await update.effective_message.reply_text(
+                        message_thread_id=get_thread_id(update),
+                        reply_to_message_id=get_reply_to_message_id(self.config, update),
+                        text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                    )
                     return
 
-                await self._send_markdown_or_plain(update, interpretation)
-            except Exception as e:
-                logger.error("Vision media group interpretation failed error=%s", log_exception_shape(e))
-                await update.effective_message.reply_text(
-                    message_thread_id=get_thread_id(update),
-                    reply_to_message_id=get_reply_to_message_id(self.config, update),
-                    text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
-                )
-            await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
+                await self._ensure_usage_tracker(user_id, update.message.from_user.name)
 
-        busy_status = self._build_busy_status(update, context, chat_id, user_id, session_id)
-        # Why: параллельный текстовый prompt по этому же conversation_key пишет в
-        # self.openai.conversations под conversation_lock (process_message, :3943-3944);
-        # альбом должен брать тот же замок, иначе гонка по истории разговора.
-        conversation_lock = await self._get_conversation_lock(conversation_key)
-        try:
-            async with conversation_lock:
-                self._remember_inflight_session(conversation_key, session_id)
+                total_tokens = 0
                 try:
-                    await busy_status.start()
-                    await _execute()
-                finally:
-                    self._forget_inflight_session(conversation_key, session_id)
-                    await busy_status.stop()
+                    interpret_images = getattr(self.openai, "interpret_images", None)
+                    if callable(interpret_images):
+                        with getattr(self.openai, "suppress_auto_usage_recording", nullcontext)():
+                            interpretation, total_tokens = await interpret_images(
+                                chat_id,
+                                fileobjs,
+                                prompt=prompt,
+                                user_id=user_id,
+                                image_file_ids=image_file_ids,
+                                session_id=session_id,
+                            )
+                    else:
+                        raise RuntimeError("OpenAI helper does not support multi-image vision requests")
+
+                    if is_direct_result(interpretation):
+                        await self._handle_direct_result(update, interpretation, session_id=session_id)
+                        await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
+                        return
+
+                    await self._send_markdown_or_plain(update, interpretation)
+                except Exception as e:
+                    logger.error("Vision media group interpretation failed error=%s", log_exception_shape(e))
+                    await update.effective_message.reply_text(
+                        message_thread_id=get_thread_id(update),
+                        reply_to_message_id=get_reply_to_message_id(self.config, update),
+                        text=f"{localized_text('vision_fail', bot_language)}: {str(e)}"
+                    )
+                await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
+
+            busy_status = self._build_busy_status(update, context, chat_id, user_id, session_id)
+            # Why: параллельный текстовый prompt по этому же conversation_key пишет в
+            # self.openai.conversations под conversation_lock (process_message, :3943-3944);
+            # альбом должен брать тот же замок, иначе гонка по истории разговора.
+            conversation_lock = await self._get_conversation_lock(conversation_key)
+            try:
+                async with conversation_lock:
+                    try:
+                        await busy_status.start()
+                        await _execute()
+                    finally:
+                        await busy_status.stop()
+            finally:
+                await self._flush_steering_to_buffer(chat_id)
         finally:
-            await self._flush_steering_to_buffer(chat_id)
+            self._forget_inflight_session(conversation_key, session_id)
 
     async def vision(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         """
@@ -2254,17 +2268,26 @@ class ChatGPTTelegramBot(
         conversation_key = get_conversation_key(update)
         user_id = message.from_user.id
         prompt = message.caption
-        session_id = await self._ensure_active_session_id(conversation_key)
-        
         logger.info(f"Vision handler called for chat_id: {chat_id}, user_id: {user_id}")
 
         # Cleanup old images first
         await self._db_call("cleanup_old_images")
 
         if getattr(message, "media_group_id", None):
+            if is_group_chat(update) and self.config.get('ignore_group_vision', False):
+                return
+            session_id = await self._pinned_session_id(conversation_key, None)
             await self._queue_vision_media_group(update, context, session_id)
             return
 
+        if is_group_chat(update):
+            trigger = self.config.get('group_trigger_keyword', '')
+            if self.config.get('ignore_group_vision', False) or (
+                trigger and not (prompt or '').lower().startswith(trigger.lower())
+            ):
+                return
+
+        session_id = await self._ensure_active_session_id(conversation_key)
         prompt = self._normalize_vision_prompt([{
             "caption": prompt,
             "is_forwarded": self._is_forwarded_message(message),
@@ -2318,17 +2341,6 @@ class ChatGPTTelegramBot(
 
         # Only proceed with vision if there's a caption or it's a valid vision request
         if prompt or (is_group_chat(update) and not self.config['ignore_group_vision']):
-            if is_group_chat(update):
-                if self.config['ignore_group_vision']:
-                    logger.info('Vision coming from group chat, ignoring...')
-                    return
-                else:
-                    trigger_keyword = self.config['group_trigger_keyword']
-                    if (prompt is None and trigger_keyword != '') or \
-                            (prompt is not None and not prompt.lower().startswith(trigger_keyword.lower())):
-                        logger.info('Vision coming from group chat with wrong keyword, ignoring...')
-                        return
-
             if image is None:
                 logger.warning("Vision handler received no supported image attachment")
                 return
@@ -2449,6 +2461,15 @@ class ChatGPTTelegramBot(
                         if outcome.direct_result is not None:
                             return
                         total_tokens = outcome.total_tokens
+                        if outcome.final_text and not outcome.delivered:
+                            logger.warning("Vision stream response could not be delivered")
+                            await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
+                            await message.reply_text(
+                                message_thread_id=get_thread_id(update),
+                                reply_to_message_id=get_reply_to_message_id(self.config, update),
+                                text=localized_text('stream_delivery_failed', bot_language),
+                            )
+                            return
 
                     else:
 
@@ -2522,6 +2543,12 @@ class ChatGPTTelegramBot(
                 await self._flush_steering_to_buffer(chat_id)
         else:
             # If no caption, cache image in session files and acknowledge receipt
+            if not session_file_entry:
+                await message.reply_text(
+                    message_thread_id=get_thread_id(update),
+                    text=localized_text("error", self.config["bot_language"]),
+                )
+                return
             if session_file_entry and session_id and image is not None:
                 await self._download_to_session_cache(
                     context,
@@ -2532,7 +2559,9 @@ class ChatGPTTelegramBot(
                 )
             await message.reply_text(
                 message_thread_id=get_thread_id(update),
-                text=localized_text('image_received', self.config['bot_language'])
+                text=await self._file_received_text(conversation_key, session_id, [
+                    (image_file_name, session_file_entry)
+                ])
             )
 
     async def handle_document(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2569,54 +2598,58 @@ class ChatGPTTelegramBot(
         mime_type = getattr(document, "mime_type", None)
         file_size = getattr(document, "file_size", None)
 
-        entry = await self._register_session_file_best_effort(
-            session_id=session_id,
-            chat_id=chat_id,
-            user_id=user_id,
-            kind="document",
-            origin="user_upload",
-            telegram_file_id=document.file_id,
-            telegram_message_id=message.message_id,
-            file_name=file_name,
-            mime_type=mime_type,
-            size_bytes=file_size,
-        )
-
-        if entry and session_id:
-            short_id = entry["short_id"]
-            await self._download_to_session_cache(
-                context,
-                session_id,
-                short_id,
-                document.file_id,
-                file_name,
+        self._remember_inflight_session(conversation_key, session_id)
+        try:
+            entry = await self._register_session_file_best_effort(
+                session_id=session_id,
+                chat_id=chat_id,
+                user_id=user_id,
+                kind="document",
+                origin="user_upload",
+                telegram_file_id=document.file_id,
+                telegram_message_id=message.message_id,
+                file_name=file_name,
+                mime_type=mime_type,
+                size_bytes=file_size,
             )
-        else:
-            short_id = None
 
-        if not caption:
-            if short_id is None:
-                logger.warning(
-                    "Document registration failed for chat_id=%s file_name=%s; skipping acknowledgment",
-                    chat_id,
+            if entry and session_id:
+                short_id = entry["short_id"]
+                await self._download_to_session_cache(
+                    context,
+                    session_id,
+                    short_id,
+                    document.file_id,
                     file_name,
+                )
+            else:
+                short_id = None
+
+            if not caption:
+                if short_id is None:
+                    logger.warning(
+                        "Document registration failed for chat_id=%s file_name=%s; skipping acknowledgment",
+                        chat_id,
+                        file_name,
+                    )
+                    await message.reply_text(
+                        message_thread_id=get_thread_id(update),
+                        text=localized_text("error", self.config["bot_language"]),
+                    )
+                    return
+                text = await self._file_received_text(
+                    conversation_key, session_id, [(file_name, entry)]
                 )
                 await message.reply_text(
                     message_thread_id=get_thread_id(update),
-                    text=localized_text("error", self.config["bot_language"]),
+                    text=text,
                 )
                 return
-            text = localized_text("document_received", self.config["bot_language"]).format(
-                file_name=file_name,
-                short_id=short_id,
-            )
-            await message.reply_text(
-                message_thread_id=get_thread_id(update),
-                text=text,
-            )
-            return
 
-        await self.process_message(caption, update, context, session_id=session_id)
+            await self.process_message(caption, update, context, session_id=session_id)
+
+        finally:
+            self._forget_inflight_session(conversation_key, session_id)
 
     def _should_use_steering_router(self) -> bool:
         if "steering_router_enabled" in self.config:
@@ -2902,7 +2935,7 @@ class ChatGPTTelegramBot(
                         reply_to_message_id=message_id,
                         text=localized_text('side_task_started', self.config['bot_language']),
                         reply_markup=InlineKeyboardMarkup(
-                            [[InlineKeyboardButton(text="⏹️ Стоп", callback_data=f"stop_turn:{turn_id}")]]
+                            [[InlineKeyboardButton(text=localized_text("stop_button", self.config["bot_language"]), callback_data=f"stop_turn:{turn_id}")]]
                         ),
                     )
                 except Exception as exc:
@@ -3349,6 +3382,12 @@ class ChatGPTTelegramBot(
             if callable(on_turn_start):
                 on_turn_start()
 
+            def _bind_session(session_id):
+                nonlocal pinned_session_id
+                pinned_session_id = session_id
+                self._remember_inflight_session(conversation_key, session_id)
+                activity.callback(self._forget_inflight_session, conversation_key, session_id)
+
             async def _run_locked(
                 turn_prompt,
                 turn_update,
@@ -3374,6 +3413,7 @@ class ChatGPTTelegramBot(
                             turn_context,
                             request_started_at=turn_started_at,
                             session_id=pinned_session_id,
+                            bind_session=_bind_session,
                             conversation_state_key=conversation_state_key,
                             skip_group_trigger_check=skip_group_trigger_check,
                         )
@@ -3386,6 +3426,7 @@ class ChatGPTTelegramBot(
                             turn_context,
                             request_started_at=turn_started_at,
                             session_id=pinned_session_id,
+                            bind_session=_bind_session,
                             conversation_state_key=conversation_state_key,
                             skip_group_trigger_check=skip_group_trigger_check,
                         )
@@ -3395,6 +3436,7 @@ class ChatGPTTelegramBot(
                     turn_context,
                     request_started_at=turn_started_at,
                     session_id=pinned_session_id,
+                    bind_session=_bind_session,
                     conversation_state_key=conversation_state_key,
                     skip_group_trigger_check=skip_group_trigger_check,
                 )
@@ -3546,6 +3588,7 @@ class ChatGPTTelegramBot(
         context: ContextTypes.DEFAULT_TYPE,
         request_started_at: float | None = None,
         session_id: str | None = None,
+        bind_session=None,
         conversation_state_key=None,
         skip_group_trigger_check: bool = False,
     ):
@@ -3561,20 +3604,13 @@ class ChatGPTTelegramBot(
         user_id = message.from_user.id
         message_id = message.message_id
         request_id = f"{chat_id}_{message_id}"
-        session_id = await self._pinned_session_id(conversation_key, session_id)
+        if bind_session is None:
+            session_id = await self._pinned_session_id(conversation_key, session_id)
         request_started_at = (
             request_started_at
             if request_started_at is not None
             else self._message_timestamp(update)
         )
-        request_context = RequestContext(
-            chat_id=chat_id,
-            user_id=user_id,
-            message_id=message_id,
-            session_id=session_id,
-            request_id=request_id,
-        )
-            
         logger.info(
             f'New message received from user {message.from_user.name} (id: {message.from_user.id})')
 
@@ -3601,7 +3637,6 @@ class ChatGPTTelegramBot(
                     logger.warning('Message does not start with trigger keyword, ignoring...')
                     return
 
-        self.last_message[(conversation_key, user_id, session_id)] = prompt
         await self._ensure_usage_tracker(user_id, message.from_user.name)
 
         if await self._try_handle_plugin_prompt(
@@ -3611,8 +3646,19 @@ class ChatGPTTelegramBot(
             request_started_at=request_started_at,
             session_id=session_id,
         ):
+            self.last_message[(conversation_key, user_id, session_id)] = prompt
             return
 
+        if not session_id:
+            session_id = await self._ensure_active_session_id(conversation_key)
+            if session_id and bind_session is not None:
+                bind_session(session_id)
+        request_context = RequestContext(
+            chat_id=chat_id, user_id=user_id, message_id=message_id,
+            session_id=session_id, request_id=request_id,
+        )
+
+        self.last_message[(conversation_key, user_id, session_id)] = prompt
         replied_file_context = None
         suppressed_stream = None
         assistant_response_text = None
@@ -4436,6 +4482,12 @@ class ChatGPTTelegramBot(
                     self.usage, self.config, user_id, total_tokens, model=model,
                     prompt_tokens=getattr(usage, 'prompt_tokens', None),
                     completion_tokens=getattr(usage, 'completion_tokens', None),
+                )
+            if self.config.get('stream') and outcome.final_text and not outcome.delivered:
+                logger.warning("Inline stream response could not be delivered")
+                await edit_message_with_retry(
+                    context, chat_id=None, message_id=inline_message_id,
+                    text=render(localized_text('stream_delivery_failed', bot_language)), markdown=False, is_inline=True,
                 )
             if not self.config.get('stream'):
                 answer = completion.choices[0].message.content or ''

@@ -1793,3 +1793,16 @@ def test_session_replacement_rejects_changed_active_session(db):
     assert {s["session_id"] for s in db.list_user_sessions(1002)} == {old, other}
     with pytest.raises(SessionCandidateChanged):
         db.create_session(1002, max_sessions=3, expected_active_session_id=None)
+
+@pytest.mark.asyncio
+async def test_parallel_user_settings_updates_keep_both_values(db):
+    await asyncio.gather(
+        db.update_user_settings_async(123, lambda settings: settings.update({"language": "ru"})),
+        db.update_user_settings_async(123, lambda settings: settings.update({"tts_voice": "nova"})),
+    )
+    assert db.get_user_settings(123) == {"language": "ru", "tts_voice": "nova"}
+
+
+async def test_rejected_settings_change_does_not_create_empty_settings(db):
+    assert await db.update_user_settings_async(123, lambda settings: False) is False
+    assert db.get_user_settings(123) is None

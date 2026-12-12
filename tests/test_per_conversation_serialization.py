@@ -535,3 +535,23 @@ async def test_inline_callback_is_independent_of_private_process_message(monkeyp
     assert openai.chat_completion.await_args.kwargs["messages"] == [{"role": "user", "content": "inline question"}]
     assert "isolated answer" in inline_context.bot.edit_message_text.await_args.kwargs["text"]
     assert db.overlaps == []
+
+
+@pytest.mark.asyncio
+async def test_first_text_binds_active_turn_and_protects_session(monkeypatch):
+    bot, db, openai = _make_bot()
+    db.active_session_id = None
+    db.create_session_result = "first-session"
+    openai.parallel_start = asyncio.Event()
+    monkeypatch.setattr("bot.telegram_bot.wrap_with_indicator", _run_without_indicator)
+    update = FakeUpdate(FakeMessage(chat_id=1234, user_id=42, message_id=23, text="hello"))
+    task = asyncio.create_task(bot.process_message("hello", update, _make_context()))
+    try:
+        await asyncio.wait_for(openai.started.wait(), timeout=5)
+        _, turn = bot._find_active_turn_for_chat(1234)
+        assert turn["session_id"] == "first-session"
+        assert "first-session" in bot._protected_session_ids(42)
+    finally:
+        openai.parallel_start.set()
+        await task
+    assert "first-session" not in bot._protected_session_ids(42)

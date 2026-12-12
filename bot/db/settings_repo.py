@@ -33,6 +33,22 @@ class SettingsRepositoryMixin:
             logger.error(f"Error saving user settings: {e}", exc_info=True)
             raise
 
+    def update_user_settings(self, user_id: int, update) -> Any:
+        with self.transaction() as conn:
+            row = conn.execute("SELECT settings FROM user_settings WHERE user_id = ?", (user_id,)).fetchone()
+            current = json.loads(row[0]) if row else {}
+            settings = current.copy() if isinstance(current, dict) else {}
+            result = update(settings)
+            if settings == current:
+                return result
+            conn.execute("""INSERT INTO user_settings (user_id, settings) VALUES (?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET settings = excluded.settings,
+                updated_at = CURRENT_TIMESTAMP""", (user_id, json.dumps(settings, ensure_ascii=False)))
+            return result
+
+    async def update_user_settings_async(self, user_id: int, update) -> Any:
+        return await self._run_db_method("update_user_settings", user_id, update)
+
     def get_user_settings(self, user_id: int) -> Optional[Dict[str, Any]]:
         """Получение пользовательских настроек"""
         try:

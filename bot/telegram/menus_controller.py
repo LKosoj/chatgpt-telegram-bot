@@ -134,11 +134,7 @@ class TelegramMenusMixin:
                 await query.answer()
                 return
             new_language = normalize_language(parts[2])
-            settings = await self._db_call("get_user_settings", user_id) or {}
-            if not isinstance(settings, dict):
-                settings = {}
-            settings[USER_LANGUAGE_SETTING] = new_language
-            await self._db_call("save_user_settings", user_id, settings)
+            await self._db_call("update_user_settings", user_id, lambda settings: settings.update({USER_LANGUAGE_SETTING: new_language}))
             self._user_language_cache[user_id] = new_language
             set_current_language(new_language)
             await query.answer(localized_text("settings_language_saved", self.config["bot_language"]))
@@ -394,8 +390,9 @@ class TelegramMenusMixin:
                 global_index = start + index + offset
                 prefix = "✓ " if item == current_value else ""
                 callback_data = f"settings:{set_action}:{page}:{global_index}"
-                if voice_model is not None:
-                    token = hashlib.sha256(f"{voice_model}\0{item}".encode()).hexdigest()[:16]
+                if voice_model is not None or set_action == "tts_model_set":
+                    value = f"{voice_model}\0{item}" if voice_model is not None else item
+                    token = hashlib.sha256(value.encode()).hexdigest()[:16]
                     callback_data += f":{token}"
                 row.append(
                     InlineKeyboardButton(
@@ -513,17 +510,18 @@ class TelegramMenusMixin:
         page = self._settings_page(parts)
         index = self._settings_index(parts)
         models = await self.openai.get_available_tts_models()
-        if index is None or index >= len(models):
-            await query.answer()
+        token = hashlib.sha256(models[index].encode()).hexdigest()[:16] if index is not None and index < len(models) else None
+        if token is None or len(parts) != 5 or parts[4] != token:
+            await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             await self._show_tts_model_settings(query, page, user_id)
             return
         voices = await self.openai.get_available_tts_voices(models[index])
-        current_voice = await self.openai.get_user_tts_voice_async(user_id)
-        settings = await self._settings_for_user_async(user_id)
-        settings[USER_TTS_MODEL_SETTING] = models[index]
-        if voices and current_voice not in voices:
-            settings[USER_TTS_VOICE_SETTING] = voices[0]
-        await self._db_call("save_user_settings", user_id, settings)
+        def update(settings):
+            settings[USER_TTS_MODEL_SETTING] = models[index]
+            current_voice = str(settings.get(USER_TTS_VOICE_SETTING) or "").strip() or str(self.openai.config["tts_voice"]).lower()
+            if voices and current_voice not in voices:
+                settings[USER_TTS_VOICE_SETTING] = voices[0]
+        await self._db_call("update_user_settings", user_id, update)
         await query.answer(localized_text("settings_tts_model_saved", self.config["bot_language"]))
         await query.edit_message_text(
             text=await self._settings_text_async(bot_language, user_id),
@@ -557,14 +555,16 @@ class TelegramMenusMixin:
         model = await self.openai.get_user_tts_model_async(user_id)
         voices = await self.openai.get_available_tts_voices(model)
         token = hashlib.sha256(f"{model}\0{voices[index]}".encode()).hexdigest()[:16] if index is not None and index < len(voices) else None
-        settings = await self._settings_for_user_async(user_id)
-        current_model = settings.get(USER_TTS_MODEL_SETTING) or self.openai.config["tts_model"]
-        if current_model != model or token is None or len(parts) != 5 or parts[4] != token:
-            await query.answer()
+        def update(settings):
+            current_model = settings.get(USER_TTS_MODEL_SETTING) or self.openai.config["tts_model"]
+            if current_model != model or token is None or len(parts) != 5 or parts[4] != token:
+                return False
+            settings[USER_TTS_VOICE_SETTING] = voices[index]
+            return True
+        if not await self._db_call("update_user_settings", user_id, update):
+            await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             await self._show_tts_voice_settings(query, page, user_id)
             return
-        settings[USER_TTS_VOICE_SETTING] = voices[index]
-        await self._db_call("save_user_settings", user_id, settings)
         await query.answer(localized_text("settings_tts_voice_saved", self.config["bot_language"]))
         await query.edit_message_text(
             text=await self._settings_text_async(bot_language, user_id),
@@ -864,14 +864,14 @@ class TelegramMenusMixin:
         if item is None:
             await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             return
-        settings = await self._settings_for_user_async(user_id)
-        disabled = item not in set(normalize_string_list(settings.get(USER_DISABLED_PLUGINS_SETTING)))
-        set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, item, disabled)
-        # Старые имена плагина в меню не видны — снимаем их, иначе они не выключаются никогда
         plugin = (getattr(self.openai.plugin_manager, "plugins", None) or {}).get(item)
-        for legacy_id in getattr(plugin, "legacy_plugin_ids", ()):
-            set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, legacy_id, False)
-        await self._db_call("save_user_settings", user_id, settings)
+        def update(settings):
+            disabled = item not in set(normalize_string_list(settings.get(USER_DISABLED_PLUGINS_SETTING)))
+            set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, item, disabled)
+            for legacy_id in getattr(plugin, "legacy_plugin_ids", ()):
+                set_disabled_value(settings, USER_DISABLED_PLUGINS_SETTING, legacy_id, False)
+            return disabled
+        disabled = await self._db_call("update_user_settings", user_id, update)
         await query.answer(
             localized_text(
                 "settings_plugin_disabled" if disabled else "settings_plugin_enabled",
@@ -893,10 +893,11 @@ class TelegramMenusMixin:
         if item is None:
             await query.answer(localized_text("settings_item_stale", self.config["bot_language"]), show_alert=True)
             return
-        settings = await self._settings_for_user_async(user_id)
-        disabled = item not in set(normalize_string_list(settings.get(USER_DISABLED_SKILLS_SETTING)))
-        set_disabled_value(settings, USER_DISABLED_SKILLS_SETTING, item, disabled)
-        await self._db_call("save_user_settings", user_id, settings)
+        def update(settings):
+            disabled = item not in set(normalize_string_list(settings.get(USER_DISABLED_SKILLS_SETTING)))
+            set_disabled_value(settings, USER_DISABLED_SKILLS_SETTING, item, disabled)
+            return disabled
+        disabled = await self._db_call("update_user_settings", user_id, update)
         await query.answer(
             localized_text(
                 "settings_skill_disabled" if disabled else "settings_skill_enabled",

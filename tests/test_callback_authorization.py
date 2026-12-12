@@ -158,6 +158,14 @@ def _make_db():
     db.export_sessions_to_yaml_async = AsyncMock(side_effect=lambda *args, **kwargs: db.export_sessions_to_yaml(*args, **kwargs))
     db.get_user_settings_async = AsyncMock(side_effect=lambda *args, **kwargs: db.get_user_settings(*args, **kwargs))
     db.save_user_settings_async = AsyncMock(side_effect=lambda *args, **kwargs: db.save_user_settings(*args, **kwargs))
+    async def update_settings(user_id, update):
+        settings = dict(db.get_user_settings(user_id) or {})
+        old = dict(settings)
+        result = update(settings)
+        if settings != old:
+            db.save_user_settings(user_id, settings)
+        return result
+    db.update_user_settings_async = AsyncMock(side_effect=update_settings)
     db.save_user_model_async = AsyncMock(side_effect=lambda *args, **kwargs: db.save_user_model(*args, **kwargs))
     db.save_conversation_context_async = AsyncMock(
         side_effect=lambda *args, **kwargs: db.save_conversation_context(*args, **kwargs)
@@ -812,11 +820,19 @@ async def test_settings_language_selection_saves_user_language():
     assert "Настройки" in text
 
 
+def _tts_model_button(bot):
+    menu = bot._build_option_settings_menu(
+        ["tts-a", "tts-b"], page=0, current_value="tts-a",
+        page_action="tts_model_page", set_action="tts_model_set",
+    )
+    return menu.inline_keyboard[0][1].callback_data
+
+
 @pytest.mark.asyncio
 async def test_settings_tts_model_selection_saves_user_model():
     bot = _make_bot(allowed_user_ids="*")
     bot.db.get_user_settings.return_value = {}
-    update = FakeCallbackUpdate("settings:tts_model_set:0:1", user_id=999)
+    update = FakeCallbackUpdate(_tts_model_button(bot), user_id=999)
 
     await bot.handle_settings_callback(update, _make_context())
 
@@ -1096,7 +1112,7 @@ async def test_tts_model_selects_compatible_voice(voices, expected):
     bot = _make_bot(allowed_user_ids="*")
     bot.db.get_user_settings.return_value = {}
     bot.openai.get_available_tts_voices = AsyncMock(return_value=voices)
-    update = FakeCallbackUpdate("settings:tts_model_set:0:1", user_id=999)
+    update = FakeCallbackUpdate(_tts_model_button(bot), user_id=999)
     await bot.handle_settings_callback(update, _make_context())
     bot.db.save_user_settings.assert_called_with(999, expected)
 
@@ -1246,3 +1262,25 @@ async def test_voice_button_does_not_save_if_model_changes_while_loading_voices(
     await bot.handle_settings_callback(update, _make_context())
     bot.db.save_user_settings.assert_not_called()
     assert update.callback_query.edit_message_text.await_args.kwargs["reply_markup"].inline_keyboard[0][0].text == "new"
+
+@pytest.mark.asyncio
+async def test_tts_stale_model_button_warns_and_refreshes():
+    bot = _make_bot(allowed_user_ids="*")
+    update = FakeCallbackUpdate(_tts_model_button(bot), user_id=999)
+    bot.openai.get_available_tts_models.return_value = ["tts-b", "tts-a"]
+    await bot.handle_settings_callback(update, _make_context())
+    bot.db.save_user_settings.assert_not_called()
+    update.callback_query.answer.assert_awaited_with(localized_text("settings_item_stale", "en"), show_alert=True)
+    assert update.callback_query.edit_message_text.await_args is not None
+
+@pytest.mark.asyncio
+async def test_auto_language_does_not_replace_newer_cached_selection():
+    bot = _make_bot(allowed_user_ids="*")
+    bot.config["bot_language"] = "auto"
+    update = FakeCallbackUpdate("settings:root", user_id=999, language_code="de-DE")
+    async def concurrent_update(user_id, change):
+        bot._user_language_cache[user_id] = "ru"
+        return change({})
+    bot.db.update_user_settings_async = AsyncMock(side_effect=concurrent_update)
+    assert await bot._get_user_language_async(update) == "ru"
+    assert bot._user_language_cache[999] == "ru"

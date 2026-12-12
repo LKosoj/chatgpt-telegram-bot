@@ -330,7 +330,7 @@ class AgentCronPlugin(Plugin):
         args_text = "" if update.callback_query else message_text(message).strip()
         if not args_text or args_text == "list":
             jobs = await self._list_jobs(chat_id, user_id)
-            text = await self._format_jobs(chat_id, user_id)
+            text = await self._format_jobs(chat_id, user_id, jobs=jobs)
             markup = self._build_cron_keyboard(jobs)
             await message.reply_text(text, reply_markup=markup)
             return
@@ -365,14 +365,16 @@ class AgentCronPlugin(Plugin):
 
         await message.reply_text(self._usage(), parse_mode="Markdown")
 
-    def _build_cron_keyboard(self, jobs: List[Dict[str, Any]]) -> InlineKeyboardMarkup:
+    def _build_cron_keyboard(self, jobs: List[Dict[str, Any]], page: int = 0) -> InlineKeyboardMarkup:
         rows: List[List[InlineKeyboardButton]] = []
         pause_label = self._t("cron_ui_btn_pause", "⏸️ Pause")
         resume_label = self._t("cron_ui_btn_resume", "▶️ Resume")
         run_label = self._t("cron_ui_btn_run", "⚡ Run")
         delete_label = self._t("cron_ui_btn_delete", "🗑 Delete")
-        for idx, job in enumerate(jobs[:10], start=1):
-            job_id = str(job["id"])
+        page = min(max(0, page), max(0, (len(jobs) - 1) // 10))
+        page_suffix = f":{page}" if page else ""
+        for idx, job in enumerate(jobs[page * 10:page * 10 + 10], start=page * 10 + 1):
+            job_id = str(job["id"]) + page_suffix
             if self._is_completed_once(job):
                 toggle_btn = None
             elif job.get("paused"):
@@ -389,9 +391,16 @@ class AgentCronPlugin(Plugin):
                 InlineKeyboardButton(run_label if toggle_btn else f"{idx}. {run_label}", callback_data=f"cron_ui:run:{job_id}"),
                 InlineKeyboardButton(delete_label, callback_data=f"cron_ui:delete:{job_id}"),
             ])
+        nav = []
+        if page:
+            nav.append(InlineKeyboardButton("⬅️", callback_data=f"cron_ui:page:{page - 1}"))
+        if (page + 1) * 10 < len(jobs):
+            nav.append(InlineKeyboardButton("➡️", callback_data=f"cron_ui:page:{page + 1}"))
+        if nav:
+            rows.append(nav)
         rows.append([
             InlineKeyboardButton(self._t("cron_ui_add", "➕ Add"), callback_data="cron_ui:add_menu"),
-            InlineKeyboardButton(self._t("cron_ui_btn_refresh", "🔄 Refresh"), callback_data="cron_ui:refresh"),
+            InlineKeyboardButton(self._t("cron_ui_btn_refresh", "🔄 Refresh"), callback_data=f"cron_ui:page:{page}" if page else "cron_ui:refresh"),
         ])
         return InlineKeyboardMarkup(rows)
 
@@ -486,19 +495,22 @@ class AgentCronPlugin(Plugin):
             await self._safe_edit_message_text(query, schedule, reply_markup=InlineKeyboardMarkup([[cancel]]))
             return
 
-        if action in {"refresh", "cancel"}:
+        if action in {"refresh", "cancel", "page"}:
             self._pending_cron_add.pop((chat_id, user_id), None)
             try:
                 await query.answer()
             except TelegramError:
                 pass
             jobs = await self._list_jobs(chat_id, user_id)
-            text = await self._format_jobs(chat_id, user_id)
-            await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs))
+            page = int(target) if action == "page" and target.isdigit() else 0
+            page = min(page, max(0, (len(jobs) - 1) // 10))
+            text = await self._format_jobs(chat_id, user_id, page=page, jobs=jobs)
+            await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs, page))
             return
 
         if action in {"pause", "resume", "run", "delete"}:
-            job_id = target.strip()
+            job_id, _, page_text = target.strip().partition(":")
+            page = int(page_text) if page_text.isdigit() else 0
             if not job_id or self.db_handle is None:
                 try:
                     await query.answer(self._t("cron_ui_not_found", "Cron job not found."), show_alert=True)
@@ -573,8 +585,9 @@ class AgentCronPlugin(Plugin):
             if tasks_dashboard_refresh_callback(query):
                 return True
             jobs = await self._list_jobs(chat_id, user_id)
-            text = await self._format_jobs(chat_id, user_id)
-            await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs))
+            page = min(page, max(0, (len(jobs) - 1) // 10))
+            text = await self._format_jobs(chat_id, user_id, page=page, jobs=jobs)
+            await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs, page))
             return
 
         try:
@@ -824,7 +837,8 @@ class AgentCronPlugin(Plugin):
                 return
             job = live
             job["status"] = "failed"
-            job["last_error"] = str(exc)
+            job["last_error"] = f"{type(exc).__name__}: {exc}"
+            job["last_finished_at"] = datetime.now().isoformat(timespec="microseconds")
             if not manual:
                 self._advance_job(job)
             await self._finish_job(job)
@@ -832,7 +846,7 @@ class AgentCronPlugin(Plugin):
                 await send_text_chunks(
                     bot,
                     chat_id=int(job["chat_id"]),
-                    text=self._t("cron_run_failed", "Cron job `{job_id}` failed: {error}", job_id=job_id, error=exc),
+                    text=self._t("cron_run_failed", "Cron job `{job_id}` failed: {error}", job_id=job_id, error=self._error_reason(job)),
                     reply_to_message_id=job.get("reply_to_message_id"),
                     message_thread_id=job.get("message_thread_id"),
                     config=getattr(locals().get("helper"), "config", None),
@@ -1076,7 +1090,7 @@ class AgentCronPlugin(Plugin):
             )
         return items
 
-    async def _list_jobs(self, chat_id: int, user_id: int, *, limit: int = 20) -> List[Dict[str, Any]]:
+    async def _list_jobs(self, chat_id: int, user_id: int, *, limit: int = -1) -> List[Dict[str, Any]]:
         if self.db_handle is None:
             return []
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
@@ -1089,12 +1103,14 @@ class AgentCronPlugin(Plugin):
             (scope, user_id, limit),
         )
 
-    async def _format_jobs(self, chat_id: int, user_id: int) -> str:
-        jobs = await self._list_jobs(chat_id, user_id)
+    async def _format_jobs(self, chat_id: int, user_id: int, *, page: int = 0, jobs=None) -> str:
+        if jobs is None:
+            jobs = await self._list_jobs(chat_id, user_id)
+        page = min(max(0, page), max(0, (len(jobs) - 1) // 10))
         if not jobs:
             return self._usage()
         lines = [self._t("cron_ui_title", "Agent cron jobs:")]
-        for idx, job in enumerate(jobs, start=1):
+        for idx, job in enumerate(jobs[page * 10:page * 10 + 10], start=page * 10 + 1):
             prompt = str(job.get("prompt") or "").replace("\n", " ")
             if len(prompt) > 70:
                 prompt = prompt[:67] + "..."
@@ -1102,7 +1118,25 @@ class AgentCronPlugin(Plugin):
             icon = "⏸️" if is_paused else "▶️"
             state = self._status_text(job, self.get_bot_language())
             lines.append(f"{idx}. {icon} `{job['id']}` {state}; {self._t('cron_next', 'next')}: {self._format_next_run(job.get('next_run_at'), self.get_bot_language())}; {prompt}")
+            status = str(job.get("status") or "")
+            if status in {"failed", "delivery_failed", "delivery_partial", "skipped_budget"}:
+                reason = self._error_reason(job)
+                when = self._format_next_run(job.get("last_finished_at"), self.get_bot_language())
+                lines.append(f"   {self._t('cron_ui_error_time', 'Error time')}: {when}; {reason}")
         return "\n".join(lines)
+
+    def _error_reason(self, job: Dict[str, Any]) -> str:
+        status = str(job.get("status") or "")
+        error = str(job.get("last_error") or "").lower()
+        if status == "skipped_budget":
+            return self._t("cron_ui_error_budget", "Budget exhausted")
+        if status in {"delivery_failed", "delivery_partial"}:
+            return self._t("cron_ui_error_delivery", "Could not deliver the reply")
+        if "timeout" in error or "timed out" in error:
+            return self._t("cron_ui_error_timeout", "Request timed out")
+        if any(value in error for value in ("connection", "unavailable", "503", "502", "504")):
+            return self._t("cron_ui_error_unavailable", "Service unavailable")
+        return self._t("cron_ui_error_generic", "Task failed")
 
     def _status_text(self, job: Dict[str, Any], language: str) -> str:
         status = self._status_key(job)

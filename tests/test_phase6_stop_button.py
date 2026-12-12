@@ -267,8 +267,10 @@ async def test_handle_stop_turn_callback_allows_admin():
 
 
 @pytest.mark.asyncio
-async def test_handle_stop_turn_callback_handles_already_finished_turn():
+@pytest.mark.parametrize("language, notice", [("ru", "Выполнение уже завершено."), ("de", "Die Ausführung ist bereits beendet.")])
+async def test_handle_stop_turn_callback_handles_already_finished_turn(language, notice):
     bot = _make_bot_stub()
+    bot.config["bot_language"] = language
     query = SimpleNamespace(
         data="stop_turn:nonexistent",
         from_user=SimpleNamespace(id=42),
@@ -285,7 +287,7 @@ async def test_handle_stop_turn_callback_handles_already_finished_turn():
 
     await bot.handle_stop_turn_callback(update, SimpleNamespace())
 
-    query.answer.assert_awaited_once()
+    query.answer.assert_awaited_once_with(notice)
     query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
     query.edit_message_text.assert_not_awaited()
 

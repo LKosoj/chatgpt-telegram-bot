@@ -62,17 +62,16 @@ def log_exception_shape(exc: BaseException) -> str:
 
 def message_text(message: Message) -> str:
     """
-    Returns the text of a message, excluding any bot commands.
+    Returns the text of a message without its initial bot command.
     """
     message_txt = message.text
     if message_txt is None:
         return ''
 
-    for _, text in sorted(message.parse_entities([MessageEntity.BOT_COMMAND]).items(),
-                          key=(lambda item: item[0].offset)):
-        message_txt = message_txt.replace(text, '').strip()
-
-    return message_txt if len(message_txt) > 0 else ''
+    for entity, text in message.parse_entities([MessageEntity.BOT_COMMAND]).items():
+        if entity.offset == 0:
+            return message_txt[len(text):].strip()
+    return message_txt
 
 async def is_user_in_group(update: Update, context: CallbackContext, user_id: int) -> bool:
     """
@@ -154,7 +153,7 @@ class BusyStatusMessage:
         tool_active_provider=None,
         reply_markup: InlineKeyboardMarkup | None = None,
         stop_callback_data: str | None = None,
-        stop_button_text: str = "⏹️ Стоп",
+        stop_button_text: str | None = None,
     ):
         self.update = update
         self.context = context
@@ -168,7 +167,7 @@ class BusyStatusMessage:
             self._reply_markup: InlineKeyboardMarkup | None = reply_markup
         elif stop_callback_data:
             self._reply_markup = InlineKeyboardMarkup(
-                [[InlineKeyboardButton(text=stop_button_text, callback_data=stop_callback_data)]]
+                [[InlineKeyboardButton(text=stop_button_text or localized_text("stop_button", (config or {}).get("bot_language", "en")), callback_data=stop_callback_data)]]
             )
         else:
             self._reply_markup = None

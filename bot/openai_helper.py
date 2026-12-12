@@ -3819,8 +3819,8 @@ class OpenAIHelper:
                     else None
                 )
                 _record_run_end_once("error")
-                if answer:
-                    yield answer, partial_tokens
+                notice = localized_text('stream_interrupted', self.config.get('bot_language', 'en'))
+                yield (answer + "\n\n" + notice if answer else notice), str(partial_tokens or 0)
                 return
             finally:
                 close_stream = getattr(response, "aclose", None)

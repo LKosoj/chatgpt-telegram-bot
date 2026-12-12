@@ -426,3 +426,24 @@ async def test_manual_run_during_due_claim_starts_only_once():
     assert plugin._run_job.await_count == 1
     finish.set()
     await asyncio.gather(*plugin._running_tasks.values())
+
+@pytest.mark.asyncio
+async def test_cron_pages_show_matching_jobs_and_safe_error(cron_db):
+    from bot.utils import compute_scope_key
+    plugin = AgentCronPlugin()
+    plugin.db_handle = DbHandle(cron_db)
+    scope = compute_scope_key(chat_id=1, user_id=1)
+    for number in range(23):
+        _insert_job(cron_db, id=f"job{number:02}", scope=scope, status="failed" if number == 0 else "active",
+                    last_error="timeout secret-token" if number == 0 else None,
+                    last_finished_at="2026-01-02T03:04:00" if number == 0 else None)
+    jobs = await plugin._list_jobs(1, 1)
+    assert len(jobs) == 23
+    text = await plugin._format_jobs(1, 1, page=2, jobs=jobs)
+    keyboard = plugin._build_cron_keyboard(jobs, 2)
+    assert "21." in text and "23." in text
+    assert len(keyboard.inline_keyboard) == 5
+    assert "secret-token" not in text
+    assert "03:04" in text
+    assert "timed out" in text.lower()
+    assert ":2" in keyboard.inline_keyboard[0][0].callback_data

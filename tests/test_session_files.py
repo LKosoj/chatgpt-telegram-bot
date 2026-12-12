@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -261,6 +262,7 @@ async def test_handle_document_without_caption_registers_caches_and_replies(tmp_
 
     reply_mock.assert_awaited_once()
     reply_text = reply_mock.await_args.kwargs["text"]
+    assert session_id in reply_text
     assert "contract.pdf" in reply_text
     assert "F1" in reply_text
     bot.process_message.assert_not_awaited()
@@ -323,6 +325,7 @@ async def test_handle_document_with_caption_forwards_to_process_message(tmp_path
 async def test_vision_single_photo_registers_in_session_files_and_caches(tmp_path, monkeypatch):
     db = _make_db(tmp_path, monkeypatch)
     bot = _make_minimal_bot(db)
+    await db.create_session_async(55, session_name="Фотографии")
 
     img_bytes = _make_png_bytes((0, 128, 255))
     tg_file = SimpleNamespace(download_as_bytearray=AsyncMock(return_value=bytearray(img_bytes)))
@@ -365,6 +368,9 @@ async def test_vision_single_photo_registers_in_session_files_and_caches(tmp_pat
     assert files[0]["telegram_file_id"] == "photo_file_1"
     assert Path(files[0]["local_path"]).read_bytes() == img_bytes
     reply_mock.assert_awaited_once()
+    assert "photo_201.jpg" in reply_mock.await_args.kwargs["text"]
+    assert "Фотографии" in reply_mock.await_args.kwargs["text"]
+    assert "F1" in reply_mock.await_args.kwargs["text"]
 
 
 @pytest.mark.asyncio
@@ -428,6 +434,8 @@ async def test_vision_media_group_3_photos_registers_each_with_own_short_id(tmp_
         assert f["origin"] == "user_upload"
         assert Path(f["local_path"]).read_bytes() == payloads[fid]
     reply_mock.assert_awaited_once()
+    for index in range(1, 4):
+        assert f"F{index} · photo_{300 + index}.jpg" in reply_mock.await_args.kwargs["text"]
 
 
 # ---------------------------------------------------------------------------
@@ -930,3 +938,88 @@ def test_format_caption_with_short_id_prefixes_once():
     assert _format_caption_with_short_id(once, "F3") == once
     mid = _format_caption_with_short_id("см. F3 ниже", "F3")
     assert _match_short_id_from_caption(mid, {"F3": "x"}) == "F3"
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_first_files_share_one_session(tmp_path, monkeypatch):
+    db = _make_db(tmp_path, monkeypatch)
+    bot = _make_minimal_bot(db)
+    sessions = await asyncio.gather(*(bot._ensure_active_session_id(123) for _ in range(10)))
+    assert len(set(sessions)) == 1
+    assert len(await db.list_user_sessions_async(123)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignore,caption", [(True, None), (True, "bot hello"), (False, "wrong")])
+async def test_group_photo_ignored_before_session_or_registration(tmp_path, monkeypatch, ignore, caption):
+    db = _make_db(tmp_path, monkeypatch)
+    bot = _make_minimal_bot(db)
+    bot.config.update(ignore_group_vision=ignore, group_trigger_keyword="bot")
+    message = SimpleNamespace(message_id=1, caption=caption, photo=[SimpleNamespace(file_id="p")],
+        document=None, media_group_id=None, from_user=SimpleNamespace(id=42, name="alice"),
+        reply_text=AsyncMock())
+    update = SimpleNamespace(edited_message=None, message=message, effective_message=message,
+        effective_chat=SimpleNamespace(id=-42, type="group"), effective_user=message.from_user)
+    await bot.vision(update, SimpleNamespace())
+    assert await db.get_active_session_id_async(-42) is None
+    message.reply_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_document_session_is_protected_until_download_error(tmp_path, monkeypatch):
+    from bot.session_activity import protected_session_ids, remember_session, forget_session
+    db = _make_db(tmp_path, monkeypatch)
+    bot = _make_minimal_bot(db)
+    bot._remember_inflight_session = remember_session
+    bot._forget_inflight_session = forget_session
+    message = SimpleNamespace(message_id=1, caption=None, from_user=SimpleNamespace(id=42, name="alice"),
+        document=SimpleNamespace(file_id="d", file_name="a.txt", mime_type="text/plain", file_size=1),
+        reply_text=AsyncMock())
+    update = SimpleNamespace(edited_message=None, message=message, effective_message=message,
+        effective_chat=SimpleNamespace(id=42, type="private"), effective_user=message.from_user)
+    async def fail_download(context, session_id, *args):
+        assert session_id in protected_session_ids(42)
+        raise RuntimeError("download failed")
+    bot._download_to_session_cache = fail_download
+    with pytest.raises(RuntimeError, match="download failed"):
+        await bot.handle_document(update, SimpleNamespace())
+    assert not protected_session_ids(42)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ignore,caption", [(True, "bot hello"), (False, "wrong")])
+async def test_group_album_ignored_before_session_or_registration(tmp_path, monkeypatch, ignore, caption):
+    db = _make_db(tmp_path, monkeypatch)
+    bot = _make_minimal_bot(db)
+    bot.config.update(ignore_group_vision=ignore, group_trigger_keyword="bot")
+    message = SimpleNamespace(message_id=1, caption=caption, from_user=SimpleNamespace(id=42, name="alice"),
+        reply_text=AsyncMock())
+    update = SimpleNamespace(message=message, effective_message=message,
+        effective_chat=SimpleNamespace(id=-42, type="group"), effective_user=message.from_user)
+    item = {"update": update, "context": SimpleNamespace(), "chat_id": -42, "user_id": 42,
+        "message_id": 1, "message_timestamp": 1, "caption": caption, "file_id": "p"}
+    await bot._process_vision_media_group([item])
+    assert await db.get_active_session_id_async(-42) is None
+    message.reply_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_new_album_session_is_protected_until_download_error(tmp_path, monkeypatch):
+    from bot.session_activity import protected_session_ids, remember_session, forget_session
+    db = _make_db(tmp_path, monkeypatch)
+    bot = _make_minimal_bot(db)
+    bot._remember_inflight_session = remember_session
+    bot._forget_inflight_session = forget_session
+    message = SimpleNamespace(message_id=1, caption=None, from_user=SimpleNamespace(id=42, name="alice"),
+        reply_text=AsyncMock(), is_topic_message=False)
+    update = SimpleNamespace(message=message, effective_message=message,
+        effective_chat=SimpleNamespace(id=42, type="private"), effective_user=message.from_user)
+    item = {"update": update, "context": SimpleNamespace(), "chat_id": 42, "user_id": 42,
+        "message_id": 1, "message_timestamp": 1, "caption": None, "file_id": "p", "session_id": None}
+    async def fail_download(context, session_id, *args):
+        assert session_id in protected_session_ids(42)
+        raise RuntimeError("download failed")
+    bot._download_to_session_cache = fail_download
+    with pytest.raises(RuntimeError, match="download failed"):
+        await bot._process_vision_media_group([item])
+    assert not protected_session_ids(42)

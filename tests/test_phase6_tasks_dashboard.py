@@ -513,7 +513,7 @@ async def test_dashboard_can_page_beyond_original_plugin_limits(tmp_path, dashbo
     for plugin in (cron, reminders):
         items = await plugin.contribute_prompt_fragment("tasks_dashboard", payload)
         assert {item.title for item in items} == {str(i) for i in range(26)}
-    assert len(await cron._list_jobs(-100, 42)) == 20
+    assert len(await cron._list_jobs(-100, 42)) == 26
 
 
 def test_dashboard_pages_localize_and_keep_action_numbers():

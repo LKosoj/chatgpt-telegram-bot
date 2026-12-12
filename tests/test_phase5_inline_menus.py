@@ -142,6 +142,31 @@ async def test_cron_no_args_renders_inline_keyboard(tmp_path, cron_db):
 
 
 @pytest.mark.asyncio
+async def test_cron_last_page_delete_returns_to_previous_page(tmp_path, cron_db):
+    plugin = AgentCronPlugin()
+    plugin.initialize(db=DbHandle(cron_db), storage_root=str(tmp_path))
+    for index in range(11):
+        await plugin._create_job(
+            chat_id=100, user_id=42, schedule="daily at 09:00", prompt=f"brief {index}",
+            parsed=plugin._parse_schedule("daily at 09:00"),
+        )
+    jobs = await plugin._list_jobs(100, 42)
+    callbacks = _flatten_callbacks(plugin._build_cron_keyboard(jobs))
+    assert "cron_ui:page:1" in callbacks
+    update = _make_callback_update("cron_ui:page:1")
+    await plugin.handle_cron_callback(update, SimpleNamespace())
+    page = update.callback_query.edit_message_text.await_args
+    assert jobs[10]["id"] in page.args[0]
+    delete = next(cb for cb in _flatten_callbacks(page.kwargs["reply_markup"]) if cb.startswith("cron_ui:delete:"))
+    update = _make_callback_update(delete)
+    await plugin.handle_cron_callback(update, SimpleNamespace())
+    page = update.callback_query.edit_message_text.await_args
+    assert jobs[0]["id"] in page.args[0]
+    assert jobs[10]["id"] not in page.args[0]
+    assert "cron_ui:page:1" not in _flatten_callbacks(page.kwargs["reply_markup"])
+
+
+@pytest.mark.asyncio
 async def test_cron_callbacks_pause_resume_delete_refresh(tmp_path, cron_db):
     plugin = AgentCronPlugin()
     plugin.initialize(db=DbHandle(cron_db), storage_root=str(tmp_path))
