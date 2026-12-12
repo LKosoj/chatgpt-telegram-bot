@@ -1,4 +1,4 @@
-"""Markdown transcript of one session: user text, agent replies, and file links."""
+"""Markdown transcript of one session: user text, agent replies, and file names."""
 
 from __future__ import annotations
 
@@ -36,8 +36,11 @@ def render_session_transcript(
 ) -> str | None:
     """Full dialogue as Markdown. Tool output is omitted. None when there is nothing to save."""
     turns = _dialogue_turns(messages, attachment_label)
-    file_lines = _file_lines(files)
-    if not turns and not file_lines:
+    file_names = [
+        entry["file_name"] for entry in files
+        if isinstance(entry, dict) and isinstance(entry.get("file_name"), str) and entry["file_name"].strip()
+    ]
+    if not turns and not file_names:
         return None
 
     title = _one_line(session_name) or "session"
@@ -49,8 +52,8 @@ def render_session_transcript(
     for role, text in turns:
         heading = user_label if role == "user" else assistant_label
         lines.extend((f"## {heading}", "", text, ""))
-    if file_lines:
-        lines.extend((f"## {files_label}", "", *file_lines, ""))
+    if file_names:
+        lines.extend((f"## {files_label}", "", "\n\n".join(file_names), ""))
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -140,33 +143,6 @@ def _render_part(part: Any, attachment_label: str) -> str:
     if name:
         return name
     return attachment_label
-
-
-def _file_lines(files: list) -> list[str]:
-    lines = []
-    for entry in files:
-        if not isinstance(entry, dict):
-            continue
-        line = _file_markdown(entry)
-        if line:
-            lines.append(line)
-    return lines
-
-
-def _file_markdown(entry: dict) -> str:
-    short_id = _one_line(entry.get("short_id"))
-    name = _one_line(entry.get("file_name"))
-    label_parts = [part for part in (short_id, name) if part]
-    path = entry.get("local_path")
-    target = path.strip() if isinstance(path, str) else ""
-    if target and any(char in target for char in "\r\n>"):
-        target = ""
-    if not label_parts and not target:
-        return ""
-    label = " — ".join(label_parts) or "file"
-    if target:
-        return f"- [{_link_label(label)}](<{target}>)"
-    return f"- {label}"
 
 
 def _http_url(value: Any, depth: int = 0) -> str | None:

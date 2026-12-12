@@ -23,7 +23,7 @@ def _render(messages, files=None, **overrides):
     return render_session_transcript(**params)
 
 
-def test_transcript_keeps_dialogue_and_file_links_without_tool_output():
+def test_transcript_keeps_dialogue_and_original_file_names_without_tool_output():
     long_answer = "answer " + "x" * 400
     text = _render([
         {"role": "system", "content": "secret system"},
@@ -37,15 +37,14 @@ def test_transcript_keeps_dialogue_and_file_links_without_tool_output():
         ]},
         {"role": "assistant", "content": long_answer},
     ], files=[
-        {"short_id": "F1", "file_name": "my notes.pdf", "local_path": "/tmp/my notes.pdf"},
+        {"short_id": "F1", "file_name": "Мои  заметки [1].pdf", "local_path": "/tmp/F1_notes.pdf"},
         {"short_id": "F2", "file_name": "photo.jpg"},
     ])
 
     assert text.startswith("# Notes\n\nCreated: 2026-01-01 10:00:00\n")
     assert "## User\n\nhello\n[Attachment](https://cdn.example/a.png)\n[Attachment]" in text
     assert long_answer in text
-    assert "[F1 — my notes.pdf](</tmp/my notes.pdf>)" in text
-    assert "- F2 — photo.jpg" in text
+    assert text.endswith("## Files\n\nМои  заметки [1].pdf\n\nphoto.jpg\n")
     assert "secret" not in text.lower()
     assert "SECRETBASE64" not in text
     assert "search" not in text
@@ -107,7 +106,7 @@ async def test_markdown_export_sends_dialogue_file_and_removes_temp_copy(tmp_pat
     assert "full user text" in body and "yyy" in body
     assert "full agent text" in body
     assert "tool output must stay out" not in body
-    assert "[F3 — report.md](</data/report.md>)" in body
+    assert body.endswith("## Files\n\nreport.md\n")
     assert sent.kwargs["filename"] == "Notes.md"
     assert "Markdown" in sent.kwargs["caption"]
     assert list((tmp_path / "exports").glob("*.md")) == []
