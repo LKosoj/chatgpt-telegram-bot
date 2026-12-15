@@ -34,3 +34,6 @@ presentation_analysis_*.txt
 .mypy_cache/
 .coverage
 *.instance.lock
+.specstory/
+reference/
+ref/
