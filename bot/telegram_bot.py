@@ -35,6 +35,7 @@ from .utils import is_group_chat, get_thread_id, message_text, wrap_with_indicat
     record_vision_tokens_async, record_tts_request_async, record_transcription_seconds_async, \
     make_usage_tracker, error_handler, \
     is_direct_result, handle_direct_result, send_long_response_as_file, BusyStatusMessage, \
+    is_busy_status_send_suppressed, \
     should_send_text_as_file, render_markdown_message_entities, \
     log_exception_shape, log_json_shape, log_value_shape, try_send_rich_markdown_response
 from .telegram_rich import (
@@ -115,6 +116,29 @@ AudioSegment = None
 WAITING_PROMPT = 1
 DEFAULT_TELEGRAM_BASE_URL = 'http://localhost:8081/bot'
 DEFAULT_CREDITS_API_URL = "https://api.vsegpt.ru/v1/balance"
+
+_OUTGOING_MESSAGE_ENDPOINTS = frozenset({
+    "sendMessage",
+    "sendPhoto",
+    "sendAudio",
+    "sendDocument",
+    "sendVideo",
+    "sendAnimation",
+    "sendVoice",
+    "sendVideoNote",
+    "sendMediaGroup",
+    "sendLocation",
+    "sendVenue",
+    "sendContact",
+    "sendPoll",
+    "sendDice",
+    "sendSticker",
+    "sendInvoice",
+    "forwardMessage",
+    "forwardMessages",
+    "copyMessage",
+    "copyMessages",
+})
 
 def _get_audio_segment_cls():
     global AudioSegment
@@ -306,6 +330,11 @@ class ChatGPTTelegramBot(
 
     async def prepare_user_language(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         set_current_language(await self._get_user_language_async(update))
+        if getattr(update, "message", None) is not None and getattr(update, "effective_chat", None) is not None:
+            self._notify_busy_status_chat_activity(
+                update.effective_chat.id,
+                thread_id=get_thread_id(update),
+            )
 
     def _default_model(self) -> str | None:
         openai_cfg = getattr(getattr(self, "openai", None), "config", None)
@@ -507,6 +536,83 @@ class ChatGPTTelegramBot(
 
         return _provider, 5.0
 
+    @staticmethod
+    def _busy_status_key(chat_id: Any, thread_id: Any = None) -> tuple[int, int | None] | None:
+        if chat_id is None:
+            return None
+        try:
+            norm_chat_id = int(chat_id)
+        except (TypeError, ValueError):
+            return None
+        norm_thread_id: int | None = None
+        if thread_id is not None:
+            try:
+                norm_thread_id = int(thread_id)
+            except (TypeError, ValueError):
+                norm_thread_id = None
+        return (norm_chat_id, norm_thread_id)
+
+    def _register_busy_status(self, chat_id: Any, thread_id: Any, status: BusyStatusMessage) -> None:
+        key = self._busy_status_key(chat_id, thread_id)
+        if key is None:
+            return
+        registry = getattr(self, "_active_busy_statuses", None)
+        if registry is None:
+            registry = {}
+            self._active_busy_statuses = registry
+        bucket = registry.setdefault(key, [])
+        if status not in bucket:
+            bucket.append(status)
+
+    def _unregister_busy_status(self, chat_id: Any, thread_id: Any, status: BusyStatusMessage) -> None:
+        key = self._busy_status_key(chat_id, thread_id)
+        if key is None:
+            return
+        registry = getattr(self, "_active_busy_statuses", None)
+        if not registry:
+            return
+        bucket = registry.get(key)
+        if not bucket:
+            return
+        try:
+            bucket.remove(status)
+        except ValueError:
+            pass
+        if not bucket:
+            registry.pop(key, None)
+
+    def _notify_busy_status_chat_activity(self, chat_id: Any, thread_id: Any = None) -> None:
+        key = self._busy_status_key(chat_id, thread_id)
+        if key is None:
+            return
+        registry = getattr(self, "_active_busy_statuses", None)
+        if not registry:
+            return
+        for status in list(registry.get(key, ())):
+            reposition = getattr(status, "request_reposition", None)
+            if callable(reposition):
+                reposition()
+
+    def _install_busy_status_outgoing_hook(self, bot: Any) -> None:
+        if bot is None or getattr(bot, "_busy_status_hook_installed", False):
+            return
+        original_post = getattr(bot, "_post", None)
+        if not callable(original_post):
+            return
+
+        async def _post_with_busy_status_hook(endpoint: str, data=None, *args, **kwargs):
+            result = await original_post(endpoint, data, *args, **kwargs)
+            if endpoint in _OUTGOING_MESSAGE_ENDPOINTS and not is_busy_status_send_suppressed():
+                payload = data if isinstance(data, dict) else {}
+                self._notify_busy_status_chat_activity(
+                    payload.get("chat_id"),
+                    thread_id=payload.get("message_thread_id"),
+                )
+            return result
+
+        bot._post = _post_with_busy_status_hook
+        bot._busy_status_hook_installed = True
+
     def _build_busy_status(
         self,
         update: Update,
@@ -526,6 +632,7 @@ class ChatGPTTelegramBot(
             buffer_data = getattr(self, "message_buffer", {}).get(chat_id, {})
             return count + len(buffer_data.get("messages", [])) + buffer_data.get("pending_count", 0)
 
+        thread_id = get_thread_id(update)
         return BusyStatusMessage(
             update,
             context,
@@ -537,6 +644,8 @@ class ChatGPTTelegramBot(
             interval=min(plan_interval, 5.0),
             stop_callback_data=stop_callback_data,
             stop_button_text=localized_text("stop_button", self.config["bot_language"]),
+            on_start=lambda status: self._register_busy_status(chat_id, thread_id, status),
+            on_stop=lambda status: self._unregister_busy_status(chat_id, thread_id, status),
         )
 
     def _register_active_turn(
@@ -5216,6 +5325,7 @@ class ChatGPTTelegramBot(
             application = builder.build()
 
             self.application = application
+            self._install_busy_status_outgoing_hook(application.bot)
             self.openai.bot = application.bot
             self._background_tasks = []
             self._plugin_message_handlers_registered = False

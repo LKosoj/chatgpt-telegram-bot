@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 import itertools
 import json
 import logging
@@ -134,6 +135,17 @@ _PLAN_STATUS_ICONS = {
 }
 
 
+_SUPPRESS_BUSY_STATUS_REPOSITION: ContextVar[bool] = ContextVar(
+    "suppress_busy_status_reposition",
+    default=False,
+)
+
+
+def is_busy_status_send_suppressed() -> bool:
+    """Return True while BusyStatusMessage is sending its own status message."""
+    return bool(_SUPPRESS_BUSY_STATUS_REPOSITION.get())
+
+
 class BusyStatusMessage:
     """
     Maintains a temporary progress message for long-running chat responses.
@@ -155,6 +167,9 @@ class BusyStatusMessage:
         reply_markup: InlineKeyboardMarkup | None = None,
         stop_callback_data: str | None = None,
         stop_button_text: str | None = None,
+        repost_debounce: float = 0.4,
+        on_start=None,
+        on_stop=None,
     ):
         self.update = update
         self.context = context
@@ -172,15 +187,47 @@ class BusyStatusMessage:
             )
         else:
             self._reply_markup = None
+        self.repost_debounce = max(0.0, float(repost_debounce))
+        self._on_start = on_start
+        self._on_stop = on_stop
         self.message: Message | None = None
         self._started_at = time.monotonic()
         self._task = None
         self._stopped = False
         self._last_text: str | None = None
+        self._bump_event = asyncio.Event()
+        self._bump_requested_at: float | None = None
+        self._repositioning = False
+        self._registered = False
+
+    def _notify_stopped(self) -> None:
+        if self._registered:
+            self._registered = False
+            if callable(self._on_stop):
+                try:
+                    self._on_stop(self)
+                except Exception:
+                    pass
+
+    def request_reposition(self) -> None:
+        """Schedule deleting and re-sending the status message at the bottom of the chat."""
+        if self._stopped:
+            return
+        if self.message is None and not self._repositioning:
+            return
+        self._bump_requested_at = time.monotonic()
+        self._bump_event.set()
 
     async def start(self):
         if self._task is not None:
             return self
+
+        if not self._registered and callable(self._on_start):
+            self._registered = True
+            try:
+                self._on_start(self)
+            except Exception:
+                self._registered = False
 
         application = getattr(self.context, "application", None)
         create_task = getattr(application, "create_task", None)
@@ -193,12 +240,27 @@ class BusyStatusMessage:
     def detach_message(self) -> None:
         """Stop managing the Telegram message (e.g. after external edit on user stop)."""
         self._stopped = True
+        self._bump_requested_at = None
         self.message = None
+        self._notify_stopped()
         if self._task is not None and not self._task.done():
             self._task.cancel()
 
+    async def _delete_message(self, message: Message) -> None:
+        try:
+            await message.delete()
+        except Exception as e:
+            logging.warning("Failed to delete busy status message error=%s", log_exception_shape(e))
+            if self._reply_markup is not None:
+                try:
+                    await message.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+
     async def stop(self, *, final_text: str | None = None):
         self._stopped = True
+        self._bump_requested_at = None
+        self._notify_stopped()
         if self._task is not None:
             self._task.cancel()
             try:
@@ -225,15 +287,7 @@ class BusyStatusMessage:
                         log_exception_shape(e),
                     )
                 return
-            try:
-                await message.delete()
-            except Exception as e:
-                logging.warning("Failed to delete busy status message error=%s", log_exception_shape(e))
-                if self._reply_markup is not None:
-                    try:
-                        await message.edit_reply_markup(reply_markup=None)
-                    except Exception:
-                        pass
+            await self._delete_message(message)
 
     async def finish(self, *, final_text: str | None = None):
         await self.stop(final_text=final_text)
@@ -244,11 +298,54 @@ class BusyStatusMessage:
                 if self.message is None:
                     if not await self._send():
                         return
+                elif self._bump_requested_at is not None:
+                    while not self._stopped and self._bump_requested_at is not None:
+                        remaining = (self._bump_requested_at + self.repost_debounce) - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self._bump_event.clear()
+                        try:
+                            await asyncio.wait_for(self._bump_event.wait(), timeout=remaining)
+                        except asyncio.TimeoutError:
+                            pass
+                    if self._stopped:
+                        return
+                    self._bump_requested_at = None
+                    self._bump_event.clear()
+                    if not await self._reposition():
+                        return
                 else:
                     await self._edit()
-                await asyncio.sleep(self.interval)
+
+                if self._stopped:
+                    return
+                self._bump_event.clear()
+                if self._bump_requested_at is not None:
+                    continue
+                try:
+                    await asyncio.wait_for(self._bump_event.wait(), timeout=self.interval)
+                except asyncio.TimeoutError:
+                    pass
         except asyncio.CancelledError:
             pass
+        finally:
+            self._notify_stopped()
+
+    async def _reposition(self) -> bool:
+        old_message = self.message
+        if old_message is None:
+            return await self._send()
+        self._repositioning = True
+        try:
+            await self._delete_message(old_message)
+            if self.message is old_message:
+                self.message = None
+            self._last_text = None
+            if self._stopped:
+                return False
+            return await self._send()
+        finally:
+            self._repositioning = False
 
     async def _send(self) -> bool:
         if not self.update.effective_message:
@@ -265,7 +362,11 @@ class BusyStatusMessage:
             }
             if self._reply_markup is not None:
                 kwargs["reply_markup"] = self._reply_markup
-            self.message = await self.update.effective_message.reply_text(**kwargs)
+            token = _SUPPRESS_BUSY_STATUS_REPOSITION.set(True)
+            try:
+                self.message = await self.update.effective_message.reply_text(**kwargs)
+            finally:
+                _SUPPRESS_BUSY_STATUS_REPOSITION.reset(token)
             self._last_text = text
             return True
         except Exception as e:
