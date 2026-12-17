@@ -454,6 +454,7 @@ def test_agent_tools_registers_specs_and_handlers():
         "agent_tools_ask_telegram_user",
         "agent_tools_cancel_pending_question",
         "agent_tools_run_subagents",
+        "agent_tools_manage_subagents",
         "agent_tools_deliver_to_user",
         "agent_tools_manage_goal_runs",
         "agent_tools_report_environment_issue",
@@ -1885,12 +1886,14 @@ async def test_run_subagents_can_schedule_background_workers(tmp_path):
         subagents=[{"id": "reflect", "role": "skill_reflector", "task": "record reflection"}],
     )
 
-    assert result == {
-        "success": True,
-        "background": True,
-        "scheduled": 1,
-        "subagents": ["reflect"],
-    }
+    assert result["success"] is True
+    assert result["background"] is True
+    assert result["scheduled"] == 1
+    assert result["subagents"] == ["reflect"]
+    assert "runs" in result
+    assert len(result["runs"]) == 1
+    assert result["runs"][0]["id"] == "reflect"
+    assert result["runs"][0]["run_id"]
     tasks = list(plugin._background_subagent_tasks)
     assert len(tasks) == 1
     await asyncio.gather(*tasks)

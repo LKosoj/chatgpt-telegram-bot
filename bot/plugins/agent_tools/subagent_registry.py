@@ -1,0 +1,915 @@
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Callable, Dict, List, Optional
+
+SUBAGENT_ACTIVE_STATUSES = frozenset({"running", "waiting_input"})
+SUBAGENT_TERMINAL_STATUSES = frozenset({"completed", "error", "timeout", "cancelled"})
+SUBAGENT_ALL_STATUSES = SUBAGENT_ACTIVE_STATUSES | SUBAGENT_TERMINAL_STATUSES
+
+DEFAULT_FINISHED_TTL_SECONDS = 1800.0
+DEFAULT_MAX_RUNS_PER_SCOPE = 50
+DEFAULT_MAX_RECENT_STEPS = 20
+DEFAULT_MAX_INBOX_SIZE = 20
+DEFAULT_MAX_STEP_NOTE_CHARS = 300
+DEFAULT_MAX_MESSAGE_CHARS = 4000
+DEFAULT_MAX_SUMMARY_CHARS = 1500
+
+
+def _truncate(text: str, max_chars: int) -> str:
+    if max_chars <= 0:
+        return ""
+    if len(text) <= max_chars:
+        return text
+    if max_chars <= 3:
+        return text[:max_chars]
+    return text[: max_chars - 3] + "..."
+
+
+def _collapse_ws(text: Any) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _is_valid_scope(scope: Any) -> bool:
+    return isinstance(scope, str) and bool(scope)
+
+
+def _copy_pending_question(pq: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if pq is None:
+        return None
+    copied = dict(pq)
+    if "options" in copied and copied["options"] is not None:
+        copied["options"] = list(copied["options"])
+    return copied
+
+
+@dataclass
+class SubagentRunRecord:
+    run_id: str
+    subagent_id: str
+    role: str
+    task: str
+    scope: str
+    chat_id: Optional[int] = None
+    user_id: Optional[int] = None
+    session_id: Optional[str] = None
+    model: Optional[str] = None
+    background: bool = False
+    status: str = "running"
+    rounds_used: int = 0
+    max_rounds: int = 0
+    current_action: str = ""
+    recent_steps: List[Dict[str, Any]] = field(default_factory=list)
+    pending_question: Optional[Dict[str, Any]] = None
+    inbox: List[Dict[str, Any]] = field(default_factory=list)
+    answer_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    finished_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    input_or_finish_event: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
+    task_handle: Optional[asyncio.Task[Any]] = field(default=None, repr=False)
+    result: Optional[str] = None
+    error: Optional[str] = None
+    published: List[Dict[str, Any]] = field(default_factory=list)
+    partial_artifacts: List[str] = field(default_factory=list)
+    published_count: int = 0
+    created_at: float = 0.0
+    started_at: float = 0.0
+    updated_at: float = 0.0
+    finished_at: Optional[float] = None
+    duration_ms: Optional[int] = None
+    unacknowledged: bool = False
+    _pending_answer: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    _started_monotonic: float = field(default=0.0, repr=False)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status in SUBAGENT_ACTIVE_STATUSES
+
+    @property
+    def is_finished(self) -> bool:
+        return self.status in SUBAGENT_TERMINAL_STATUSES
+
+
+class SubagentRegistry:
+    """In-memory registry for tracking live and recently finished subagent runs."""
+
+    def __init__(
+        self,
+        *,
+        finished_ttl_seconds: float = DEFAULT_FINISHED_TTL_SECONDS,
+        max_runs_per_scope: int = DEFAULT_MAX_RUNS_PER_SCOPE,
+        max_recent_steps: int = DEFAULT_MAX_RECENT_STEPS,
+        max_inbox_size: int = DEFAULT_MAX_INBOX_SIZE,
+        clock: Callable[[], float] = time.time,
+        monotonic_clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.finished_ttl_seconds = max(0.0, float(finished_ttl_seconds))
+        self.max_runs_per_scope = max(1, int(max_runs_per_scope))
+        self.max_recent_steps = max(1, int(max_recent_steps))
+        self.max_inbox_size = max(1, int(max_inbox_size))
+        self._clock = clock
+        self._monotonic_clock = monotonic_clock
+        self._runs: Dict[str, SubagentRunRecord] = {}
+        self._scope_index: Dict[str, List[str]] = {}
+
+    def _evict_scope_overflow(self, scope: str) -> None:
+        scope_ids = self._scope_index.get(scope)
+        if not scope_ids or len(scope_ids) <= self.max_runs_per_scope:
+            return
+
+        overflow = len(scope_ids) - self.max_runs_per_scope
+        remaining: List[str] = []
+        removed = 0
+        for rid in scope_ids:
+            record = self._runs.get(rid)
+            if record is None:
+                removed += 1
+                continue
+            if removed < overflow and record.is_finished:
+                self._runs.pop(rid, None)
+                removed += 1
+                continue
+            remaining.append(rid)
+
+        if remaining:
+            self._scope_index[scope] = remaining
+        else:
+            self._scope_index.pop(scope, None)
+
+    def create_run(
+        self,
+        *,
+        subagent_id: str,
+        role: str,
+        task: str,
+        scope: str,
+        chat_id: Optional[int] = None,
+        user_id: Optional[int] = None,
+        session_id: Optional[str] = None,
+        model: Optional[str] = None,
+        background: bool = False,
+        max_rounds: int = 0,
+        run_id: Optional[str] = None,
+    ) -> SubagentRunRecord:
+        if not _is_valid_scope(scope):
+            raise ValueError("scope must be a non-empty string")
+        self.prune_expired()
+
+        if run_id:
+            if run_id in self._runs:
+                raise ValueError(f"Subagent run_id already exists: {run_id}")
+            resolved_run_id = run_id
+        else:
+            resolved_run_id = f"sub_{uuid.uuid4().hex[:12]}"
+            while resolved_run_id in self._runs:
+                resolved_run_id = f"sub_{uuid.uuid4().hex[:12]}"
+
+        now = float(self._clock())
+        mono = float(self._monotonic_clock())
+        record = SubagentRunRecord(
+            run_id=resolved_run_id,
+            subagent_id=subagent_id,
+            role=role,
+            task=task,
+            scope=scope,
+            chat_id=chat_id,
+            user_id=user_id,
+            session_id=session_id,
+            model=model,
+            background=bool(background),
+            status="running",
+            rounds_used=0,
+            max_rounds=max(0, int(max_rounds)),
+            created_at=now,
+            started_at=now,
+            updated_at=now,
+            _started_monotonic=mono,
+        )
+        self._runs[resolved_run_id] = record
+        self._scope_index.setdefault(scope, []).append(resolved_run_id)
+        self._evict_scope_overflow(scope)
+        return record
+
+    def attach_task(
+        self,
+        run_id: str,
+        task: asyncio.Task[Any],
+    ) -> Optional[SubagentRunRecord]:
+        record = self._runs.get(run_id)
+        if record is None:
+            return None
+        if task.done():
+            record.task_handle = None
+            return record
+        record.task_handle = task
+
+        def _clear_handle(done_task: asyncio.Task[Any]) -> None:
+            if record.task_handle is done_task:
+                record.task_handle = None
+
+        task.add_done_callback(_clear_handle)
+        if record.status == "cancelled" and not task.done():
+            task.cancel()
+        return record
+
+    def get_run(
+        self,
+        run_id: str,
+        *,
+        scope: Optional[str] = None,
+    ) -> Optional[SubagentRunRecord]:
+        self.prune_expired()
+        record = self._runs.get(run_id)
+        if record is None:
+            return None
+        if scope is not None and record.scope != scope:
+            return None
+        return record
+
+    def list_runs(
+        self,
+        scope: str,
+        *,
+        status: Optional[str] = None,
+        include_finished: bool = True,
+    ) -> List[SubagentRunRecord]:
+        if scope not in self._scope_index:
+            return []
+        self.prune_expired()
+        results: List[SubagentRunRecord] = []
+        for rid in self._scope_index.get(scope, ()):
+            record = self._runs.get(rid)
+            if record is None:
+                continue
+            if not include_finished and record.is_finished:
+                continue
+            if status is not None and record.status != status:
+                continue
+            results.append(record)
+        return results
+
+    def unread_finished_count(self, scope: str) -> int:
+        if scope not in self._scope_index:
+            return 0
+        self.prune_expired()
+        count = 0
+        for rid in self._scope_index.get(scope, ()):
+            record = self._runs.get(rid)
+            if record is not None and record.is_finished and record.unacknowledged:
+                count += 1
+        return count
+
+    def has_pending_summary(self, scope: str) -> bool:
+        if scope not in self._scope_index:
+            return False
+        self.prune_expired()
+        for rid in self._scope_index.get(scope, ()):
+            record = self._runs.get(rid)
+            if record is None:
+                continue
+            if record.is_active or (record.is_finished and record.unacknowledged):
+                return True
+        return False
+
+    def active_count(self, scope: Optional[str] = None) -> int:
+        if scope is not None:
+            if scope not in self._scope_index:
+                return 0
+            return sum(
+                1
+                for rid in self._scope_index.get(scope, ())
+                if (rec := self._runs.get(rid)) is not None and rec.is_active
+            )
+        return sum(1 for rec in self._runs.values() if rec.is_active)
+
+    def update_progress(
+        self,
+        run_id: str,
+        *,
+        rounds_used: Optional[int] = None,
+        current_action: Optional[str] = None,
+        step_note: Optional[str] = None,
+        model: Optional[str] = None,
+        published_count: Optional[int] = None,
+    ) -> Optional[SubagentRunRecord]:
+        record = self._runs.get(run_id)
+        if record is None or record.is_finished:
+            return record
+
+        now = float(self._clock())
+        if rounds_used is not None:
+            record.rounds_used = max(0, int(rounds_used))
+        if current_action is not None:
+            record.current_action = _truncate(str(current_action), DEFAULT_MAX_STEP_NOTE_CHARS)
+        if model is not None:
+            record.model = str(model)
+        if published_count is not None:
+            record.published_count = max(0, int(published_count))
+        if step_note is not None:
+            note_text = _truncate(str(step_note).strip(), DEFAULT_MAX_STEP_NOTE_CHARS)
+            if note_text:
+                record.recent_steps.append(
+                    {
+                        "ts": now,
+                        "round": record.rounds_used,
+                        "note": note_text,
+                    }
+                )
+                if len(record.recent_steps) > self.max_recent_steps:
+                    del record.recent_steps[: -self.max_recent_steps]
+
+        record.updated_at = now
+        return record
+
+    def enqueue_message(
+        self,
+        run_id: str,
+        text: str,
+        *,
+        scope: str,
+        sender: str = "parent",
+    ) -> Dict[str, Any]:
+        if not _is_valid_scope(scope):
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+        record = self.get_run(run_id, scope=scope)
+        if record is None:
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+        if record.is_finished:
+            return {
+                "success": False,
+                "run_id": run_id,
+                "status": record.status,
+                "error": f"Subagent run '{run_id}' is already finished ({record.status})",
+            }
+
+        clean_text = _truncate(str(text or "").strip(), DEFAULT_MAX_MESSAGE_CHARS)
+        if not clean_text:
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": "Message text must not be empty",
+            }
+
+        now = float(self._clock())
+        payload = {
+            "text": clean_text,
+            "sender": str(sender or "parent"),
+            "ts": now,
+        }
+
+        if record.status == "waiting_input" and record.pending_question is not None:
+            answer_payload = dict(payload)
+            answer_payload["question_id"] = record.pending_question.get("question_id")
+            record._pending_answer = answer_payload
+            record.pending_question = None
+            record.status = "running"
+            record.updated_at = now
+            record.input_or_finish_event.clear()
+            record.answer_event.set()
+            return {
+                "success": True,
+                "run_id": run_id,
+                "delivered": "answer",
+                "status": "running",
+            }
+
+        record.inbox.append(payload)
+        if len(record.inbox) > self.max_inbox_size:
+            del record.inbox[: -self.max_inbox_size]
+        record.updated_at = now
+        return {
+            "success": True,
+            "run_id": run_id,
+            "delivered": "inbox",
+            "status": record.status,
+            "inbox_size": len(record.inbox),
+        }
+
+    def drain_inbox(self, run_id: str) -> List[Dict[str, Any]]:
+        record = self._runs.get(run_id)
+        if record is None or not record.inbox:
+            return []
+        messages = list(record.inbox)
+        record.inbox.clear()
+        record.updated_at = float(self._clock())
+        return messages
+
+    async def ask_parent(
+        self,
+        run_id: str,
+        question: str,
+        *,
+        context: str = "",
+        options: Optional[List[str]] = None,
+        timeout_seconds: float = 120.0,
+    ) -> Dict[str, Any]:
+        record = self._runs.get(run_id)
+        if record is None:
+            return {
+                "answered": False,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+        if record.is_finished:
+            return {
+                "answered": False,
+                "cancelled": record.status == "cancelled",
+                "status": record.status,
+                "error": f"Subagent run '{run_id}' is already finished ({record.status})",
+            }
+        if record.status == "waiting_input" or record.pending_question is not None:
+            return {
+                "answered": False,
+                "error": "Another question is already pending for this run",
+            }
+
+        clean_question = _truncate(str(question or "").strip(), DEFAULT_MAX_MESSAGE_CHARS)
+        if not clean_question:
+            return {
+                "answered": False,
+                "error": "Question must not be empty",
+            }
+
+        question_id = f"q_{uuid.uuid4().hex[:8]}"
+        timeout_val = max(0.0, float(timeout_seconds))
+        if timeout_val <= 0.0:
+            return {
+                "answered": False,
+                "timed_out": True,
+                "question_id": question_id,
+                "timeout_seconds": timeout_val,
+            }
+
+        now = float(self._clock())
+        record._pending_answer = None
+        record.pending_question = {
+            "question_id": question_id,
+            "question": clean_question,
+            "context": _truncate(str(context or "").strip(), DEFAULT_MAX_MESSAGE_CHARS),
+            "options": [str(opt) for opt in options] if options else [],
+            "asked_at": now,
+        }
+        record.status = "waiting_input"
+        record.updated_at = now
+        record.answer_event.clear()
+        record.input_or_finish_event.set()
+
+        try:
+            try:
+                await asyncio.wait_for(record.answer_event.wait(), timeout=timeout_val)
+            except asyncio.TimeoutError:
+                ans = record._pending_answer
+                if (
+                    ans is not None
+                    and not record.is_finished
+                    and ans.get("question_id") in (None, question_id)
+                ):
+                    record._pending_answer = None
+                    return {
+                        "answered": True,
+                        "question_id": question_id,
+                        "answer": ans["text"],
+                        "sender": ans["sender"],
+                        "ts": ans["ts"],
+                    }
+                return {
+                    "answered": False,
+                    "timed_out": True,
+                    "question_id": question_id,
+                    "timeout_seconds": timeout_val,
+                }
+            except asyncio.CancelledError:
+                raise
+
+            ans = record._pending_answer
+            if (
+                ans is not None
+                and not record.is_finished
+                and ans.get("question_id") in (None, question_id)
+            ):
+                record._pending_answer = None
+                return {
+                    "answered": True,
+                    "question_id": question_id,
+                    "answer": ans["text"],
+                    "sender": ans["sender"],
+                    "ts": ans["ts"],
+                }
+
+            return {
+                "answered": False,
+                "cancelled": record.status == "cancelled",
+                "question_id": question_id,
+                "status": record.status,
+                "error": (
+                    record.error
+                    or f"Subagent run ended with status '{record.status}' while waiting for answer"
+                ),
+            }
+        finally:
+            owns_question = (
+                record.pending_question is not None
+                and record.pending_question.get("question_id") == question_id
+            )
+            if owns_question:
+                record.pending_question = None
+                if record.status == "waiting_input":
+                    record.status = "running"
+                    record.input_or_finish_event.clear()
+            if (
+                record._pending_answer is not None
+                and record._pending_answer.get("question_id") in (None, question_id)
+            ):
+                record._pending_answer = None
+            if not record.is_finished:
+                record.updated_at = float(self._clock())
+
+    def mark_finished(
+        self,
+        run_id: str,
+        *,
+        status: str,
+        result: Optional[str] = None,
+        error: Optional[str] = None,
+        published: Optional[List[Dict[str, Any]]] = None,
+        partial_artifacts: Optional[List[str]] = None,
+        rounds_used: Optional[int] = None,
+        duration_ms: Optional[int] = None,
+    ) -> Optional[SubagentRunRecord]:
+        if status not in SUBAGENT_TERMINAL_STATUSES:
+            raise ValueError(
+                f"Invalid terminal status {status!r}; expected one of {sorted(SUBAGENT_TERMINAL_STATUSES)}"
+            )
+
+        record = self._runs.get(run_id)
+        if record is None:
+            return None
+        if record.is_finished:
+            return record
+
+        now = float(self._clock())
+        record.status = status
+        record.pending_question = None
+        record._pending_answer = None
+
+        if result is not None:
+            record.result = str(result)
+        if error is not None:
+            record.error = str(error)
+        if published is not None:
+            record.published = [dict(item) for item in published]
+        record.published_count = len(record.published)
+        if partial_artifacts is not None:
+            record.partial_artifacts = [str(item) for item in partial_artifacts]
+        if rounds_used is not None:
+            record.rounds_used = max(0, int(rounds_used))
+
+        record.finished_at = now
+        record.updated_at = now
+        if duration_ms is not None:
+            record.duration_ms = max(0, int(duration_ms))
+        else:
+            if record._started_monotonic > 0.0:
+                elapsed = max(0.0, float(self._monotonic_clock()) - record._started_monotonic)
+            else:
+                elapsed = max(0.0, now - record.started_at)
+            record.duration_ms = int(round(elapsed * 1000.0))
+
+        record.unacknowledged = bool(record.background and status != "cancelled")
+        record.finished_event.set()
+        record.input_or_finish_event.set()
+        record.answer_event.set()
+        return record
+
+    def acknowledge_run(self, run_id: str, *, scope: str) -> bool:
+        if not _is_valid_scope(scope):
+            return False
+        record = self.get_run(run_id, scope=scope)
+        if record is None:
+            return False
+        record.unacknowledged = False
+        record.updated_at = float(self._clock())
+        return True
+
+    async def wait_for_run(
+        self,
+        run_id: str,
+        *,
+        scope: str,
+        timeout_seconds: float = 15.0,
+    ) -> Dict[str, Any]:
+        if not _is_valid_scope(scope):
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+        record = self.get_run(run_id, scope=scope)
+        if record is None:
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+
+        if not record.is_finished and record.status != "waiting_input":
+            timeout_val = max(0.0, float(timeout_seconds))
+            deadline = float(self._monotonic_clock()) + timeout_val
+            while not record.is_finished and record.status != "waiting_input":
+                remaining = deadline - float(self._monotonic_clock())
+                if remaining <= 0.0:
+                    break
+                try:
+                    await asyncio.wait_for(
+                        record.input_or_finish_event.wait(),
+                        timeout=remaining,
+                    )
+                except asyncio.TimeoutError:
+                    break
+
+        if record.is_finished:
+            record.unacknowledged = False
+            return {
+                "success": True,
+                "finished": True,
+                "waiting_input": False,
+                "timed_out": False,
+                "run": self.to_public_dict(record, include_result=True, include_steps=True),
+            }
+
+        if record.status == "waiting_input":
+            return {
+                "success": True,
+                "finished": False,
+                "waiting_input": True,
+                "timed_out": False,
+                "run": self.to_public_dict(record, include_result=False, include_steps=True),
+            }
+
+        return {
+            "success": True,
+            "finished": False,
+            "waiting_input": False,
+            "timed_out": True,
+            "run": self.to_public_dict(record, include_result=False, include_steps=True),
+        }
+
+    def cancel_run(
+        self,
+        run_id: str,
+        *,
+        scope: str,
+        reason: str = "Cancelled by parent",
+    ) -> Dict[str, Any]:
+        if not _is_valid_scope(scope):
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+        record = self.get_run(run_id, scope=scope)
+        if record is None:
+            return {
+                "success": False,
+                "run_id": run_id,
+                "error": f"Subagent run '{run_id}' not found",
+            }
+        if record.is_finished:
+            return {
+                "success": True,
+                "run_id": run_id,
+                "cancelled": False,
+                "already_finished": True,
+                "status": record.status,
+            }
+
+        self.mark_finished(run_id, status="cancelled", error=reason)
+        if record.task_handle is not None and not record.task_handle.done():
+            record.task_handle.cancel()
+
+        return {
+            "success": True,
+            "run_id": run_id,
+            "cancelled": True,
+            "status": "cancelled",
+            "reason": reason,
+        }
+
+    def _collect_active_tasks(self, run_ids: List[str]) -> List[asyncio.Task[Any]]:
+        try:
+            current = asyncio.current_task()
+        except RuntimeError:
+            current = None
+        tasks: List[asyncio.Task[Any]] = []
+        for rid in run_ids:
+            record = self._runs.get(rid)
+            if (
+                record is not None
+                and record.is_active
+                and record.task_handle is not None
+                and not record.task_handle.done()
+                and record.task_handle is not current
+            ):
+                tasks.append(record.task_handle)
+        return tasks
+
+    def cancel_scope(
+        self,
+        scope: str,
+        *,
+        reason: str = "Session reset",
+        clear: bool = False,
+    ) -> int:
+        scope_ids = list(self._scope_index.get(scope, ()))
+        cancelled = 0
+        for rid in scope_ids:
+            record = self._runs.get(rid)
+            if record is None:
+                continue
+            if record.is_active:
+                self.mark_finished(rid, status="cancelled", error=reason)
+                if record.task_handle is not None and not record.task_handle.done():
+                    record.task_handle.cancel()
+                cancelled += 1
+
+        if clear:
+            for rid in scope_ids:
+                self._runs.pop(rid, None)
+            self._scope_index.pop(scope, None)
+
+        return cancelled
+
+    async def cancel_scope_async(
+        self,
+        scope: str,
+        *,
+        reason: str = "Session reset",
+        clear: bool = False,
+    ) -> int:
+        scope_ids = list(self._scope_index.get(scope, ()))
+        tasks = self._collect_active_tasks(scope_ids)
+        cancelled = self.cancel_scope(scope, reason=reason, clear=clear)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return cancelled
+
+    def cancel_all(
+        self,
+        *,
+        reason: str = "Plugin shutdown",
+        clear: bool = False,
+    ) -> int:
+        all_ids = list(self._runs.keys())
+        cancelled = 0
+        for rid in all_ids:
+            record = self._runs.get(rid)
+            if record is None:
+                continue
+            if record.is_active:
+                self.mark_finished(rid, status="cancelled", error=reason)
+                if record.task_handle is not None and not record.task_handle.done():
+                    record.task_handle.cancel()
+                cancelled += 1
+
+        if clear:
+            self._runs.clear()
+            self._scope_index.clear()
+
+        return cancelled
+
+    async def cancel_all_async(
+        self,
+        *,
+        reason: str = "Plugin shutdown",
+        clear: bool = False,
+    ) -> int:
+        all_ids = list(self._runs.keys())
+        tasks = self._collect_active_tasks(all_ids)
+        cancelled = self.cancel_all(reason=reason, clear=clear)
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        return cancelled
+
+    def prune_expired(self, *, now: Optional[float] = None) -> int:
+        current_time = float(self._clock()) if now is None else float(now)
+        expired_ids: List[str] = []
+        for rid, record in self._runs.items():
+            if (
+                record.is_finished
+                and record.finished_at is not None
+                and (current_time - record.finished_at) >= self.finished_ttl_seconds
+            ):
+                expired_ids.append(rid)
+
+        if not expired_ids:
+            return 0
+
+        expired_set = set(expired_ids)
+        affected_scopes = set()
+        for rid in expired_ids:
+            record = self._runs.pop(rid, None)
+            if record is not None:
+                affected_scopes.add(record.scope)
+
+        for scope in affected_scopes:
+            scope_ids = self._scope_index.get(scope)
+            if scope_ids is None:
+                continue
+            remaining = [rid for rid in scope_ids if rid not in expired_set]
+            if remaining:
+                self._scope_index[scope] = remaining
+            else:
+                self._scope_index.pop(scope, None)
+
+        return len(expired_ids)
+
+    def format_scope_summary(self, scope: str) -> str:
+        if scope not in self._scope_index:
+            return ""
+        self.prune_expired()
+
+        relevant: List[SubagentRunRecord] = []
+        for rid in self._scope_index.get(scope, ()):
+            record = self._runs.get(rid)
+            if record is None:
+                continue
+            if record.is_active or (record.is_finished and record.unacknowledged):
+                relevant.append(record)
+
+        if not relevant:
+            return ""
+
+        lines: List[str] = ["[Subagent Runs]"]
+        for record in relevant:
+            progress = (
+                f" round {record.rounds_used}/{record.max_rounds}"
+                if record.max_rounds > 0
+                else ""
+            )
+            header = f"- {record.run_id} ({record.role}) [{record.status}]{progress}"
+            details: List[str] = []
+            if record.status == "waiting_input" and record.pending_question:
+                q_text = _truncate(_collapse_ws(record.pending_question.get("question")), 200)
+                details.append(f"waiting for answer: {q_text}")
+            elif record.status == "running" and record.current_action:
+                details.append(f"action: {_truncate(_collapse_ws(record.current_action), 160)}")
+            elif record.is_finished:
+                if record.error:
+                    details.append(f"error: {_truncate(_collapse_ws(record.error), 200)}")
+                elif record.result:
+                    details.append(f"result: {_truncate(_collapse_ws(record.result), 200)}")
+                if record.published_count > 0:
+                    details.append(f"published: {record.published_count}")
+
+            if details:
+                lines.append(f"{header} — {'; '.join(details)}")
+            else:
+                lines.append(header)
+
+        return _truncate("\n".join(lines), DEFAULT_MAX_SUMMARY_CHARS)
+
+    def to_public_dict(
+        self,
+        record: SubagentRunRecord,
+        *,
+        include_result: bool = False,
+        include_steps: bool = False,
+    ) -> Dict[str, Any]:
+        data: Dict[str, Any] = {
+            "run_id": record.run_id,
+            "subagent_id": record.subagent_id,
+            "role": record.role,
+            "task": record.task,
+            "status": record.status,
+            "background": record.background,
+            "model": record.model,
+            "rounds_used": record.rounds_used,
+            "max_rounds": record.max_rounds,
+            "current_action": record.current_action,
+            "pending_question": _copy_pending_question(record.pending_question),
+            "inbox_size": len(record.inbox),
+            "published_count": record.published_count,
+            "created_at": record.created_at,
+            "started_at": record.started_at,
+            "updated_at": record.updated_at,
+            "finished_at": record.finished_at,
+            "duration_ms": record.duration_ms,
+            "unacknowledged": record.unacknowledged,
+        }
+        if include_steps:
+            data["recent_steps"] = [dict(step) for step in record.recent_steps]
+        if include_result:
+            data["result"] = record.result
+            data["error"] = record.error
+            data["published"] = [dict(item) for item in record.published]
+            data["partial_artifacts"] = list(record.partial_artifacts)
+        elif record.error is not None:
+            data["error"] = record.error
+        return data

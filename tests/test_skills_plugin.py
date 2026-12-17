@@ -168,6 +168,7 @@ def test_skills_plugin_registers_specs(tmp_path, monkeypatch):
         "agent_tools_cancel_pending_question",
         "agent_tools_deliver_to_user",
         "agent_tools_run_subagents",
+        "agent_tools_manage_subagents",
         "agent_tools_manage_goal_runs",
         "agent_tools_report_environment_issue",
         "agent_tools_list_skills",

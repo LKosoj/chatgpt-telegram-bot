@@ -127,6 +127,16 @@ SUBAGENT_CONSECUTIVE_REPEAT_LIMIT = 3
 SUBAGENT_TOTAL_REPEAT_LIMIT = 5
 INTERNAL_PUBLISH_TOOL = "agent_tools.internal_publish"
 INTERNAL_PUBLISH_MODEL_TOOL = "agent_tools_internal_publish"
+ASK_PARENT_TOOL = "agent_tools.ask_parent"
+ASK_PARENT_MODEL_TOOL = "agent_tools_ask_parent"
+SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS = _int_env(
+    "SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS",
+    120,
+    minimum=10,
+    maximum=600,
+)
+SUBAGENT_MAX_PARENT_QUESTIONS = 5
+_ASK_PARENT_TIMEOUT_MARGIN_SECONDS = 2.0
 SUBAGENT_BLOCKED_FUNCTIONS = {
     "agent_tools.manage_plan_tasks",
     "agent_tools.update_working_checkpoint",
@@ -134,6 +144,7 @@ SUBAGENT_BLOCKED_FUNCTIONS = {
     "agent_tools.cancel_pending_question",
     "agent_tools.deliver_to_user",
     "agent_tools.run_subagents",
+    "agent_tools.manage_subagents",
     "agent_tools.manage_goal_runs",
     "agent_tools.find_installable_skills",
     "agent_tools.install_skill",
@@ -303,49 +314,133 @@ class _SubagentsMixin:
                 loop = asyncio.get_running_loop()
             except RuntimeError:
                 return {"success": False, "error": "No running event loop for background subagents"}
-        tasks = [
-            self._run_one_subagent(
-                helper, item, shared_context, kwargs, parent_max_rounds,
-                parent_timeout_seconds=parent_timeout_seconds,
-                request_context=request_context,
-                parent_allowed_plugins=parent_allowed_plugins,
-                map_reduce_contract=map_reduce_contract,
-                plan_constraints_block=plan_constraints_block,
+
+        registry = getattr(self, "_subagent_registry", None)
+        scope = self._resolve_subagent_scope(request_context, kwargs)
+        reg_chat_id = (
+            getattr(request_context, "plugin_chat_id", None)
+            if request_context is not None
+            else None
+        )
+        if reg_chat_id is None and request_context is not None:
+            reg_chat_id = getattr(request_context, "chat_id", None)
+        if reg_chat_id is None:
+            reg_chat_id = kwargs.get("chat_id")
+        reg_user_id = (
+            getattr(request_context, "user_id", None)
+            if request_context is not None
+            else None
+        )
+        if reg_user_id is None:
+            reg_user_id = kwargs.get("user_id")
+        reg_session_id = (
+            getattr(request_context, "session_id", None)
+            if request_context is not None
+            else kwargs.get("session_id")
+        )
+
+        runs: List[Any] = []
+        tasks = []
+        for item in subagents:
+            item_dict = item if isinstance(item, dict) else {}
+            run = None
+            if registry is not None:
+                subagent_id = str(item_dict.get("id") or "subagent").strip() or "subagent"
+                role = str(item_dict.get("role") or "").strip()
+                task_text = str(item_dict.get("task") or "").strip()
+                item_max_rounds = self._normalize_max_rounds(item_dict.get("max_rounds"), parent_max_rounds)
+                run = registry.create_run(
+                    scope=scope,
+                    chat_id=reg_chat_id,
+                    user_id=reg_user_id,
+                    session_id=reg_session_id,
+                    subagent_id=subagent_id,
+                    role=role,
+                    task=task_text,
+                    background=is_background,
+                    max_rounds=item_max_rounds,
+                )
+            runs.append(run)
+            tasks.append(
+                self._run_one_subagent(
+                    helper, item_dict, shared_context, kwargs, parent_max_rounds,
+                    parent_timeout_seconds=parent_timeout_seconds,
+                    request_context=request_context,
+                    parent_allowed_plugins=parent_allowed_plugins,
+                    map_reduce_contract=map_reduce_contract,
+                    plan_constraints_block=plan_constraints_block,
+                    run_id=run.run_id if run is not None else None,
+                    allow_ask_parent=bool(is_background and run is not None),
+                )
             )
-            for item in subagents
-        ]
         if is_background:
             assert loop is not None
             scheduled = []
-            for item, task_coro in zip(subagents, tasks, strict=True):
+            runs_meta: List[Dict[str, Any]] = []
+            for item, run, task_coro in zip(subagents, runs, tasks, strict=True):
+                item_dict = item if isinstance(item, dict) else {}
                 task = loop.create_task(task_coro)
+                if registry is not None and run is not None:
+                    registry.attach_task(run.run_id, task)
+                    runs_meta.append({
+                        "run_id": run.run_id,
+                        "id": run.subagent_id,
+                        "role": run.role,
+                        "status": run.status,
+                    })
                 self._background_subagent_tasks.add(task)
                 task.add_done_callback(self._background_subagent_done)
-                scheduled.append(str(item.get("id") or "subagent").strip() or "subagent")
+                scheduled.append(str(item_dict.get("id") or "subagent").strip() or "subagent")
             return {
                 "success": True,
                 "background": True,
                 "scheduled": len(scheduled),
                 "subagents": scheduled,
+                **({"runs": runs_meta} if runs_meta else {}),
                 **(
                     {"map_reduce": self._map_reduce_summary(map_reduce_contract, [])}
                     if map_reduce_contract else {}
                 ),
             }
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        except BaseException:
+            if registry is not None:
+                for run in runs:
+                    if run is not None and run.is_active:
+                        registry.mark_finished(
+                            run.run_id,
+                            status="cancelled",
+                            error="Subagent cancelled",
+                        )
+            raise
         normalized_results: List[Dict[str, Any]] = []
-        for item, result in zip(subagents, results, strict=True):
-            subagent_id = str(item.get("id") or "subagent").strip()
-            role = str(item.get("role") or "").strip()
+        for item, run, result in zip(subagents, runs, results, strict=True):
+            item_dict = item if isinstance(item, dict) else {}
+            subagent_id = str(item_dict.get("id") or "subagent").strip()
+            role = str(item_dict.get("role") or "").strip()
             if isinstance(result, asyncio.CancelledError):
+                if registry is not None:
+                    for active_run in runs:
+                        if active_run is not None and active_run.is_active:
+                            registry.mark_finished(
+                                active_run.run_id,
+                                status="cancelled",
+                                error="Subagent cancelled",
+                            )
                 raise result
             if isinstance(result, Exception):
-                normalized_results.append({
+                if registry is not None and run is not None:
+                    registry.mark_finished(run.run_id, status="error", error=str(result))
+                err_entry: Dict[str, Any] = {
                     "id": subagent_id,
                     "role": role,
                     "status": "error",
                     "error": str(result),
-                })
+                }
+                if run is not None:
+                    err_entry["run_id"] = run.run_id
+                normalized_results.append(err_entry)
             else:
                 normalized_results.append(cast(Dict[str, Any], result))
 
@@ -714,122 +809,139 @@ class _SubagentsMixin:
         parent_allowed_plugins: List[str] | None = None,
         map_reduce_contract: Dict[str, Any] | None = None,
         plan_constraints_block: str | None = None,
+        run_id: str | None = None,
+        allow_ask_parent: bool = False,
     ) -> Dict:
-        subagent_id = str(item.get("id") or "").strip()
-        role = str(item.get("role") or "").strip()
-        task = str(item.get("task") or "").strip()
-        context = str(item.get("context") or "").strip()
-        map_key = str(item.get("map_key") or subagent_id or "subagent").strip()
-        expected_output = str(item.get("expected_output") or "").strip()
+        registry = getattr(self, "_subagent_registry", None) if run_id is not None else None
+        item_dict = item if isinstance(item, dict) else {}
+        subagent_id = str(item_dict.get("id") or "").strip()
+        role = str(item_dict.get("role") or "").strip()
+        task = str(item_dict.get("task") or "").strip()
+        context = str(item_dict.get("context") or "").strip()
+        map_key = str(item_dict.get("map_key") or subagent_id or "subagent").strip()
+        expected_output = str(item_dict.get("expected_output") or "").strip()
         if not subagent_id or not role or not task:
-            return {
+            err_msg = "Subagent requires id, role, and task"
+            if registry is not None and run_id is not None:
+                registry.mark_finished(run_id, status="error", error=err_msg)
+            err_result: Dict[str, Any] = {
                 "id": subagent_id or "subagent",
                 "role": role,
                 "status": "error",
-                "error": "Subagent requires id, role, and task",
+                "error": err_msg,
             }
+            if run_id is not None:
+                err_result["run_id"] = run_id
+            return err_result
 
-        user_id = kwargs.get("user_id")
-        override_model = str(item.get("model") or "").strip() or None
-        model_choices = _model_choices_for_helper(helper)
-        if override_model and override_model not in model_choices:
-            logging.warning(
-                "Subagent %s requested unsupported model %r; falling back to parent model",
-                subagent_id,
-                override_model,
-            )
-            override_model = None
-        model_to_use: Any
-        if override_model:
-            model_to_use = override_model
-        else:
-            model_to_use = await self._resolve_current_model(helper, user_id)
-            model_to_use = model_to_use or (model_choices[0] if model_choices else None) or getattr(helper, "model", None)
-
-        max_rounds = self._normalize_max_rounds(item.get("max_rounds"), parent_max_rounds)
-        timeout_seconds = self._normalize_timeout_seconds(
-            item.get("timeout_seconds"), parent_timeout_seconds
-        )
-        temperature = self._normalize_temperature(item.get("temperature"))
-        published: List[Dict[str, Any]] = []
-
-        chat_id_log = kwargs.get("chat_id")
-        user_id_log = kwargs.get("user_id")
-        logging.info(
-            "Subagent start id=%s role=%s model=%s max_rounds=%s timeout_seconds=%s temperature=%s chat_id=%s user_id=%s",
-            subagent_id,
-            role,
-            model_to_use,
-            max_rounds,
-            timeout_seconds,
-            temperature,
-            chat_id_log,
-            user_id_log,
-        )
         started = time.monotonic()
         started_wall = time.time()
         observed_paths: set[str] = set()
+        published: List[Dict[str, Any]] = []
+        status = "error"
+        stats: Dict[str, Any] = {"rounds_used": 0}
+        duration_ms: int | None = None
+        finished_marked = False
+        model_to_use: Any = None
         scope = self._resolve_subagent_scope(request_context, kwargs)
         session_id = (
             getattr(request_context, "session_id", None)
             if request_context is not None
             else kwargs.get("session_id")
         )
-
-        if plan_constraints_block is None:
-            plan_constraints_block = await self._active_plan_constraints_for_subagents(
-                request_context, kwargs
-            )
-
-        task_prompt = (
-            f"Subagent id: {subagent_id}\n"
-            f"Role: {role}\n"
-            f"Task: {task}\n\n"
-            f"Shared context:\n{shared_context or '(none)'}\n\n"
-            f"Subagent-specific context:\n{context or '(none)'}"
+        timeout_seconds = self._normalize_timeout_seconds(
+            item_dict.get("timeout_seconds"), parent_timeout_seconds
         )
-        if plan_constraints_block:
-            task_prompt += f"\n\n{plan_constraints_block}"
-        if map_reduce_contract:
-            worker_contract = map_reduce_contract.get("worker_output_contract") or {}
-            contract_lines = [
-                "",
-                "Map-reduce contract:",
-                "- You are a map worker, not the reducer.",
-                f"- Map key: {map_key}",
-                f"- Reduce goal: {map_reduce_contract.get('reduce_goal')}",
-                f"- Merge strategy: {map_reduce_contract.get('merge_strategy', 'synthesize')}",
-                "- Return findings for the parent reducer. Do not synthesize other workers.",
-            ]
-            if expected_output:
-                contract_lines.append(f"- Worker-specific expected output: {expected_output}")
-            if worker_contract:
-                contract_lines.append(
-                    "- Worker output contract: "
-                    + json.dumps(worker_contract, ensure_ascii=False, sort_keys=True)
-                )
-            task_prompt += "\n".join(contract_lines)
-        elif expected_output:
-            task_prompt += f"\n\nExpected output:\n{expected_output}"
-
-        messages = [
-            {
-                "role": "system",
-                "content": _load_subagent_system_prompt(),
-            },
-            {
-                "role": "user",
-                "content": task_prompt,
-            },
-        ]
-        effective_allowed_plugins = self._narrow_subagent_allowed_plugins(
-            parent_allowed_plugins,
-            item.get("allowed_plugins"),
-        )
-        status = "error"
-        stats: Dict[str, Any] = {"rounds_used": 0}
-        duration_ms: int | None = None
         try:
+            user_id = kwargs.get("user_id")
+            override_model = str(item_dict.get("model") or "").strip() or None
+            model_choices = _model_choices_for_helper(helper)
+            if override_model and override_model not in model_choices:
+                logging.warning(
+                    "Subagent %s requested unsupported model %r; falling back to parent model",
+                    subagent_id,
+                    override_model,
+                )
+                override_model = None
+            if override_model:
+                model_to_use = override_model
+            else:
+                model_to_use = await self._resolve_current_model(helper, user_id)
+                model_to_use = model_to_use or (model_choices[0] if model_choices else None) or getattr(helper, "model", None)
+
+            max_rounds = self._normalize_max_rounds(item_dict.get("max_rounds"), parent_max_rounds)
+            temperature = self._normalize_temperature(item_dict.get("temperature"))
+
+            chat_id_log = kwargs.get("chat_id")
+            user_id_log = kwargs.get("user_id")
+            logging.info(
+                "Subagent start id=%s role=%s model=%s max_rounds=%s timeout_seconds=%s temperature=%s chat_id=%s user_id=%s",
+                subagent_id,
+                role,
+                model_to_use,
+                max_rounds,
+                timeout_seconds,
+                temperature,
+                chat_id_log,
+                user_id_log,
+            )
+            if registry is not None and run_id is not None:
+                registry.update_progress(
+                    run_id,
+                    model=str(model_to_use) if model_to_use is not None else None,
+                    current_action="starting",
+                )
+
+            if plan_constraints_block is None:
+                plan_constraints_block = await self._active_plan_constraints_for_subagents(
+                    request_context, kwargs
+                )
+
+            task_prompt = (
+                f"Subagent id: {subagent_id}\n"
+                f"Role: {role}\n"
+                f"Task: {task}\n\n"
+                f"Shared context:\n{shared_context or '(none)'}\n\n"
+                f"Subagent-specific context:\n{context or '(none)'}"
+            )
+            if plan_constraints_block:
+                task_prompt += f"\n\n{plan_constraints_block}"
+            if map_reduce_contract:
+                worker_contract = map_reduce_contract.get("worker_output_contract") or {}
+                contract_lines = [
+                    "",
+                    "Map-reduce contract:",
+                    "- You are a map worker, not the reducer.",
+                    f"- Map key: {map_key}",
+                    f"- Reduce goal: {map_reduce_contract.get('reduce_goal')}",
+                    f"- Merge strategy: {map_reduce_contract.get('merge_strategy', 'synthesize')}",
+                    "- Return findings for the parent reducer. Do not synthesize other workers.",
+                ]
+                if expected_output:
+                    contract_lines.append(f"- Worker-specific expected output: {expected_output}")
+                if worker_contract:
+                    contract_lines.append(
+                        "- Worker output contract: "
+                        + json.dumps(worker_contract, ensure_ascii=False, sort_keys=True)
+                    )
+                task_prompt += "\n".join(contract_lines)
+            elif expected_output:
+                task_prompt += f"\n\nExpected output:\n{expected_output}"
+
+            messages = [
+                {
+                    "role": "system",
+                    "content": _load_subagent_system_prompt(),
+                },
+                {
+                    "role": "user",
+                    "content": task_prompt,
+                },
+            ]
+            effective_allowed_plugins = self._narrow_subagent_allowed_plugins(
+                parent_allowed_plugins,
+                item_dict.get("allowed_plugins"),
+            )
             result_text = await asyncio.wait_for(
                 self._run_subagent_completion_loop(
                     helper, model_to_use, messages, kwargs, max_rounds, temperature,
@@ -839,6 +951,8 @@ class _SubagentsMixin:
                     stats=stats,
                     observed_paths=observed_paths,
                     timeout_seconds=timeout_seconds,
+                    run_id=run_id,
+                    allow_ask_parent=allow_ask_parent,
                 ),
                 timeout=timeout_seconds,
             )
@@ -866,6 +980,17 @@ class _SubagentsMixin:
             result_text = _truncate_subagent_text(result_text, _pkg_const("SUBAGENT_MAX_RESULT_CHARS", SUBAGENT_MAX_RESULT_CHARS))
             status = "completed"
             duration_ms = int((time.monotonic() - started) * 1000)
+            if registry is not None and run_id is not None:
+                registry.mark_finished(
+                    run_id,
+                    status=status,
+                    result=result_text,
+                    published=published,
+                    partial_artifacts=partial_artifacts,
+                    rounds_used=stats["rounds_used"],
+                    duration_ms=duration_ms,
+                )
+                finished_marked = True
             result = {
                 "id": subagent_id,
                 "role": role,
@@ -876,9 +1001,11 @@ class _SubagentsMixin:
                 "rounds_used": stats["rounds_used"],
                 "duration_ms": duration_ms,
             }
+            if run_id is not None:
+                result["run_id"] = run_id
             if partial_artifacts:
                 result["partial_artifacts"] = partial_artifacts
-            if map_reduce_contract or item.get("map_key"):
+            if map_reduce_contract or item_dict.get("map_key"):
                 result["map_key"] = map_key
             return result
         except asyncio.TimeoutError:
@@ -891,22 +1018,48 @@ class _SubagentsMixin:
                 scope=scope,
                 session_id=session_id,
             )
+            timeout_error = f"Subagent timed out after {timeout_seconds}s"
+            if registry is not None and run_id is not None:
+                registry.mark_finished(
+                    run_id,
+                    status=status,
+                    error=timeout_error,
+                    published=published,
+                    partial_artifacts=partial_artifacts,
+                    rounds_used=stats["rounds_used"],
+                    duration_ms=duration_ms,
+                )
+                finished_marked = True
             result = {
                 "id": subagent_id,
                 "role": role,
                 "status": status,
-                "error": f"Subagent timed out after {timeout_seconds}s",
+                "error": timeout_error,
                 "published": published,
                 "model": model_to_use,
                 "rounds_used": stats["rounds_used"],
                 "duration_ms": duration_ms,
             }
+            if run_id is not None:
+                result["run_id"] = run_id
             if partial_artifacts:
                 result["partial_artifacts"] = partial_artifacts
-            if map_reduce_contract or item.get("map_key"):
+            if map_reduce_contract or item_dict.get("map_key"):
                 result["map_key"] = map_key
             return result
         except asyncio.CancelledError:
+            status = "cancelled"
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if registry is not None and run_id is not None:
+                registry.mark_finished(
+                    run_id,
+                    status="cancelled",
+                    error="Subagent cancelled",
+                    published=published,
+                    rounds_used=stats["rounds_used"],
+                    duration_ms=duration_ms,
+                )
+                finished_marked = True
             raise
         except Exception as exc:
             status = "error"
@@ -918,6 +1071,17 @@ class _SubagentsMixin:
                 scope=scope,
                 session_id=session_id,
             )
+            if registry is not None and run_id is not None:
+                registry.mark_finished(
+                    run_id,
+                    status=status,
+                    error=str(exc),
+                    published=published,
+                    partial_artifacts=partial_artifacts,
+                    rounds_used=stats["rounds_used"],
+                    duration_ms=duration_ms,
+                )
+                finished_marked = True
             result = {
                 "id": subagent_id,
                 "role": role,
@@ -928,14 +1092,25 @@ class _SubagentsMixin:
                 "rounds_used": stats["rounds_used"],
                 "duration_ms": duration_ms,
             }
+            if run_id is not None:
+                result["run_id"] = run_id
             if partial_artifacts:
                 result["partial_artifacts"] = partial_artifacts
-            if map_reduce_contract or item.get("map_key"):
+            if map_reduce_contract or item_dict.get("map_key"):
                 result["map_key"] = map_key
             return result
         finally:
             if duration_ms is None:
                 duration_ms = int((time.monotonic() - started) * 1000)
+            if registry is not None and run_id is not None and not finished_marked:
+                registry.mark_finished(
+                    run_id,
+                    status="error",
+                    error="Subagent exited unexpectedly",
+                    published=published,
+                    rounds_used=stats["rounds_used"],
+                    duration_ms=duration_ms,
+                )
             logging.info(
                 "Subagent finish id=%s status=%s duration_ms=%s rounds_used=%s published=%s",
                 subagent_id, status, duration_ms, stats["rounds_used"], len(published),
@@ -1059,14 +1234,22 @@ class _SubagentsMixin:
         stats: Dict[str, Any] | None = None,
         observed_paths: set[str] | None = None,
         timeout_seconds: float | int | None = None,
+        run_id: str | None = None,
+        allow_ask_parent: bool = False,
     ) -> str:
+        registry = getattr(self, "_subagent_registry", None) if run_id is not None else None
+        can_ask_parent = bool(allow_ask_parent and registry is not None and run_id is not None)
         tools, allowed_function_names = self._subagent_tools(
-            helper, model_to_use, parent_allowed_plugins=parent_allowed_plugins,
+            helper,
+            model_to_use,
+            parent_allowed_plugins=parent_allowed_plugins,
+            include_ask_parent=can_ask_parent,
         )
         repeated_fingerprints: set[str] = set()
         fingerprint_counts: Dict[str, int] = {}
         last_fingerprint = ""
         consecutive_count = 0
+        ask_parent_calls = 0
         # Per-run taint tracking for the dangerous-tool-after-untrusted-content
         # warning (T08/T09 mirror of openai_tool_handler.DANGEROUS_TOOL_NAMES /
         # _tainted_plugin_ids). Local to this call, so concurrent subagents
@@ -1078,6 +1261,19 @@ class _SubagentsMixin:
 
         for round_index in range(max_rounds + 1):
             is_final_round = round_index == max_rounds
+            if registry is not None and run_id is not None:
+                inbox_messages = registry.drain_inbox(run_id)
+                if inbox_messages:
+                    joined_text = "\n\n".join(
+                        str(msg.get("text") or "").strip()
+                        for msg in inbox_messages
+                        if isinstance(msg, dict) and str(msg.get("text") or "").strip()
+                    )
+                    if joined_text:
+                        messages.append({
+                            "role": "user",
+                            "content": f"[Parent clarification]\n{joined_text}",
+                        })
             if tools and INTERNAL_PUBLISH_TOOL in allowed_function_names and max_rounds >= 3 and round_index == max_rounds - 1:
                 messages.append({
                     "role": "user",
@@ -1144,6 +1340,12 @@ class _SubagentsMixin:
 
             if stats is not None:
                 stats["rounds_used"] = round_index + 1
+            if registry is not None and run_id is not None:
+                registry.update_progress(
+                    run_id,
+                    rounds_used=round_index + 1,
+                    current_action="synthesizing" if is_final_round else "thinking",
+                )
             response = await helper.chat_completion(**request_kwargs)
             choices = getattr(response, "choices", None) or []
             if not choices:
@@ -1159,7 +1361,58 @@ class _SubagentsMixin:
                 messages.append(self._assistant_tool_calls_message(tool_calls))
                 tool_responses: List[str | None] = [None] * len(tool_calls)
                 pending_calls: List[tuple[int, Dict[str, str]]] = []
+                ask_parent_seen_in_round = False
+                max_parent_questions = int(
+                    _pkg_const("SUBAGENT_MAX_PARENT_QUESTIONS", SUBAGENT_MAX_PARENT_QUESTIONS)
+                )
                 for index, call in enumerate(tool_calls):
+                    call_name = call.get("name") or ""
+                    if call_name == ASK_PARENT_TOOL and can_ask_parent:
+                        if ask_parent_seen_in_round:
+                            tool_responses[index] = json.dumps(
+                                {
+                                    "answered": False,
+                                    "error": (
+                                        "Only one ask_parent call is allowed per round; "
+                                        "combine your questions into a single call."
+                                    ),
+                                },
+                                ensure_ascii=False,
+                            )
+                            continue
+                        try:
+                            raw_ask_args = json.loads(call.get("arguments") or "{}")
+                        except json.JSONDecodeError:
+                            tool_responses[index] = json.dumps(
+                                {"answered": False, "error": f"Invalid arguments for {ASK_PARENT_TOOL}"},
+                                ensure_ascii=False,
+                            )
+                            continue
+                        _validated, validation_error = self._validate_ask_parent_args(raw_ask_args)
+                        if validation_error is not None:
+                            tool_responses[index] = json.dumps(
+                                {"answered": False, "error": validation_error},
+                                ensure_ascii=False,
+                            )
+                            continue
+                        if ask_parent_calls >= max_parent_questions:
+                            tool_responses[index] = json.dumps(
+                                {
+                                    "answered": False,
+                                    "limit_reached": True,
+                                    "error": (
+                                        f"Maximum number of parent questions ({max_parent_questions}) "
+                                        "reached for this subagent run. Proceed with best assumptions and note "
+                                        "remaining unknowns in your final answer."
+                                    ),
+                                },
+                                ensure_ascii=False,
+                            )
+                            continue
+                        ask_parent_seen_in_round = True
+                        ask_parent_calls += 1
+                        pending_calls.append((index, call))
+                        continue
                     fingerprint = self._tool_call_fingerprint(call)
                     fingerprint_counts[fingerprint] = fingerprint_counts.get(fingerprint, 0) + 1
                     if fingerprint == last_fingerprint:
@@ -1190,7 +1443,6 @@ class _SubagentsMixin:
                             ensure_ascii=False,
                         )
                         continue
-                    call_name = call.get("name") or ""
                     if is_dangerous_tool(helper, call_name):
                         tainted = _tainted_plugin_ids(helper, run_tools_used)
                         if tainted:
@@ -1202,6 +1454,23 @@ class _SubagentsMixin:
                             )
                     pending_calls.append((index, call))
                 if pending_calls:
+                    if registry is not None and run_id is not None:
+                        unique_names = list(dict.fromkeys(
+                            call.get("name") or "tool" for _idx, call in pending_calls
+                        ))
+                        names_label = ", ".join(unique_names)
+                        registry.update_progress(
+                            run_id,
+                            current_action=f"calling {names_label}",
+                            step_note=f"Calling {names_label}",
+                        )
+                    remaining_timeout: float | None = None
+                    if (
+                        isinstance(timeout_seconds, (int, float))
+                        and not isinstance(timeout_seconds, bool)
+                        and timeout_seconds > 0
+                    ):
+                        remaining_timeout = max(0.0, float(timeout_seconds) - (time.monotonic() - loop_started_at))
                     pending_responses = await asyncio.gather(*[
                         self._call_subagent_tool(
                             helper,
@@ -1210,30 +1479,40 @@ class _SubagentsMixin:
                             kwargs,
                             published=published,
                             request_context=request_context,
+                            run_id=run_id,
+                            remaining_timeout=remaining_timeout,
                         )
                         for _index, call in pending_calls
                     ])
                     for (index, _call), response in zip(pending_calls, pending_responses, strict=True):
                         tool_responses[index] = response
+                    if registry is not None and run_id is not None:
+                        registry.update_progress(
+                            run_id,
+                            published_count=len(published) if published is not None else 0,
+                        )
                 for call, tool_response in zip(tool_calls, tool_responses, strict=True):
+                    call_name = call.get("name") or ""
+                    is_ask_parent = call_name == ASK_PARENT_TOOL
                     direct = direct_result_payload(tool_response)
                     if direct is not None:
                         content = _compact_subagent_direct_result(direct)
                     else:
                         content = self._tool_result_content(tool_response or "")
                     content = _truncate_subagent_text(content, _pkg_const("SUBAGENT_MAX_TOOL_RESULT_CHARS", SUBAGENT_MAX_TOOL_RESULT_CHARS))
-                    get_plugin = getattr(getattr(helper, "plugin_manager", None), "get_plugin", None)
-                    if callable(get_plugin):
-                        plugin_id = str(call.get("name") or "").split(".", 1)[0]
-                        try:
-                            plugin = get_plugin(plugin_id)
-                        except Exception:
-                            plugin = None
-                        if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
-                            from ..plugin import wrap_untrusted_tool_output
-                            content = wrap_untrusted_tool_output(plugin_id, content)
-                    if observed_paths is not None:
-                        self._record_observed_paths_from_tool_output(content, observed_paths)
+                    if not is_ask_parent:
+                        get_plugin = getattr(getattr(helper, "plugin_manager", None), "get_plugin", None)
+                        if callable(get_plugin):
+                            plugin_id = str(call_name).split(".", 1)[0]
+                            try:
+                                plugin = get_plugin(plugin_id)
+                            except Exception:
+                                plugin = None
+                            if plugin is not None and getattr(plugin, "returns_untrusted_content", False):
+                                from ..plugin import wrap_untrusted_tool_output
+                                content = wrap_untrusted_tool_output(plugin_id, content)
+                        if observed_paths is not None:
+                            self._record_observed_paths_from_tool_output(content, observed_paths)
                     messages.append({
                         "role": "tool",
                         "tool_call_id": call["id"],
@@ -1241,7 +1520,7 @@ class _SubagentsMixin:
                     })
                 for call in tool_calls:
                     call_name = call.get("name") or ""
-                    if call_name and call_name not in run_tools_used:
+                    if call_name and call_name != ASK_PARENT_TOOL and call_name not in run_tools_used:
                         run_tools_used += (call_name,)
                 continue
 
@@ -1521,6 +1800,7 @@ class _SubagentsMixin:
         model_to_use: str,
         *,
         parent_allowed_plugins: List[str] | None = None,
+        include_ask_parent: bool = False,
     ) -> tuple[Any, set[str]]:
         plugin_manager = getattr(helper, "plugin_manager", None)
         if not plugin_manager:
@@ -1550,7 +1830,43 @@ class _SubagentsMixin:
         filtered_tools.append(self._internal_publish_tool_spec())
         allowed_function_names = set(allowed_function_names)
         allowed_function_names.add(INTERNAL_PUBLISH_TOOL)
+        if include_ask_parent:
+            filtered_tools.append(self._ask_parent_tool_spec())
+            allowed_function_names.add(ASK_PARENT_TOOL)
         return filtered_tools, allowed_function_names
+
+    @staticmethod
+    def _ask_parent_tool_spec() -> Dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": ASK_PARENT_MODEL_TOOL,
+                "description": (
+                    "Background-subagent-only: pause and ask the parent agent a concise clarifying "
+                    "question when a critical ambiguity blocks progress. Do not use for trivial "
+                    "details; make reasonable assumptions when safe."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {
+                            "type": "string",
+                            "description": "Concise, specific question for the parent agent.",
+                        },
+                        "context": {
+                            "type": "string",
+                            "description": "Optional brief context explaining why the answer is needed.",
+                        },
+                        "options": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional short list of candidate choices.",
+                        },
+                    },
+                    "required": ["question"],
+                },
+            },
+        }
 
     @staticmethod
     def _internal_publish_tool_spec() -> Dict[str, Any]:
@@ -1601,6 +1917,8 @@ class _SubagentsMixin:
                 continue
             if model_name == INTERNAL_PUBLISH_MODEL_TOOL:
                 name = INTERNAL_PUBLISH_TOOL
+            elif model_name == ASK_PARENT_MODEL_TOOL:
+                name = ASK_PARENT_TOOL
             else:
                 plugin_manager = getattr(helper, "plugin_manager", None) if helper is not None else None
                 name = (
@@ -1646,10 +1964,14 @@ class _SubagentsMixin:
         *,
         published: List[Dict[str, Any]] | None = None,
         request_context=None,
+        run_id: str | None = None,
+        remaining_timeout: float | None = None,
     ) -> str:
         tool_name = call["name"]
         if tool_name == INTERNAL_PUBLISH_MODEL_TOOL:
             tool_name = INTERNAL_PUBLISH_TOOL
+        elif tool_name == ASK_PARENT_MODEL_TOOL:
+            tool_name = ASK_PARENT_TOOL
         else:
             plugin_manager = getattr(helper, "plugin_manager", None)
             if plugin_manager is not None and hasattr(plugin_manager, "to_canonical_function_name"):
@@ -1667,6 +1989,12 @@ class _SubagentsMixin:
 
         if tool_name == INTERNAL_PUBLISH_TOOL:
             return self._handle_internal_publish(args, published)
+        if tool_name == ASK_PARENT_TOOL:
+            return await self._handle_ask_parent(
+                args,
+                run_id=run_id,
+                remaining_timeout=remaining_timeout,
+            )
 
         if kwargs.get("chat_id") is not None:
             args["chat_id"] = kwargs.get("chat_id")
@@ -1711,6 +2039,88 @@ class _SubagentsMixin:
             {"success": True, "stored": True, "count": len(published)},
             ensure_ascii=False,
         )
+
+    @staticmethod
+    def _validate_ask_parent_args(
+        args: Any,
+    ) -> tuple[tuple[str, str, List[str] | None] | None, str | None]:
+        if not isinstance(args, dict):
+            return None, f"Invalid arguments for {ASK_PARENT_TOOL}"
+        raw_question = args.get("question")
+        if not isinstance(raw_question, str) or not raw_question.strip():
+            return None, "question must be a non-empty string"
+        question = raw_question.strip()
+
+        raw_context = args.get("context")
+        if raw_context is None:
+            context = ""
+        elif isinstance(raw_context, str):
+            context = raw_context.strip()
+        else:
+            return None, "context must be a string"
+
+        raw_options = args.get("options")
+        options: List[str] | None = None
+        if raw_options is not None:
+            if not isinstance(raw_options, list) or any(not isinstance(opt, str) for opt in raw_options):
+                return None, "options must be a list of strings"
+            options = [opt.strip() for opt in raw_options if opt.strip()]
+
+        return (question, context, options), None
+
+    async def _handle_ask_parent(
+        self,
+        args: Dict[str, Any],
+        *,
+        run_id: str | None,
+        remaining_timeout: float | None = None,
+    ) -> str:
+        registry = getattr(self, "_subagent_registry", None)
+        if registry is None or not run_id:
+            return json.dumps(
+                {
+                    "answered": False,
+                    "error": "ask_parent is only available inside a registered background subagent",
+                },
+                ensure_ascii=False,
+            )
+        validated, validation_error = self._validate_ask_parent_args(args)
+        if validation_error is not None or validated is None:
+            return json.dumps(
+                {"answered": False, "error": validation_error or "Invalid arguments"},
+                ensure_ascii=False,
+            )
+        question, context, options = validated
+
+        base_timeout = float(
+            _pkg_const("SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS", SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS)
+        )
+        if remaining_timeout is not None:
+            if remaining_timeout <= 1.0:
+                return json.dumps(
+                    {
+                        "answered": False,
+                        "timed_out": True,
+                        "timeout_seconds": 0.0,
+                        "error": "Insufficient remaining subagent timeout to wait for parent answer",
+                    },
+                    ensure_ascii=False,
+                )
+            capped = float(remaining_timeout) - _ASK_PARENT_TIMEOUT_MARGIN_SECONDS
+            if capped <= 0.0:
+                capped = max(0.1, float(remaining_timeout) - 0.5)
+            effective_timeout = min(base_timeout, capped)
+        else:
+            effective_timeout = base_timeout
+
+        result = await registry.ask_parent(
+            run_id,
+            question,
+            context=context,
+            options=options,
+            timeout_seconds=effective_timeout,
+        )
+        return json.dumps(result, ensure_ascii=False)
 
     def _tool_result_content(self, content: Any) -> str:
         return tool_result_content(content)

@@ -73,6 +73,7 @@ from .skills_storage import (
     SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS as SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS,
     _SkillsStorageMixin,
 )
+from .subagent_registry import SubagentRegistry as SubagentRegistry
 from .subagents import (
     DEFAULT_SUBAGENT_TEMPERATURE,
     FRAMEWORK_TOOL_ARGS as FRAMEWORK_TOOL_ARGS,
@@ -134,6 +135,11 @@ SUBAGENT_MAX_CONTEXT_TOKENS = _int_env(
     maximum=1000000,
 )
 
+_SUBAGENT_STATUS_MARKER = "[subagent-status] "
+MANAGE_SUBAGENT_WAIT_MIN_SECONDS = 1
+MANAGE_SUBAGENT_WAIT_MAX_SECONDS = 30
+MANAGE_SUBAGENT_WAIT_DEFAULT_SECONDS = 15
+
 
 class AgentToolsPlugin(
     _PlansMixin,
@@ -163,6 +169,7 @@ class AgentToolsPlugin(
         "run_skill_agent",
         "deliver_to_user",
         "run_subagents",
+        "manage_subagents",
     })
     output_cap_exempt_functions = frozenset({
         "get_skill",
@@ -190,6 +197,7 @@ class AgentToolsPlugin(
         self._goal_run_tasks: Dict[str, asyncio.Task] = {}
         self._recent_deliveries: Dict[str, float] = {}
         self._background_subagent_tasks: set[asyncio.Task] = set()
+        self._subagent_registry = SubagentRegistry()
         # Re-plan trigger state. Keyed by scope (compute_scope_key result).
         # _tool_error_streaks tracks consecutive failures for the SAME task_id.
         # _pending_replan is a one-shot inject flag consumed by on_before_chat_request.
@@ -222,6 +230,7 @@ class AgentToolsPlugin(
         self._initialize_skills(storage_root=storage_root)
 
     def close(self) -> None:
+        self._subagent_registry.cancel_all(reason="Plugin shutdown", clear=True)
         for task in list(self._background_subagent_tasks):
             task.cancel()
         self._background_subagent_tasks.clear()
@@ -233,6 +242,7 @@ class AgentToolsPlugin(
         self._goal_run_tasks.clear()
 
     async def close_async(self) -> None:
+        await self._subagent_registry.cancel_all_async(reason="Plugin shutdown", clear=True)
         tasks = [
             task
             for task in (
@@ -268,10 +278,71 @@ class AgentToolsPlugin(
     ) -> Optional[List[Dict[str, Any]]]:
         agent_result = await self._on_before_chat_request_agent(messages, payload)
         current = agent_result if agent_result is not None else messages
+        subagents_result = await self._on_before_chat_request_subagents(current, payload)
+        if subagents_result is not None:
+            current = subagents_result
         skills_result = await self._on_before_chat_request_skills(current, payload)
         if skills_result is not None:
             return skills_result
+        if subagents_result is not None:
+            return subagents_result
         return agent_result
+
+    async def _on_before_chat_request_subagents(
+        self,
+        messages: List[Dict[str, Any]],
+        payload: BeforeChatRequestPayload,
+    ) -> Optional[List[Dict[str, Any]]]:
+        chat_id = getattr(payload, "chat_id", None)
+        if chat_id is None:
+            return None
+        user_id = getattr(payload, "user_id", None)
+        session_id = getattr(payload, "session_id", None)
+        scope = compute_session_scope_key(chat_id, user_id, session_id)
+        if not self._subagent_registry.has_pending_summary(scope):
+            return None
+
+        for msg in messages:
+            if not isinstance(msg, dict) or msg.get("role") != "system":
+                continue
+            content = msg.get("content")
+            if isinstance(content, str) and content.startswith(_SUBAGENT_STATUS_MARKER):
+                return None
+
+        helper = getattr(self, "openai", None)
+        if helper is None:
+            return None
+        try:
+            allowed = await helper.resolve_allowed_plugins(
+                chat_id, session_id=session_id, user_id=user_id,
+            )
+        except Exception:
+            logging.debug(
+                "agent_tools subagent-status: resolve_allowed_plugins failed",
+                exc_info=True,
+            )
+            return None
+        plugin_id = self.get_plugin_id()
+        if not (allowed == ["All"] or plugin_id in (allowed or [])):
+            return None
+
+        summary = self._subagent_registry.format_scope_summary(scope)
+        if not summary:
+            return None
+
+        new_messages = list(messages)
+        new_messages.insert(
+            _dynamic_insert_index(new_messages),
+            {
+                "role": "system",
+                "content": (
+                    f"{_SUBAGENT_STATUS_MARKER}{summary}\n"
+                    "Use agent_tools.manage_subagents (actions: list, status, message, result, wait, cancel) "
+                    "to inspect, reply, or collect results."
+                ),
+            },
+        )
+        return new_messages
 
 
     def get_spec(self) -> List[Dict]:
@@ -646,6 +717,48 @@ class AgentToolsPlugin(
                 },
             },
             {
+                "name": "manage_subagents",
+                "description": (
+                    "Inspect, message, wait for, collect results from, or cancel running and recently "
+                    "finished subagents in this chat session."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["list", "status", "message", "result", "wait", "cancel"],
+                            "description": "Action to perform on tracked subagent runs.",
+                        },
+                        "run_id": {
+                            "type": "string",
+                            "description": "Subagent run id (required for status, message, result, wait, cancel).",
+                        },
+                        "text": {
+                            "type": "string",
+                            "description": "Message or answer text to send to the subagent (required for action=message).",
+                        },
+                        "timeout_seconds": {
+                            "type": "integer",
+                            "minimum": MANAGE_SUBAGENT_WAIT_MIN_SECONDS,
+                            "maximum": MANAGE_SUBAGENT_WAIT_MAX_SECONDS,
+                            "default": MANAGE_SUBAGENT_WAIT_DEFAULT_SECONDS,
+                            "description": (
+                                f"Wait timeout in seconds for action=wait "
+                                f"({MANAGE_SUBAGENT_WAIT_MIN_SECONDS}..{MANAGE_SUBAGENT_WAIT_MAX_SECONDS}, "
+                                f"default {MANAGE_SUBAGENT_WAIT_DEFAULT_SECONDS})."
+                            ),
+                        },
+                        "include_finished": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "Include finished subagent runs in action=list (default false).",
+                        },
+                    },
+                    "required": ["action"],
+                },
+            },
+            {
                 "name": "manage_goal_runs",
                 "description": (
                     "Start, list, inspect, or cancel background goal runs for this Telegram chat. "
@@ -809,6 +922,8 @@ class AgentToolsPlugin(
             return await self._cancel_pending_question(helper, **kwargs)
         if function_name == "run_subagents":
             return await self._run_subagents(helper, request_context=request_context, **kwargs)
+        if function_name == "manage_subagents":
+            return await self._manage_subagents(helper, request_context=request_context, **kwargs)
         if function_name == "deliver_to_user":
             return await self._deliver_to_user(helper, request_context=request_context, **kwargs)
         if function_name == "manage_goal_runs":
@@ -817,6 +932,172 @@ class AgentToolsPlugin(
             kwargs["request_id"] = getattr(request_context, "request_id", None) or kwargs.get("request_id")
             return await asyncio.to_thread(self._report_environment_issue, helper, **kwargs)
         return {"success": False, "error": f"Unknown agent tool: {function_name}"}
+
+    async def _manage_subagents(
+        self,
+        helper,
+        *,
+        request_context=None,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        action = str(kwargs.get("action") or "").strip().lower()
+        scope = self._resolve_subagent_scope(request_context, kwargs)
+
+        if action == "list":
+            include_finished = self._bool_arg(kwargs.get("include_finished"), default=False)
+            records = self._subagent_registry.list_runs(scope, include_finished=include_finished)
+            runs = [
+                self._subagent_registry.to_public_dict(
+                    record,
+                    include_result=False,
+                    include_steps=False,
+                )
+                for record in records
+            ]
+            return {
+                "success": True,
+                "action": "list",
+                "runs": runs,
+                "count": len(runs),
+                "unread_finished_count": self._subagent_registry.unread_finished_count(scope),
+            }
+
+        if action == "status":
+            run_id = str(kwargs.get("run_id") or "").strip()
+            if not run_id:
+                return {
+                    "success": False,
+                    "action": "status",
+                    "error": "manage_subagents action='status' requires run_id",
+                }
+            record = self._subagent_registry.get_run(run_id, scope=scope)
+            if record is None:
+                return {
+                    "success": False,
+                    "action": "status",
+                    "run_id": run_id,
+                    "error": f"Subagent run '{run_id}' not found",
+                }
+            return {
+                "success": True,
+                "action": "status",
+                "run": self._subagent_registry.to_public_dict(
+                    record,
+                    include_result=False,
+                    include_steps=True,
+                ),
+            }
+
+        if action == "message":
+            run_id = str(kwargs.get("run_id") or "").strip()
+            if not run_id:
+                return {
+                    "success": False,
+                    "action": "message",
+                    "error": "manage_subagents action='message' requires run_id",
+                }
+            text = str(kwargs.get("text") or "").strip()
+            if not text:
+                return {
+                    "success": False,
+                    "action": "message",
+                    "run_id": run_id,
+                    "error": "manage_subagents action='message' requires non-empty text",
+                }
+            res = self._subagent_registry.enqueue_message(run_id, text, scope=scope)
+            return {"action": "message", **res}
+
+        if action == "result":
+            run_id = str(kwargs.get("run_id") or "").strip()
+            if not run_id:
+                return {
+                    "success": False,
+                    "action": "result",
+                    "error": "manage_subagents action='result' requires run_id",
+                }
+            record = self._subagent_registry.get_run(run_id, scope=scope)
+            if record is None:
+                return {
+                    "success": False,
+                    "action": "result",
+                    "run_id": run_id,
+                    "error": f"Subagent run '{run_id}' not found",
+                }
+            if not record.is_finished:
+                response: Dict[str, Any] = {
+                    "success": False,
+                    "action": "result",
+                    "run_id": record.run_id,
+                    "status": record.status,
+                    "error": f"Subagent run '{record.run_id}' is not finished yet (status: {record.status})",
+                }
+                if record.pending_question is not None:
+                    response["pending_question"] = self._subagent_registry.to_public_dict(
+                        record,
+                        include_result=False,
+                        include_steps=False,
+                    ).get("pending_question")
+                return response
+            self._subagent_registry.acknowledge_run(run_id, scope=scope)
+            run_dict = self._subagent_registry.to_public_dict(
+                record,
+                include_result=True,
+                include_steps=True,
+            )
+            return {
+                "success": True,
+                "action": "result",
+                "run_id": record.run_id,
+                "id": record.subagent_id,
+                "role": record.role,
+                "status": record.status,
+                "result": record.result,
+                "published": run_dict.get("published", []),
+                "partial_artifacts": run_dict.get("partial_artifacts", []),
+                "error": record.error,
+                "duration_ms": record.duration_ms,
+                "run": run_dict,
+            }
+
+        if action == "wait":
+            run_id = str(kwargs.get("run_id") or "").strip()
+            if not run_id:
+                return {
+                    "success": False,
+                    "action": "wait",
+                    "error": "manage_subagents action='wait' requires run_id",
+                }
+            raw_timeout = kwargs.get("timeout_seconds")
+            if raw_timeout is None or isinstance(raw_timeout, bool):
+                timeout_seconds = MANAGE_SUBAGENT_WAIT_DEFAULT_SECONDS
+            else:
+                try:
+                    timeout_seconds = int(raw_timeout)
+                except (TypeError, ValueError, OverflowError):
+                    timeout_seconds = MANAGE_SUBAGENT_WAIT_DEFAULT_SECONDS
+            timeout_seconds = max(
+                MANAGE_SUBAGENT_WAIT_MIN_SECONDS,
+                min(timeout_seconds, MANAGE_SUBAGENT_WAIT_MAX_SECONDS),
+            )
+            res = await self._subagent_registry.wait_for_run(
+                run_id,
+                scope=scope,
+                timeout_seconds=timeout_seconds,
+            )
+            return {"action": "wait", **res}
+
+        if action == "cancel":
+            run_id = str(kwargs.get("run_id") or "").strip()
+            if not run_id:
+                return {
+                    "success": False,
+                    "action": "cancel",
+                    "error": "manage_subagents action='cancel' requires run_id",
+                }
+            res = self._subagent_registry.cancel_run(run_id, scope=scope)
+            return {"action": "cancel", **res}
+
+        return {"success": False, "error": f"Unsupported action: {action or '<empty>'}"}
 
     _ENV_ISSUE_CATEGORIES = frozenset({
         "missing_file",
@@ -1102,6 +1383,15 @@ class AgentToolsPlugin(
                 self._preserve_plan_on_next_request_start.discard(
                     compute_session_scope_key(chat_id, user_id, None)
                 )
+            if not payload.terminal_only and reason not in {"request_start", "final_delivery"}:
+                try:
+                    await self._subagent_registry.cancel_scope_async(
+                        scope,
+                        reason=f"Session reset ({reason})",
+                        clear=True,
+                    )
+                except Exception:
+                    logging.debug("agent_tools: cancel subagents on reset failed", exc_info=True)
             try:
                 await self._cancel_waiting_questions_for_reset(
                     int(chat_id),
@@ -1150,6 +1440,22 @@ class AgentToolsPlugin(
             self._preserve_plan_on_next_request_start.discard(
                 compute_session_scope_key(effective_chat_id, payload.user_id, payload.session_id)
             )
+        try:
+            await self._subagent_registry.cancel_scope_async(
+                scope,
+                reason="Session deleted",
+                clear=True,
+            )
+            if chat_id is None and getattr(payload, "user_id", None) is not None:
+                user_scope = compute_session_scope_key(None, payload.user_id, payload.session_id)
+                if user_scope != scope:
+                    await self._subagent_registry.cancel_scope_async(
+                        user_scope,
+                        reason="Session deleted",
+                        clear=True,
+                    )
+        except Exception:
+            logging.debug("agent_tools: cancel subagents on session delete failed", exc_info=True)
         if effective_chat_id is not None and payload.session_id is not None:
             try:
                 await self._cancel_waiting_questions_for_reset(
