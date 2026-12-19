@@ -18,15 +18,27 @@ _THINK_OPEN_RE = re.compile(r"^<think(?:(?![A-Za-z0-9_])[^>]*)?>", re.IGNORECASE
 _THINK_CLOSE_RE = re.compile(r"^</think(?:(?![A-Za-z0-9_])[^>]*)?>", re.IGNORECASE)
 _TAG_IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _PUA_CITATION_BLOCK_RE = re.compile(r"\ue200[^\ue201]*\ue201")
+_PUA_CITATION_UNCLOSED_TAIL_RE = re.compile(
+    r"\ue200(?:cite|entity|navlist|filecite|image|product)[\ue202-\ue20fA-Za-z0-9_.:-]*$"
+)
 _PUA_CITATION_CHAR_RE = re.compile(r"[\ue200-\ue20f]")
+_BARE_OPENAI_CITATION_RE = re.compile(
+    r"(?<![A-Za-z0-9_])cite(?:turn\d+(?:search|view|news|finance|weather|sports|file|image|video|map|browse|fetch|open|click)\d+)+(?![A-Za-z0-9_])"
+)
 
 
 def strip_pua_citation_markers(text: str) -> str:
-    """Remove unresolved OpenAI PUA citation blocks and stray PUA marker chars."""
-    if not text or not _PUA_CITATION_CHAR_RE.search(text):
+    """Remove unresolved OpenAI PUA citation blocks, stray PUA chars, and bare citation tokens."""
+    if not text:
         return text
-    text = _PUA_CITATION_BLOCK_RE.sub("", text)
-    return _PUA_CITATION_CHAR_RE.sub("", text)
+    if _PUA_CITATION_CHAR_RE.search(text):
+        text = _PUA_CITATION_BLOCK_RE.sub("", text)
+        if "\ue200" in text:
+            text = _PUA_CITATION_UNCLOSED_TAIL_RE.sub("", text)
+        text = _PUA_CITATION_CHAR_RE.sub("", text)
+    if "citeturn" in text:
+        text = _BARE_OPENAI_CITATION_RE.sub("", text)
+    return text
 
 
 class StreamingThinkTagFilter:

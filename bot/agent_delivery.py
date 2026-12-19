@@ -16,6 +16,7 @@ from .telegram_rich import (
     send_rich_markdown,
 )
 from .artifact_paths import is_deliverable
+from .chat_response_utils import strip_pua_citation_markers
 from .session_files import (
     finalize_direct_result_session_files,
     prepare_direct_result_session_files,
@@ -58,7 +59,7 @@ async def send_text_chunks(
     config: dict[str, Any] | None = None,
 ):
     sent = []
-    text = str(text or "")
+    text = strip_pua_citation_markers(str(text or ""))
     if parse_mode == constants.ParseMode.MARKDOWN and rich_messages_enabled(config):
         rich_required = rich_messages_required(config)
         if rich_markdown_fits(text):
@@ -216,7 +217,7 @@ async def _send_direct_payload(
                         raise
                     logger.exception("Failed to deliver artifact")
                     delivery_outcomes.append(False)
-        text = str(payload.get("text") or "").strip()
+        text = strip_pua_citation_markers(str(payload.get("text") or "")).strip()
         if delivery_outcomes is not None and not all(delivery_outcomes):
             title = None
         if title or text:

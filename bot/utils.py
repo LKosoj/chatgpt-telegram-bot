@@ -32,6 +32,7 @@ from telegram.ext import CallbackContext, ContextTypes
 from .i18n import localized_text
 
 from .artifact_paths import is_deliverable, is_protected_path, is_session_file_path
+from .chat_response_utils import strip_pua_citation_markers
 from .usage_tracker import UsageTracker
 from .pricing import resolve_chat_cost
 from .html_utils import HTMLVisualizer
@@ -1479,7 +1480,7 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                 )
             sent_messages.extend(artifact_messages)
 
-        text = str(result.get('text') or "").strip()
+        text = strip_pua_citation_markers(str(result.get('text') or "")).strip()
         if text:
             text_result = {
                 "direct_result": {
@@ -1497,7 +1498,8 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
         return sent_messages
 
     caption = result.get('caption')
-    caption_kwargs: dict[str, Any] = {'caption': str(caption)} if caption else {}
+    caption_text = strip_pua_citation_markers(str(caption)).strip() if caption else ""
+    caption_kwargs: dict[str, Any] = {'caption': caption_text} if caption_text else {}
 
     if kind == 'photo':
         if result_format == 'url':
@@ -1605,7 +1607,7 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
 
     if add_value or kind == 'text':
         # Split long messages into chunks
-        text = str((add_value if add_value else value) or "")
+        text = strip_pua_citation_markers(str((add_value if add_value else value) or "")).strip()
         chunks = split_into_chunks(text)
         rich_messages = []
         if result_format == 'markdown':

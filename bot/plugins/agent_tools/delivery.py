@@ -8,6 +8,7 @@ import time
 from typing import Any, Dict, List
 
 from ...artifact_paths import is_deliverable
+from ...chat_response_utils import strip_pua_citation_markers
 from ...session_files import resolve_effective_session_id, resolve_session_file_path
 from ...utils import compute_scope_key, compute_session_scope_key
 
@@ -17,7 +18,7 @@ class _DeliveryMixin:
 
     async def _deliver_to_user(self, helper, *, request_context=None, **kwargs) -> Dict:
         text_raw = kwargs.get("text")
-        final_text = "" if text_raw is None else str(text_raw).strip()
+        final_text = "" if text_raw is None else strip_pua_citation_markers(str(text_raw)).strip()
         status = str(kwargs.get("status") or "completed").strip().lower()
         if status not in {"completed", "blocked"}:
             return {"success": False, "error": "deliver_to_user status must be completed or blocked"}

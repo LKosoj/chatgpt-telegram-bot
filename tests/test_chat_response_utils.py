@@ -304,6 +304,63 @@ def test_strip_pua_citation_markers_strips_blocks_and_stray_chars():
     assert strip_pua_citation_markers(raw) == "Summary [OpenAI](https://openai.com) and stray end."
 
 
+def test_strip_pua_citation_markers_strips_unclosed_citation_tail_and_bare_tokens():
+    unclosed = "Вывод. \ue200cite\ue202turn699132view3\ue202turn699132view2"
+    assert strip_pua_citation_markers(unclosed).strip() == "Вывод."
+
+    bare = (
+        "В приложении я отделил карту тем девятитомника от выводов по прочитанным главам и собственной программы. "
+        "citeturn699132view3turn699132view2turn699132view1turn699132view0turn699132view4"
+    )
+    assert strip_pua_citation_markers(bare).strip() == (
+        "В приложении я отделил карту тем девятитомника от выводов по прочитанным главам и собственной программы."
+    )
+
+    normal = "Please cite turn 3 in the game notation."
+    assert strip_pua_citation_markers(normal) == normal
+
+
+@pytest.mark.asyncio
+async def test_deliver_to_user_and_direct_result_strip_citation_markers(tmp_path):
+    from bot.agent_delivery import send_agent_response
+    from bot.plugins.agent_tools import AgentToolsPlugin
+
+    plugin = AgentToolsPlugin()
+    plugin.storage_root = str(tmp_path)
+    result = await plugin._deliver_to_user(
+        helper=None,
+        chat_id=123,
+        user_id=456,
+        text=(
+            "Готово. \ue200cite\ue202turn699132view3\ue202turn699132view2\ue201 "
+            "citeturn699132view1turn699132view0"
+        ),
+    )
+    assert result["success"] is True
+    assert result["direct_result"]["text"] == "Готово."
+
+    sent_texts: list[str] = []
+
+    class FakeBot:
+        async def send_message(self, **kwargs):
+            sent_texts.append(kwargs["text"])
+            return SimpleNamespace(message_id=1)
+
+    await send_agent_response(
+        FakeBot(),
+        chat_id=123,
+        response={
+            "direct_result": {
+                "kind": "final",
+                "text": "Ответ. citeturn699132view3turn699132view2",
+                "artifacts": [],
+            }
+        },
+        config={"telegram_rich_messages_enabled": False},
+    )
+    assert sent_texts == ["Ответ."]
+
+
 def test_choice_message_text_strips_pua_citation_markers_and_preserves_markdown():
     choice = _choice(
         "Here is the answer "
