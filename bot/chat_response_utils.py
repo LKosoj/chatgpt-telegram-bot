@@ -17,14 +17,25 @@ RAW_TOOL_RESULT_RE = re.compile(r"^Function\s+[\w.\-]+\s+returned:\s*", re.IGNOR
 _THINK_OPEN_RE = re.compile(r"^<think(?:(?![A-Za-z0-9_])[^>]*)?>", re.IGNORECASE)
 _THINK_CLOSE_RE = re.compile(r"^</think(?:(?![A-Za-z0-9_])[^>]*)?>", re.IGNORECASE)
 _TAG_IDENT_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_PUA_CITATION_BLOCK_RE = re.compile(r"\ue200[^\ue201]*\ue201")
+_PUA_CITATION_CHAR_RE = re.compile(r"[\ue200-\ue20f]")
+
+
+def strip_pua_citation_markers(text: str) -> str:
+    """Remove unresolved OpenAI PUA citation blocks and stray PUA marker chars."""
+    if not text or not _PUA_CITATION_CHAR_RE.search(text):
+        return text
+    text = _PUA_CITATION_BLOCK_RE.sub("", text)
+    return _PUA_CITATION_CHAR_RE.sub("", text)
 
 
 class StreamingThinkTagFilter:
-    """Stateful streaming filter that strips ``<think>...</think>`` blocks across chunks."""
+    """Stateful streaming filter that strips ``<think>...</think>`` and PUA citation blocks across chunks."""
 
     def __init__(self, *, max_tag_len: int = 256) -> None:
         self._in_think: bool = False
         self._pending: str = ""
+        self._pua_pending: str = ""
         self._max_tag_len: int = max_tag_len
 
     def _is_tag_prefix(self, candidate: str, tag: str) -> bool:
@@ -35,7 +46,7 @@ class StreamingThinkTagFilter:
             return tag.startswith(lower)
         return lower.startswith(tag) and lower[len(tag)] not in _TAG_IDENT_CHARS
 
-    def feed(self, chunk: str) -> str:
+    def _feed_think(self, chunk: str) -> str:
         if not chunk:
             return ""
         buf = self._pending + chunk
@@ -83,13 +94,57 @@ class StreamingThinkTagFilter:
             pos = lt + 1
         return "".join(out)
 
+    def _feed_pua(self, text: str) -> str:
+        if not text:
+            return ""
+        buf = self._pua_pending + text
+        self._pua_pending = ""
+        if not _PUA_CITATION_CHAR_RE.search(buf):
+            return buf
+
+        out: list[str] = []
+        pos = 0
+        n = len(buf)
+        while pos < n:
+            m = _PUA_CITATION_CHAR_RE.search(buf, pos)
+            if m is None:
+                out.append(buf[pos:])
+                break
+            idx = m.start()
+            if idx > pos:
+                out.append(buf[pos:idx])
+            if buf[idx] == "\ue200":
+                end = buf.find("\ue201", idx + 1)
+                if end != -1:
+                    pos = end + 1
+                    continue
+                rest = buf[idx:]
+                if len(rest) < self._max_tag_len:
+                    self._pua_pending = rest
+                    break
+                pos = idx + 1
+                continue
+            pos = idx + 1
+        return "".join(out)
+
+    def _flush_pua(self) -> str:
+        if not self._pua_pending:
+            return ""
+        pending = self._pua_pending
+        self._pua_pending = ""
+        return strip_pua_citation_markers(pending)
+
+    def feed(self, chunk: str) -> str:
+        return self._feed_pua(self._feed_think(chunk))
+
     def flush(self) -> str:
         if self._in_think:
             self._pending = ""
-            return ""
-        pending = self._pending
-        self._pending = ""
-        return pending
+            think_tail = ""
+        else:
+            think_tail = self._pending
+            self._pending = ""
+        return self._feed_pua(think_tail) + self._flush_pua()
 
 
 def choice_message_text(choice: Any) -> str:
@@ -99,6 +154,7 @@ def choice_message_text(choice: Any) -> str:
         return ""
     content = THINK_BLOCK_RE.sub("", content)
     content = THINK_TAG_RE.sub("\n", content)
+    content = strip_pua_citation_markers(content)
     content = content.strip()
     if RAW_TOOL_RESULT_RE.match(content):
         return ""

@@ -5,10 +5,12 @@ import pytest
 from bot.chat_response_utils import (
     EMPTY_MODEL_RESPONSE_ERROR,
     StreamingThinkTagFilter,
+    choice_message_text,
     finalize_chat_answer,
     first_choice_or_raise,
     format_usage_and_plugins_footer,
     leading_system_count,
+    strip_pua_citation_markers,
 )
 
 
@@ -286,6 +288,75 @@ def test_think_filter_respects_max_tag_len():
     oversized = "<think " + ("x" * 40)
     _, full = _run_filter([oversized], max_tag_len=16)
     assert full == oversized
+
+
+# ---------------------------------------------------------------------------
+# PUA citation marker sanitization
+# ---------------------------------------------------------------------------
+
+
+def test_strip_pua_citation_markers_strips_blocks_and_stray_chars():
+    raw = (
+        "Summary [OpenAI](https://openai.com)"
+        "\ue200cite\ue202turn272258search1\ue202turn272258search4\ue201"
+        " and stray\ue202\ue20f end."
+    )
+    assert strip_pua_citation_markers(raw) == "Summary [OpenAI](https://openai.com) and stray end."
+
+
+def test_choice_message_text_strips_pua_citation_markers_and_preserves_markdown():
+    choice = _choice(
+        "Here is the answer "
+        "\ue200cite\ue202turn272258search1\ue202turn272258search4\ue201 "
+        "see [docs](https://example.com/docs)."
+    )
+    assert choice_message_text(choice) == "Here is the answer  see [docs](https://example.com/docs)."
+
+
+def test_think_filter_strips_pua_citation_across_chunk_boundaries():
+    chunks = [
+        "Result ",
+        "\ue200ci",
+        "te\ue202turn272258",
+        "search1",
+        "\ue201 [link](https://example.com)",
+    ]
+    emitted, full = _run_filter(chunks)
+    assert "turn272258" not in "".join(emitted)
+    assert full == "Result  [link](https://example.com)"
+
+
+def test_think_filter_strips_pua_citation_single_char_streaming():
+    text = "Answer\ue200cite\ue202turn272258search1\ue201 done."
+    emitted, full = _run_filter(list(text))
+    assert "cite" not in "".join(emitted)
+    assert full == "Answer done."
+
+
+def test_think_filter_unclosed_pua_flushes_without_pua_chars():
+    emitted, full = _run_filter(["Hello ", "\ue200trailing\ue202text"])
+    assert emitted == ["Hello ", ""]
+    assert full == "Hello trailingtext"
+    assert not any("\ue200" <= ch <= "\ue20f" for ch in full)
+
+
+def test_think_filter_unclosed_pua_respects_max_tag_len():
+    oversized = "Hi \ue200" + ("a" * 30)
+    emitted, full = _run_filter([oversized], max_tag_len=16)
+    assert emitted == ["Hi " + ("a" * 30)]
+    assert full == "Hi " + ("a" * 30)
+    assert not any("\ue200" <= ch <= "\ue20f" for ch in full)
+
+
+def test_think_filter_combines_think_blocks_and_pua_markers():
+    chunks = [
+        "<thi",
+        "nk>secret \ue200cite\ue202turn1\ue201</think>",
+        "Visible\ue200cite\ue202turn2",
+        "search0\ue201!",
+    ]
+    _, full = _run_filter(chunks)
+    assert full == "Visible!"
 
 
 # ---------------------------------------------------------------------------

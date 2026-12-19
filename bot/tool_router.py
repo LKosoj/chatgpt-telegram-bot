@@ -10,9 +10,17 @@ from .model_constants import LLMGATEWAY_DECISIONS_MODEL
 logger = logging.getLogger(__name__)
 
 ENABLE_DOMAIN_TOOL_NAME = "enable_tool_domain"
+SPLIT_TO_SUBAGENTS_QUESTION_ID = "split_to_subagents"
+_SUBAGENT_PLUGIN_ID = "agent_tools"
 DEFAULT_TOOL_ROUTER_THRESHOLD = 0.35
 DEFAULT_TOOL_ROUTER_MIN_PLUGINS = 15
 AUTO_CHAT_MODE_MAX_QUERY_CHARS = 4000
+SUBAGENT_SPLIT_HINT = (
+    "Note: This request may involve 2+ independent parallel branches or subtasks. "
+    "If splitting the work into parallel branches makes sense here, consider using "
+    "`agent_tools.run_subagents` to run them concurrently and then synthesize the results. "
+    "This is optional — handle the request directly if a single sequential pass is simpler or faster."
+)
 
 
 def truncate_auto_chat_mode_query(
@@ -146,6 +154,7 @@ class ToolRoutingState:
     full_allowed_plugins: list[str]
     enabled_domains: set[str] = field(default_factory=set)
     remaining_domains: dict[str, list[str]] = field(default_factory=dict)
+    suggest_subagents: bool = False
 
     def enable_domains(self, requested_domains: Sequence[str]) -> dict[str, Any]:
         enabled_now: list[str] = []
@@ -237,6 +246,31 @@ def append_enable_domain_tool(
     if meta_spec is not None:
         result.append(meta_spec)
     return result
+
+
+def build_subagent_split_hint(routing: ToolRoutingState | None) -> str | None:
+    if routing is None or not routing.suggest_subagents:
+        return None
+    return SUBAGENT_SPLIT_HINT
+
+
+def inject_subagent_split_hint(
+    messages: Sequence[Mapping[str, Any]],
+    routing: ToolRoutingState | None,
+) -> list[dict[str, Any]]:
+    hint = build_subagent_split_hint(routing)
+    result: list[Any] = list(messages)
+    if not hint:
+        return result
+    if any(
+        isinstance(msg, Mapping) and msg.get("role") == "system" and msg.get("content") == hint
+        for msg in result
+    ):
+        return result
+    hint_message: dict[str, Any] = {"role": "system", "content": hint}
+    if result and isinstance(result[0], Mapping) and result[0].get("role") == "system":
+        return [result[0], hint_message, *result[1:]]
+    return [hint_message, *result]
 
 
 def _message_text_preview(content: Any, *, max_chars: int = 500) -> str:
@@ -358,6 +392,7 @@ async def route_turn_tools(
     if not state_text:
         return unrouted
 
+    include_subagent_question = _SUBAGENT_PLUGIN_ID in full_set
     questions = {
         domain_id: {
             "type": "noul",
@@ -369,6 +404,26 @@ async def route_turn_tools(
         }
         for domain_id in candidate_domains
     }
+    if include_subagent_question:
+        questions[SPLIT_TO_SUBAGENTS_QUESTION_ID] = {
+            "type": "noul",
+            "instructions": (
+                "Does the user request involve 2 or more independent parallel branches or subtasks "
+                "(such as comparing multiple items/options, researching multiple topics/sources, "
+                "or processing multiple independent files/parts) where running parallel subagents "
+                "would be beneficial?"
+            ),
+            "criteria": {
+                "true": (
+                    "The request has 2+ independent subtasks or branches that can be researched, "
+                    "analyzed, or processed in parallel by separate subagents."
+                ),
+                "false": (
+                    "The request is a single task, a sequential workflow, or simple enough to handle "
+                    "directly without parallel subagents."
+                ),
+            },
+        }
 
     try:
         response = await gateway_client.decisions(
@@ -394,6 +449,12 @@ async def route_turn_tools(
         if prob is not None and prob >= threshold:
             selected_domains.add(domain_id)
 
+    suggest_subagents = False
+    if include_subagent_question:
+        split_prob = _extract_true_probability(answers.get(SPLIT_TO_SUBAGENTS_QUESTION_ID))
+        if split_prob is not None and split_prob >= threshold:
+            suggest_subagents = True
+
     active_plugins: list[str] = []
     active_set: set[str] = set()
     for plugin_name in pinned:
@@ -407,26 +468,35 @@ async def route_turn_tools(
                 active_plugins.append(plugin_name)
                 active_set.add(plugin_name)
 
+    if suggest_subagents and _SUBAGENT_PLUGIN_ID in full_set and _SUBAGENT_PLUGIN_ID not in active_set:
+        active_plugins.append(_SUBAGENT_PLUGIN_ID)
+        active_set.add(_SUBAGENT_PLUGIN_ID)
+
     # Preserve any unmapped/custom plugins so we never silently break unknown plugins.
     for plugin_name in full_list:
         if plugin_name not in _ALL_MAPPED_PLUGINS and plugin_name not in active_set:
             active_plugins.append(plugin_name)
             active_set.add(plugin_name)
 
-    remaining_domains = {
-        domain_id: plugins
-        for domain_id, plugins in candidate_domains.items()
-        if domain_id not in selected_domains
-    }
+    remaining_domains: dict[str, list[str]] = {}
+    for domain_id, plugins in candidate_domains.items():
+        if domain_id in selected_domains:
+            continue
+        remaining = [p for p in plugins if p not in active_set]
+        if remaining:
+            remaining_domains[domain_id] = remaining
+        else:
+            selected_domains.add(domain_id)
 
     usage = response.get("usage") if isinstance(response, Mapping) else None
     cost_rub = usage.get("cost_rub") if isinstance(usage, Mapping) else None
     logger.info(
-        "Tool router routed mode=%s domains=%s active_plugins=%d/%d cost_rub=%s",
+        "Tool router routed mode=%s domains=%s active_plugins=%d/%d suggest_subagents=%s cost_rub=%s",
         mode_key or "default",
         sorted(selected_domains),
         len(active_plugins),
         len(full_list),
+        suggest_subagents,
         cost_rub,
     )
 
@@ -436,6 +506,7 @@ async def route_turn_tools(
         full_allowed_plugins=full_list,
         enabled_domains=selected_domains,
         remaining_domains=remaining_domains,
+        suggest_subagents=suggest_subagents,
     )
 
 

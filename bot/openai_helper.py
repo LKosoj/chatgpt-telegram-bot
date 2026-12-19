@@ -120,6 +120,7 @@ from .tool_router import (
     DEFAULT_TOOL_ROUTER_MIN_PLUGINS,
     DEFAULT_TOOL_ROUTER_THRESHOLD,
     append_enable_domain_tool,
+    inject_subagent_split_hint,
     route_chat_mode_via_decisions,
     route_turn_tools,
     truncate_auto_chat_mode_query,
@@ -2199,6 +2200,9 @@ class OpenAIHelper:
                 tools = await self._prepare_turn_tools(
                     chat_id, session_id, memory_user_id, model_to_use, messages
                 )
+                routing = self._tool_routing_store().get(state_key)
+                messages = inject_subagent_split_hint(messages, routing)
+                common_args['messages'] = messages
 
                 if tools:
                     common_args['tools'] = tools
@@ -3446,6 +3450,10 @@ class OpenAIHelper:
             if self.config['enable_functions']:
                 tools = await self._prepare_turn_tools(
                     chat_id, session_id, user_id or chat_id, vision_model, common_args['messages']
+                )
+                routing = self._tool_routing_store().get(state_key)
+                common_args['messages'] = inject_subagent_split_hint(
+                    common_args['messages'], routing
                 )
                 if tools:
                     common_args['tools'] = tools

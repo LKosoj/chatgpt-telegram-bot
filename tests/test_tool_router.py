@@ -11,10 +11,14 @@ from bot.model_constants import LLMGATEWAY_DECISIONS_MODEL
 from bot.openai_tool_handler import handle_function_call
 from bot.tool_router import (
     ENABLE_DOMAIN_TOOL_NAME,
+    SPLIT_TO_SUBAGENTS_QUESTION_ID,
+    SUBAGENT_SPLIT_HINT,
     TOOL_DOMAINS,
     ToolRoutingState,
     build_decision_state,
     build_enable_domain_tool_spec,
+    build_subagent_split_hint,
+    inject_subagent_split_hint,
     route_chat_mode_via_decisions,
     route_turn_tools,
 )
@@ -852,3 +856,278 @@ async def test_chat_run_non_stream_propagates_and_pops_tool_routing():
         ([], routing_retry),
         (["ddg_web_search"], routing_retry),
     ]
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_sends_split_to_subagents_only_when_agent_tools_allowed():
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(return_value={"answers": {}}),
+    )
+
+    # Included when agent_tools is in full_allowed_plugins (normal mode).
+    await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "Compare Python, Rust, and Go for CLI tools"}],
+        mode_key="assistant",
+    )
+    _, questions_with = gateway.decisions.call_args.args
+    assert SPLIT_TO_SUBAGENTS_QUESTION_ID in questions_with
+    assert questions_with[SPLIT_TO_SUBAGENTS_QUESTION_ID]["type"] == "noul"
+
+    # Also included in skills_agent mode where agent_tools is pinned.
+    gateway.decisions.reset_mock()
+    await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "Research three competitors in parallel"}],
+        mode_key="skills_agent",
+    )
+    _, questions_pinned = gateway.decisions.call_args.args
+    assert SPLIT_TO_SUBAGENTS_QUESTION_ID in questions_pinned
+
+    # Omitted when agent_tools is not in full_allowed_plugins.
+    gateway.decisions.reset_mock()
+    plugins_without_agent = [p for p in _all_mapped_plugins() if p != "agent_tools"]
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=plugins_without_agent,
+        messages=[{"role": "user", "content": "Compare A, B, and C"}],
+        mode_key="assistant",
+        min_plugins=10,
+    )
+    _, questions_without = gateway.decisions.call_args.args
+    assert SPLIT_TO_SUBAGENTS_QUESTION_ID not in questions_without
+    assert routing.suggest_subagents is False
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_split_to_subagents_above_threshold_enables_agent_tools():
+    answers = {
+        domain_id: {"type": "noul", "noul": False, "probabilities": {"true": 0.05, "false": 0.95}}
+        for domain_id in TOOL_DOMAINS
+    }
+    answers["web"] = {"type": "noul", "noul": True, "probabilities": {"true": 0.80, "false": 0.20}}
+    answers[SPLIT_TO_SUBAGENTS_QUESTION_ID] = {
+        "type": "noul",
+        "noul": True,
+        "probabilities": {"true": 0.72, "false": 0.28},
+    }
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(return_value={"answers": answers}),
+    )
+
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "Compare pricing and features of 4 cloud providers"}],
+        mode_key="assistant",
+        threshold=0.35,
+    )
+
+    assert routing.routed is True
+    assert routing.suggest_subagents is True
+    assert "agent_tools" in routing.active_plugins
+    assert "mcp_server" not in routing.active_plugins
+    assert routing.remaining_domains.get("agent_skills") == ["mcp_server"]
+    assert "agent_skills" not in routing.enabled_domains
+
+    # If mcp_server is not allowed, agent_skills has no leftover plugins and is removed from remaining_domains.
+    plugins_no_mcp = [p for p in _all_mapped_plugins() if p != "mcp_server"]
+    routing_no_mcp = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=plugins_no_mcp,
+        messages=[{"role": "user", "content": "Compare pricing and features of 4 cloud providers"}],
+        mode_key="assistant",
+        threshold=0.35,
+        min_plugins=10,
+    )
+    assert routing_no_mcp.suggest_subagents is True
+    assert "agent_tools" in routing_no_mcp.active_plugins
+    assert "agent_skills" not in routing_no_mcp.remaining_domains
+    assert "agent_skills" in routing_no_mcp.enabled_domains
+
+
+@pytest.mark.asyncio
+async def test_route_turn_tools_split_to_subagents_below_threshold_keeps_false():
+    answers = {
+        domain_id: {"type": "noul", "noul": False, "probabilities": {"true": 0.05, "false": 0.95}}
+        for domain_id in TOOL_DOMAINS
+    }
+    answers[SPLIT_TO_SUBAGENTS_QUESTION_ID] = {
+        "type": "noul",
+        "noul": False,
+        "probabilities": {"true": 0.20, "false": 0.80},
+    }
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(return_value={"answers": answers}),
+    )
+
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "What time is it in Tokyo?"}],
+        mode_key="assistant",
+        threshold=0.35,
+    )
+
+    assert routing.routed is True
+    assert routing.suggest_subagents is False
+    assert "agent_tools" not in routing.active_plugins
+    assert "agent_tools" in routing.remaining_domains.get("agent_skills", [])
+
+
+def test_inject_subagent_split_hint_is_idempotent_and_non_mutating():
+    routing_off = ToolRoutingState(
+        routed=True,
+        active_plugins=["agent_tools"],
+        full_allowed_plugins=["agent_tools"],
+        suggest_subagents=False,
+    )
+    assert build_subagent_split_hint(None) is None
+    assert build_subagent_split_hint(routing_off) is None
+
+    original = [
+        {"role": "system", "content": "You are helpful."},
+        {"role": "user", "content": "Compare A and B"},
+    ]
+    assert inject_subagent_split_hint(original, routing_off) == original
+
+    routing_on = ToolRoutingState(
+        routed=True,
+        active_plugins=["agent_tools"],
+        full_allowed_plugins=["agent_tools"],
+        suggest_subagents=True,
+    )
+    hint = build_subagent_split_hint(routing_on)
+    assert hint == SUBAGENT_SPLIT_HINT
+
+    injected = inject_subagent_split_hint(original, routing_on)
+    assert len(original) == 2  # original list not mutated
+    assert len(injected) == 3
+    assert injected[0] == original[0]
+    assert injected[1] == {"role": "system", "content": SUBAGENT_SPLIT_HINT}
+    assert injected[2] == original[1]
+
+    # Idempotent when applied again to already-injected messages.
+    injected_twice = inject_subagent_split_hint(injected, routing_on)
+    assert injected_twice == injected
+
+    # Works when there is no leading system message.
+    no_system = [{"role": "user", "content": "Compare A and B"}]
+    injected_no_sys = inject_subagent_split_hint(no_system, routing_on)
+    assert injected_no_sys[0] == {"role": "system", "content": SUBAGENT_SPLIT_HINT}
+    assert injected_no_sys[1] == no_system[0]
+
+
+@pytest.mark.asyncio
+async def test_openai_helper_injects_subagent_split_hint_without_mutating_history():
+    from bot.openai_helper import OpenAIHelper
+
+    helper = OpenAIHelper.__new__(OpenAIHelper)
+    helper.config = {
+        "model": "gpt-test",
+        "max_history_size": 10,
+        "max_conversation_age_minutes": 60,
+        "bot_language": "en",
+        "auto_chat_modes": False,
+        "big_model_to_use": "",
+        "n_choices": 1,
+        "presence_penalty": 0,
+        "frequency_penalty": 0,
+        "enable_functions": True,
+        "tool_router_enabled": True,
+        "tool_router_threshold": 0.35,
+        "tool_router_min_plugins": 15,
+    }
+    helper.chat_modes_registry = SimpleNamespace(
+        get_mode_by_system_prompt=lambda _p: None,
+        get_mode=lambda _k: None,
+    )
+    helper.session_logger = None
+    helper.gateway_client = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(
+            return_value={
+                "answers": {
+                    **{
+                        domain_id: {"type": "noul", "noul": False, "probabilities": {"true": 0.05, "false": 0.95}}
+                        for domain_id in TOOL_DOMAINS
+                    },
+                    SPLIT_TO_SUBAGENTS_QUESTION_ID: {
+                        "type": "noul",
+                        "noul": True,
+                        "probabilities": {"true": 0.85, "false": 0.15},
+                    },
+                }
+            }
+        ),
+    )
+    helper.plugin_manager = SimpleNamespace(
+        get_functions_specs=lambda _h, _m, active: [
+            {"type": "function", "function": {"name": f"{p}.run", "parameters": {"type": "object"}}}
+            for p in active
+        ],
+    )
+
+    chat_id = 42
+    initial_history = [
+        {"role": "system", "content": "Base mode prompt"},
+        {"role": "user", "content": "Compare 3 frameworks in parallel"},
+    ]
+    helper.conversations[chat_id] = list(initial_history)
+    helper.loaded_conversation_sessions[chat_id] = "sess-1"
+    helper.db = SimpleNamespace(
+        get_conversation_context_async=AsyncMock(
+            return_value=({"messages": list(initial_history)}, None, 0.7, 70, "sess-1")
+        ),
+    )
+
+    helper._chat_state_key = lambda cid: cid
+    helper._OpenAIHelper__max_age_reached = lambda _cid: False
+    helper._restore_saved_response_images = AsyncMock()
+    helper._add_to_history = AsyncMock()
+    helper.get_current_model_async = AsyncMock(return_value="gpt-test")
+    helper._OpenAIHelper__count_tokens = lambda _msgs, _model: 100
+    helper._context_window = lambda _model: 128000
+    helper.get_max_tokens = lambda _model, _pct, _cid: 1000
+    helper.resolve_allowed_plugins = AsyncMock(return_value=_all_mapped_plugins())
+    helper._apply_before_chat_request_mutators = AsyncMock(
+        side_effect=lambda **_kw: list(helper.conversations[chat_id])
+    )
+
+    seen_budget_messages = []
+    seen_completion_messages = []
+
+    def _fake_budget(msgs, _tools, _model, max_tokens):
+        seen_budget_messages.append(list(msgs))
+        return max_tokens
+
+    async def _fake_completion(**kwargs):
+        seen_completion_messages.append(list(kwargs["messages"]))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Done", tool_calls=None))],
+        )
+
+    helper.check_chat_request_budget = _fake_budget
+    helper._create_chat_response_completion = _fake_completion
+
+    await helper._common_get_chat_response(
+        chat_id=chat_id,
+        query="Compare 3 frameworks in parallel",
+        stream=False,
+        session_id="sess-1",
+        user_id=chat_id,
+    )
+
+    assert len(seen_budget_messages) == 1
+    assert len(seen_completion_messages) == 1
+    hint_msg = {"role": "system", "content": SUBAGENT_SPLIT_HINT}
+    assert hint_msg in seen_budget_messages[0]
+    assert hint_msg in seen_completion_messages[0]
+    # Persisted conversation history must remain untouched.
+    assert hint_msg not in helper.conversations[chat_id]
+    assert len(helper.conversations[chat_id]) == 2
