@@ -2765,3 +2765,46 @@ def test_steering_buffer_preserves_mode():
     payload = bot._steering_buffer_payload(item)
     assert payload["mode"] == "steer"
     bot._release_buffered_session(payload)
+
+
+@pytest.mark.asyncio
+async def test_wrap_with_indicator_cancels_inner_task_and_waits_for_cleanup():
+    from bot.utils import wrap_with_indicator
+
+    started = asyncio.Event()
+    release_work = asyncio.Event()
+    cleanup_done = False
+    completed = False
+
+    async def inner_work():
+        nonlocal cleanup_done, completed
+        started.set()
+        try:
+            await release_work.wait()
+            completed = True
+        finally:
+            await asyncio.sleep(0)
+            cleanup_done = True
+
+    chat = SimpleNamespace(send_action=AsyncMock())
+    update = SimpleNamespace(
+        effective_chat=chat,
+        effective_message=SimpleNamespace(is_topic_message=False),
+    )
+    app = SimpleNamespace(create_task=lambda coro, update=None: asyncio.create_task(coro))
+    context = SimpleNamespace(application=app)
+
+    outer = asyncio.create_task(
+        wrap_with_indicator(update, context, inner_work, chat_action="typing")
+    )
+    await started.wait()
+
+    outer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await outer
+
+    # Inner task must be cancelled and its cleanup finished before outer exits.
+    assert cleanup_done is True
+    release_work.set()
+    await asyncio.sleep(0)
+    assert completed is False

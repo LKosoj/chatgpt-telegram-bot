@@ -726,6 +726,13 @@ async def wrap_with_indicator(update: Update, context: CallbackContext, coroutin
                     break
             
             return await task
+    except asyncio.CancelledError:
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, Exception):
+            pass
+        raise
     except asyncio.TimeoutError as exc:
         task.cancel()
         raise telegram.error.TimedOut("Operation timed out") from exc
