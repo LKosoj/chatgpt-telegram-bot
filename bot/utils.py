@@ -1470,9 +1470,20 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                 )
             artifact_payload = dict(artifact)
             artifact_payload["preserve_after_delivery"] = True
-            artifact_messages = await handle_direct_result(
-                config, update, {"direct_result": artifact_payload}, bot=bot, session_id=session_id
-            )
+            try:
+                artifact_messages = await handle_direct_result(
+                    config, update, {"direct_result": artifact_payload}, bot=bot, session_id=session_id
+                )
+            except telegram.error.BadRequest as exc:
+                if (
+                    artifact.get("optional")
+                    and artifact.get("kind") == "photo"
+                    and artifact.get("format") == "url"
+                    and str(exc).lower() == "failed to get http url content"
+                ):
+                    logging.warning("Telegram could not fetch optional photo, skipping it")
+                    continue
+                raise
             if not artifact_messages:
                 raise RuntimeError(
                     "final artifact was not delivered "

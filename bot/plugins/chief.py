@@ -648,6 +648,7 @@ class ChiefPlugin(Plugin):
                         "kind": "photo",
                         "format": "url",
                         "value": item['image'],
+                        "optional": True,
                         "caption": f"🍳 {item['title']}",
                     }
                     for item in enhanced

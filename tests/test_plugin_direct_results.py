@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from telegram import MessageEntity
 from telegram.constants import ReactionEmoji
+from telegram.error import BadRequest
 
 
 _INSERTED_MODULES = []
@@ -219,6 +220,26 @@ async def test_handle_direct_result_text_branch_rich_required_raises():
         )
 
     message.reply_text.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_final_skips_unavailable_optional_photo_and_sends_next_photo_and_text():
+    message = FakeMessage()
+    message.reply_photo.side_effect = [
+        BadRequest("Failed to get http url content"),
+        SimpleNamespace(message_id=203),
+    ]
+    photos = [
+        {"kind": "photo", "format": "url", "value": url, "optional": True}
+        for url in ("https://example.com/1.jpg", "https://example.com/2.jpg")
+    ]
+    response = {"direct_result": {"kind": "final", "artifacts": photos, "text": "Рецепты"}}
+
+    sent = await handle_direct_result(_config(), FakeUpdate(message), response)
+
+    assert message.reply_photo.await_args.kwargs["photo"] == photos[1]["value"]
+    assert message.reply_text.await_args.kwargs["text"] == "Рецепты"
+    assert [item.message_id for item in sent] == [203, 200]
 
 
 @pytest.mark.asyncio

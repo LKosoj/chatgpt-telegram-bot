@@ -276,6 +276,7 @@ async def test_get_recipe_sends_dish_photos_before_text(monkeypatch):
         "kind": "photo",
         "format": "url",
         "value": "https://img.example.com/0.jpg",
+        "optional": True,
         "caption": "🍳 Dish 0",
     }
     assert artifacts[1]["value"] == "https://img.example.com/2.jpg"
