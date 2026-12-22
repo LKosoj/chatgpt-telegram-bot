@@ -1,9 +1,12 @@
 """То, что ядро получает как application.bot / context.bot."""
 from __future__ import annotations
 
+import asyncio
+import io
 import logging
 import os
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from .base import MediaContent, MessageEdit, Messenger, OutgoingMessage, RemoteFile
@@ -28,19 +31,19 @@ def _chat_id(chat_id: Any) -> Any:
     return chat_id
 
 
-def _upload(content: Any, filename: str | None) -> Any:
+async def _upload(content: Any, filename: str | None) -> Any:
     if isinstance(content, UploadFile):
         return UploadFile(content.content, filename or content.filename)
     if hasattr(content, 'read'):
         name = getattr(content, 'name', None)
         if filename is None and isinstance(name, (str, os.PathLike)):
             filename = os.path.basename(name)
-        return UploadFile(content.read(), filename)
+        data = content.read() if isinstance(content, io.BytesIO) else await asyncio.to_thread(content.read)
+        return UploadFile(data, filename)
     if isinstance(content, (bytes, bytearray)):
         return UploadFile(bytes(content), filename)
     if filename and isinstance(content, os.PathLike):
-        with open(content, 'rb') as file:
-            return UploadFile(file.read(), filename)
+        return UploadFile(await asyncio.to_thread(Path(content).read_bytes), filename)
     return content
 
 
@@ -101,7 +104,7 @@ class BotClient:
     ) -> Message:
         return await self._send(OutgoingMessage(
             _chat_id(chat_id), text=caption, parse_mode=parse_mode, entities=tuple(caption_entities or ()),
-            media=MediaContent(kind, _upload(content, filename)), reply_markup=reply_markup,
+            media=MediaContent(kind, await _upload(content, filename)), reply_markup=reply_markup,
             reply_to_message_id=reply_to_message_id, message_thread_id=message_thread_id, extra=_extra(extra),
         ))
 

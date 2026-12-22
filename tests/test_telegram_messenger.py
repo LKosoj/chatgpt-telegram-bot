@@ -468,3 +468,30 @@ def test_builder_settings(monkeypatch, config, local_mode, base_url, proxy):
     assert builder.calls.get('base_url') == base_url
     assert builder.calls.get('proxy') == proxy
     assert builder.calls.get('get_updates_proxy') == proxy
+
+
+async def test_close_runs_bot_shutdown_and_clears_app_on_error():
+    calls = []
+
+    class FakeBot:
+        async def shutdown(self):
+            calls.append('bot.shutdown')
+
+    class FakeApp:
+        updater = None
+        running = False
+        bot = FakeBot()
+
+        async def shutdown(self):
+            calls.append('app.shutdown')
+            raise telegram.error.NetworkError('boom')
+
+    messenger = adapter.create_messenger({'token': TOKEN})
+    messenger._app = FakeApp()
+
+    with pytest.raises(NetworkError):
+        await messenger.close()
+
+    assert calls == ['app.shutdown', 'bot.shutdown']
+    assert messenger._app is None
+    await messenger.close()  # повторный вызов безопасен

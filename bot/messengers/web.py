@@ -31,6 +31,7 @@ _USER_ID = web.RequestKey('user_id', int)
 _MIN_PASSWORD_LENGTH = 16
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 _MAX_FEED_ITEMS = 500
+_MAX_REMEMBERED_FILES = 2000
 _POLL_SECONDS = 25
 _INLINE_IMAGES = {'image/jpeg', 'image/png', 'image/webp', 'image/gif'}
 # Ответ модели — чужой текст: оставляем только оформление, остальное вырезаем
@@ -87,7 +88,7 @@ class WebMessenger(SimpleMessenger):
         self._host = host
         self._port = port
         self._feeds = {user_id: _Feed() for user_id in users}
-        self._files: dict[str, tuple[int, StoredFile]] = {}
+        self._files: OrderedDict[str, tuple[int, StoredFile]] = OrderedDict()
         self._commands: list[tuple[str, str]] = []
         self._runner: web.AppRunner | None = None
         self._inbox: Inbox | None = None
@@ -164,6 +165,8 @@ class WebMessenger(SimpleMessenger):
         if file is None:
             return None
         self._files[file.id] = (user_id, file)
+        while len(self._files) > _MAX_REMEMBERED_FILES:
+            self._files.popitem(last=False)
         return {'url': f'/api/file/{file.id}', 'name': file.name, 'image': file.mime in _INLINE_IMAGES}
 
     # --- HTTP ---

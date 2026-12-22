@@ -48,8 +48,10 @@ class CommandHandler(Handler):
         if not (entity and entity.type == TextEntity.BOT_COMMAND and entity.offset == 0 and message.text):
             return None
         bot = message.get_bot()
-        parts = [*message.text[1:entity.length].split('@'), bot.username]
-        if parts[0].lower() not in self.commands or parts[1].lower() != bot.username.lower():
+        cmd, sep, target = message.text[1:entity.length].partition('@')
+        if cmd.lower() not in self.commands:
+            return None
+        if sep and (not bot.username or target.lower() != bot.username.lower()):
             return None
         if not self.filters.check_update(update):
             return False
@@ -238,9 +240,11 @@ class Application:
         def stop() -> None:
             raise SystemExit
 
+        installed_signals: list[signal.Signals] = []
         try:
             for sig in _STOP_SIGNALS:
                 loop.add_signal_handler(sig, stop)
+                installed_signals.append(sig)
         except (NotImplementedError, ValueError) as error:
             logger.warning('Could not add signal handlers: %r', error)
 
@@ -255,14 +259,29 @@ class Application:
         except (KeyboardInterrupt, SystemExit):
             pass
         finally:
+            for sig in installed_signals:
+                with contextlib.suppress(NotImplementedError, ValueError):
+                    loop.remove_signal_handler(sig)
             try:
                 if listening:
-                    loop.run_until_complete(self.messenger.stop_listening())
+                    try:
+                        loop.run_until_complete(self.messenger.stop_listening())
+                    except Exception:
+                        logger.exception('Failed to stop listening during shutdown')
                 self.running = False
-                loop.run_until_complete(self._drain())
-                loop.run_until_complete(self.messenger.close())
+                try:
+                    loop.run_until_complete(self._drain())
+                except Exception:
+                    logger.exception('Failed to drain background tasks during shutdown')
+                try:
+                    loop.run_until_complete(self.messenger.close())
+                except Exception:
+                    logger.exception('Failed to close messenger during shutdown')
                 if self.post_shutdown:
-                    loop.run_until_complete(self.post_shutdown(self))
+                    try:
+                        loop.run_until_complete(self.post_shutdown(self))
+                    except Exception:
+                        logger.exception('post_shutdown failed')
             finally:
                 if close_loop:
                     loop.close()

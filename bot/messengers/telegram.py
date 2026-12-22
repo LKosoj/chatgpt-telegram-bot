@@ -236,15 +236,31 @@ class TelegramMessenger(Messenger):
                 await app.stop()
 
     async def close(self) -> None:
-        app = self._app
+        app, self._app = self._app, None
         if app is None:
             return
-        await self.stop_listening()
-        with _errors():
-            await app.shutdown()
-            # После неудачного connect() app.shutdown() ничего не делает, а соединения уже открыты
-            await app.bot.shutdown()
-        self._app = None
+        first_error: Exception | None = None
+        try:
+            with _errors():
+                if app.updater and app.updater.running:
+                    await app.updater.stop()
+                if app.running:
+                    await app.stop()
+        except Exception as error:
+            first_error = error
+        try:
+            with _errors():
+                await app.shutdown()
+        except Exception as error:
+            first_error = first_error or error
+        try:
+            with _errors():
+                # После неудачного connect() app.shutdown() ничего не делает, а соединения уже открыты
+                await app.bot.shutdown()
+        except Exception as error:
+            first_error = first_error or error
+        if first_error is not None:
+            raise first_error
 
     async def send(self, message: OutgoingMessage) -> Message:
         extra = dict(message.extra)

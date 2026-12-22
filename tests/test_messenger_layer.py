@@ -615,3 +615,44 @@ def test_load_messenger_rejects_service_modules():
     for name in ('base', 'router', 'simple', '../x', 'nope'):
         with pytest.raises(ValueError):
             m.load_messenger(name)
+
+
+def test_command_handler_allows_bot_without_username():
+    class NoUsernameMessenger(FakeMessenger):
+        me = m.User(1, 'Bot', username=None, is_bot=True)
+
+    client = m.BotClient(NoUsernameMessenger())
+    handler = m.CommandHandler('start', lambda u, c: None)
+
+    plain = m.Update(1, message=m.Message(
+        1, m.Chat(5, 'private'), text='/start hi',
+        entities=(m.TextEntity(m.TextEntity.BOT_COMMAND, 0, 6),),
+    )).bind(client)
+    targeted = m.Update(2, message=m.Message(
+        2, m.Chat(5, 'private'), text='/start@other',
+        entities=(m.TextEntity(m.TextEntity.BOT_COMMAND, 0, 12),),
+    )).bind(client)
+
+    assert handler.check_update(plain) == (['hi'], True)
+    assert handler.check_update(targeted) is None
+
+
+def test_run_continues_cleanup_when_stop_listening_fails(loop):
+    class FailingStopMessenger(FakeMessenger):
+        async def stop_listening(self):
+            self.calls.append('stop_listening')
+            raise m.NetworkError('down')
+
+    messenger = FailingStopMessenger()
+    messenger.updates = [_text_update()]
+
+    async def post_shutdown(app):
+        messenger.calls.append('post_shutdown')
+
+    async def trigger_stop(update, context):
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    app = m.Application(messenger, post_shutdown=post_shutdown)
+    app.add_handler(m.MessageHandler(filters.TEXT, trigger_stop))
+    app.run(close_loop=False)
+    assert messenger.calls == ['connect', 'listen', 'stop_listening', 'close', 'post_shutdown']

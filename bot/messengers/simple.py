@@ -256,7 +256,7 @@ class SimpleMessenger(Messenger):
             message.caption = text or None
         else:
             message.text = text
-            if command := re.match(r'/\w+', text):
+            if command := re.match(r'/[a-zA-Z0-9_]{1,32}(?:@[a-zA-Z0-9_]+)?(?=\s|$)', text):
                 message.entities = (TextEntity(TextEntity.BOT_COMMAND, 0, command.end()),)
         dispatch = self._listening()  # пока сохраняли файл, бот мог начать останавливаться
         # Бот просил ответить именно на его вопрос (ForceReply)

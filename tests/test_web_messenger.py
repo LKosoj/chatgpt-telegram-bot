@@ -431,3 +431,38 @@ assert not [k for k, v in sys.modules.items() if v is not None and (k == 'telegr
         timeout=60,
     )
     assert result.returncode == 0, result.stderr
+
+
+async def test_simple_messenger_does_not_treat_paths_or_cyrillic_as_commands(simple_app):
+    app, messenger = simple_app
+    texts, commands = [], []
+
+    async def on_cmd(update, context):
+        commands.append(update.message.text)
+
+    async def on_text(update, context):
+        texts.append(update.message.text)
+
+    app.add_handler(CommandHandler('ask', on_cmd))
+    app.add_handler(MessageHandler(filters.TEXT & (~filters.COMMAND), on_text))
+    await _listen(app)
+
+    await messenger.inbox.receive(USER, 'Имя', '/etc/hosts')
+    await messenger.inbox.receive(USER, 'Имя', '/привет мир')
+    await messenger.inbox.receive(USER, 'Имя', '/ask@otherbot')
+    await messenger.inbox.receive(USER, 'Имя', '/ask@bot ok')
+    await _until(lambda: len(texts) == 2 and len(commands) == 1)
+
+    assert texts == ['/etc/hosts', '/привет мир']
+    assert commands == ['/ask@bot ok']
+
+
+def test_web_messenger_caps_published_files(tmp_path, monkeypatch):
+    from bot.messengers import web as web_mod
+    from bot.messengers.simple import StoredFile
+
+    monkeypatch.setattr(web_mod, '_MAX_REMEMBERED_FILES', 2)
+    messenger = WebMessenger({USER: PASSWORD}, '127.0.0.1', 0)
+    for idx in range(3):
+        messenger._publish_file(USER, StoredFile(f'f{idx}', f'{idx}.txt', 'text/plain', tmp_path / f'{idx}.txt'))
+    assert list(messenger._files) == ['f1', 'f2']

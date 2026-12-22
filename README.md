@@ -192,9 +192,6 @@ Startup order:
 | `evals/` | LLM-as-judge quality evals; deliberately outside the deterministic suites (see [`evals/README.md`](evals/README.md)) |
 | `data/` | Default plugin storage root (created on startup; ignored by git) |
 
-The repository also keeps a generated codebase map under
-`.cli-proxy/.codebase_map/` used by agent tooling.
-
 ---
 
 ## Requirements
