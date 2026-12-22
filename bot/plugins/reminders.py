@@ -10,9 +10,7 @@ from .plugin import Plugin
 from .background import BackgroundTask
 from .hooks import DashboardTaskItem
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
-from telegram.error import TelegramError, TimedOut
-from telegram.ext import ContextTypes
+from ..messengers import Button, Context, Keyboard, Message, MessengerError, TimedOut, Update
 
 # Lease window for a claimed-but-not-yet-delivered reminder. Short on purpose:
 # sending is a single Telegram HTTP call, not an agent turn, so it only needs
@@ -168,7 +166,7 @@ class RemindersPlugin(Plugin):
         ]
 
     @staticmethod
-    def _extract_command_args(update: Update, context: ContextTypes.DEFAULT_TYPE) -> str:
+    def _extract_command_args(update: Update, context: Context) -> str:
         args = getattr(context, "args", None) if context is not None else None
         if args:
             return " ".join(str(part) for part in args).strip()
@@ -179,7 +177,7 @@ class RemindersPlugin(Plugin):
             return rest.strip()
         return text
 
-    async def handle_set_reminder_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_set_reminder_command(self, update: Update, context: Context) -> None:
         message = update.effective_message
         if message is None:
             return
@@ -211,7 +209,7 @@ class RemindersPlugin(Plugin):
         value = result.get("direct_result", {}).get("value") or str(result)
         await message.reply_text(value)
 
-    async def handle_delete_reminder_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_delete_reminder_command(self, update: Update, context: Context) -> None:
         message = update.effective_message
         if message is None:
             return
@@ -236,7 +234,7 @@ class RemindersPlugin(Plugin):
         value = result.get("direct_result", {}).get("value") or str(result)
         await message.reply_text(value)
 
-    def _build_reminders_keyboard(self, reminders: list) -> InlineKeyboardMarkup:
+    def _build_reminders_keyboard(self, reminders: list) -> Keyboard:
         """Строит клавиатуру списка напоминаний: ряд просмотр/удаление на каждое + кнопка закрытия"""
         keyboard = []
 
@@ -246,7 +244,7 @@ class RemindersPlugin(Plugin):
 
             # Создаем ряд из двух кнопок для каждого напоминания
             keyboard.append([
-                InlineKeyboardButton(
+                Button(
                     text=self.t(
                         "reminders_button_label",
                         time=formatted_time,
@@ -254,7 +252,7 @@ class RemindersPlugin(Plugin):
                     ) + self._repeat_summary(r),
                     callback_data=f"reminder:view:{r['id']}"
                 ),
-                InlineKeyboardButton(
+                Button(
                     text=self.t("reminders_delete_button"),
                     callback_data=f"reminder:delete:{r['id']}"
                 )
@@ -262,10 +260,10 @@ class RemindersPlugin(Plugin):
 
         # Добавляем кнопку закрытия
         keyboard.append([
-            InlineKeyboardButton(self.t("reminders_close_menu"), callback_data="reminder:close_menu:")
+            Button(self.t("reminders_close_menu"), callback_data="reminder:close_menu:")
         ])
 
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
     async def _list_for_chat(self, user_id, chat_id):
         query = "SELECT * FROM reminders WHERE owner_id = ? AND status != 'sent'"
@@ -293,7 +291,7 @@ class RemindersPlugin(Plugin):
         )
         return self.t("reminders_sending_retry") if row else self.t("reminders_not_found")
 
-    async def handle_prompt_constructor(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_prompt_constructor(self, update: Update, context: Context) -> None:
         """Обработчик для конструктора промптов"""
         message = update.message
         if message is None:
@@ -795,7 +793,7 @@ class RemindersPlugin(Plugin):
 
         return {"error": self.t("reminders_unknown_function")}
 
-    async def handle_reminder_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_reminder_callback(self, update: Update, context: Context) -> None:
         """Обработчик callback-запросов от кнопок напоминаний"""
         query = update.callback_query
         if query is None:
@@ -913,7 +911,7 @@ class RemindersPlugin(Plugin):
             )
         return items
 
-    async def handle_rem_ui_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool | None:
+    async def handle_rem_ui_callback(self, update: Update, context: Context) -> bool | None:
         """Handle lightweight reminder callbacks triggered from the unified /tasks dashboard."""
         query = update.callback_query
         if query is None:
@@ -930,7 +928,7 @@ class RemindersPlugin(Plugin):
         if action != "delete" or not reminder_id or self.db_handle is None:
             try:
                 await query.answer(self.t("reminders_not_found"), show_alert=True)
-            except TelegramError:
+            except MessengerError:
                 pass
             return
 
@@ -938,13 +936,13 @@ class RemindersPlugin(Plugin):
         if not await self._delete_for_chat(owner_id, update.effective_chat.id, reminder_id):
             try:
                 await query.answer(await self._delete_error(owner_id, update.effective_chat.id, reminder_id), show_alert=True)
-            except TelegramError:
+            except MessengerError:
                 pass
             return
 
         deleted_text = self.t("reminders_deleted", reminder_id=reminder_id)
         try:
             await query.answer(deleted_text)
-        except TelegramError:
+        except MessengerError:
             pass
         return True

@@ -81,6 +81,7 @@ async function post(url, fields) {
   for (const [key, value] of Object.entries(fields)) body.append(key, value);
   const answer = await fetch(url, {method: 'POST', body, headers: {'X-Bot-Web': '1'}});
   if (answer.status === 401 && url !== '/api/login') showLogin(true);
+  if (answer.status === 503) showNotice('Бот перезапускается, попробуйте чуть позже');
   return answer;
 }
 
@@ -167,7 +168,7 @@ async function send(text, file) {
   let answer;
   try { answer = await post('/api/message', file ? {text, file} : {text}); } catch { }
   if (answer?.ok) { $('list').scrollTop = $('list').scrollHeight; return true; }
-  showNotice(answer?.status === 413 ? 'Файл больше 50 МБ' : 'Не отправлено, попробуйте ещё раз');
+  if (answer?.status !== 503) showNotice(answer?.status === 413 ? 'Файл больше 50 МБ' : 'Не отправлено, попробуйте ещё раз');
   return false;
 }
 

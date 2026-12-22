@@ -6,11 +6,7 @@ import logging
 from pathlib import Path
 from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ParseMode
-from telegram.error import BadRequest
-from telegram.ext import ContextTypes
-
+from ..messengers import BadRequest, Button, Context, Keyboard, ParseMode, Update
 from ..plugins.hooks import DashboardTaskItem, TasksDashboardPayload
 from ..usage_tracker import get_global_usage_summary_async
 from ..utils import get_thread_id, is_admin
@@ -127,34 +123,34 @@ class AdminPanelMixin:
             return openai.plugin_manager
         return getattr(self, "plugin_manager", None)
 
-    def _build_admin_keyboard(self, active_tab: str) -> InlineKeyboardMarkup:
+    def _build_admin_keyboard(self, active_tab: str) -> Keyboard:
         def _label(tab: str, text: str) -> str:
             return f"• {text}" if tab == active_tab else text
 
-        return InlineKeyboardMarkup(
+        return Keyboard(
             [
                 [
-                    InlineKeyboardButton(
+                    Button(
                         _label("spend", "💰 Расходы / Spend"),
                         callback_data=f"{ADMIN_UI_PREFIX}:spend",
                     ),
-                    InlineKeyboardButton(
+                    Button(
                         _label("tasks", "⚙️ Задачи / Tasks"),
                         callback_data=f"{ADMIN_UI_PREFIX}:tasks",
                     ),
                 ],
                 [
-                    InlineKeyboardButton(
+                    Button(
                         _label("plugins", "🧩 Плагины / Plugins"),
                         callback_data=f"{ADMIN_UI_PREFIX}:plugins",
                     ),
                 ],
                 [
-                    InlineKeyboardButton(
+                    Button(
                         "🔄 Обновить",
                         callback_data=f"{ADMIN_UI_PREFIX}:refresh:{active_tab}",
                     ),
-                    InlineKeyboardButton(
+                    Button(
                         "✖ Закрыть",
                         callback_data=f"{ADMIN_UI_PREFIX}:close",
                     ),
@@ -289,7 +285,7 @@ class AdminPanelMixin:
 
         return _truncate_html_lines(lines)
 
-    async def _render_admin_tab(self, tab: str, user_id: int | None, chat_id: int = 0) -> tuple[str, InlineKeyboardMarkup]:
+    async def _render_admin_tab(self, tab: str, user_id: int | None, chat_id: int = 0) -> tuple[str, Keyboard]:
         normalized_tab = tab if tab in ADMIN_TABS else "spend"
         if normalized_tab == "tasks":
             text = await self._render_admin_tasks_tab(user_id, chat_id)
@@ -299,7 +295,7 @@ class AdminPanelMixin:
             text = await self._render_admin_spend_tab()
         return text, self._build_admin_keyboard(normalized_tab)
 
-    async def admin_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def admin_command(self, update: Update, context: Context) -> None:
         message = require_message(update)
         if message is None:
             return
@@ -320,7 +316,7 @@ class AdminPanelMixin:
             parse_mode=ParseMode.HTML,
         )
 
-    async def handle_admin_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_admin_callback(self, update: Update, context: Context) -> None:
         query = require_query(update)
         if query is None:
             return

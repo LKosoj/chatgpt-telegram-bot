@@ -13,9 +13,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.ext import filters
 
+from ..messengers import Button, Keyboard, filters
 from .background import BackgroundTask
 from .plugin import Plugin
 
@@ -1063,14 +1062,14 @@ class TextDocumentQAPlugin(Plugin):
         status = self.t("text_doc_rag_status_on" if enabled else "text_doc_rag_status_off")
         return self.t("text_doc_rag_menu", status=status, count=len(documents))
 
-    async def _rag_menu_markup(self, chat_id: str) -> InlineKeyboardMarkup:
+    async def _rag_menu_markup(self, chat_id: str) -> Keyboard:
         enabled = await self.is_rag_enabled_async(chat_id)
         toggle_action = "disable" if enabled else "enable"
         toggle_key = "text_doc_rag_button_disable" if enabled else "text_doc_rag_button_enable"
-        return InlineKeyboardMarkup([
-            [InlineKeyboardButton(self.t(toggle_key), callback_data=f"textdocqa:rag:{toggle_action}")],
-            [InlineKeyboardButton(self.t("text_doc_rag_button_list"), callback_data="textdocqa:rag:list")],
-            [InlineKeyboardButton(self.t("text_doc_rag_button_close"), callback_data="textdocqa:rag:close")],
+        return Keyboard([
+            [Button(self.t(toggle_key), callback_data=f"textdocqa:rag:{toggle_action}")],
+            [Button(self.t("text_doc_rag_button_list"), callback_data="textdocqa:rag:list")],
+            [Button(self.t("text_doc_rag_button_close"), callback_data="textdocqa:rag:close")],
         ])
 
     def _load_json_file(self, path: Path) -> Dict:

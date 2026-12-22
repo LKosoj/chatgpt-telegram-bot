@@ -5,9 +5,6 @@ import os
 from pathlib import Path
 from typing import Any, Sequence
 
-import telegram
-from telegram import MessageEntity, constants
-
 from .telegram_rich import (
     MAX_RICH_MARKDOWN_BYTES,
     rich_markdown_fits,
@@ -17,6 +14,7 @@ from .telegram_rich import (
 )
 from .artifact_paths import is_deliverable
 from .chat_response_utils import strip_pua_citation_markers
+from .messengers import BadRequest, ParseMode, TextEntity
 from .session_files import (
     finalize_direct_result_session_files,
     prepare_direct_result_session_files,
@@ -58,12 +56,12 @@ async def send_text_chunks(
     text: str,
     reply_to_message_id: int | None = None,
     message_thread_id: int | None = None,
-    parse_mode=constants.ParseMode.MARKDOWN,
+    parse_mode=ParseMode.MARKDOWN,
     config: dict[str, Any] | None = None,
 ):
     sent = []
     text = strip_pua_citation_markers(str(text or ""))
-    if parse_mode == constants.ParseMode.MARKDOWN and rich_messages_enabled(config):
+    if parse_mode == ParseMode.MARKDOWN and rich_messages_enabled(config):
         rich_required = rich_messages_required(config)
         if rich_markdown_fits(text):
             try:
@@ -90,8 +88,8 @@ async def send_text_chunks(
                 len(text.encode("utf-8")),
                 MAX_RICH_MARKDOWN_BYTES,
             )
-    message_parts: Sequence[tuple[str, list[MessageEntity] | None]]
-    if parse_mode == constants.ParseMode.MARKDOWN:
+    message_parts: Sequence[tuple[str, list[TextEntity] | None]]
+    if parse_mode == ParseMode.MARKDOWN:
         message_parts = render_markdown_message_entities(text)
     else:
         message_parts = [(chunk, None) for chunk in split_into_chunks(text)]
@@ -110,7 +108,7 @@ async def send_text_chunks(
             kwargs["message_thread_id"] = message_thread_id
         try:
             sent.append(await bot.send_message(**kwargs))
-        except telegram.error.BadRequest:
+        except BadRequest:
             kwargs["parse_mode"] = None
             kwargs.pop("entities", None)
             sent.append(await bot.send_message(**kwargs))
@@ -234,7 +232,7 @@ async def _send_direct_payload(
                     text=f"{title}\n\n{text}" if title and text else (title or text),
                     reply_to_message_id=reply_to_message_id,
                     message_thread_id=message_thread_id,
-                    parse_mode=constants.ParseMode.MARKDOWN,
+                    parse_mode=ParseMode.MARKDOWN,
                     config=config,
                 ))
                 if delivery_outcomes is not None and text:
@@ -256,7 +254,7 @@ async def _send_direct_payload(
             text=text or "Done.",
             reply_to_message_id=reply_to_message_id,
             message_thread_id=message_thread_id,
-            parse_mode=constants.ParseMode.MARKDOWN if payload.get("format") == "markdown" else None,
+            parse_mode=ParseMode.MARKDOWN if payload.get("format") == "markdown" else None,
             config=config,
         )
 

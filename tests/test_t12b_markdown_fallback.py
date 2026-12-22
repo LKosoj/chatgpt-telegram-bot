@@ -20,8 +20,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
-from telegram import constants
-from telegram.error import BadRequest
+
+from bot.messengers import BadRequest, ChatType, ParseMode
 
 _INSERTED_MODULES = []
 
@@ -81,7 +81,7 @@ class FakeUpdate:
     def __init__(self, message):
         self.message = message
         self.effective_message = message
-        self.effective_chat = SimpleNamespace(id=message.chat_id, type=constants.ChatType.PRIVATE)
+        self.effective_chat = SimpleNamespace(id=message.chat_id, type=ChatType.PRIVATE)
         self.effective_user = message.from_user
 
 
@@ -106,11 +106,11 @@ async def test_send_markdown_or_plain_multi_chunk_reply_to_only_first_chunk(monk
 
     assert update.message.reply_text.await_count == 3
     calls = update.message.reply_text.await_args_list
-    assert calls[0].kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert calls[0].kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert calls[0].kwargs["reply_to_message_id"] is None  # enable_quoting False, private chat
     assert "parse_mode" not in calls[1].kwargs
     assert calls[1].kwargs["text"] == "chunk one"
-    assert calls[2].kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert calls[2].kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert calls[2].kwargs["reply_to_message_id"] is None
     assert calls[2].kwargs["text"] == "chunk two"
 
@@ -174,7 +174,7 @@ async def test_media_group_execute_sends_markdown_first_then_falls_back_on_bad_r
     assert message.reply_text.await_count == 2
     first_kwargs = message.reply_text.await_args_list[0].kwargs
     second_kwargs = message.reply_text.await_args_list[1].kwargs
-    assert first_kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert first_kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert "parse_mode" not in second_kwargs
     assert second_kwargs["text"] == "broken *markdown"
 

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import InlineKeyboardMarkup
 
 from bot.database import Database
+from bot.messengers import Keyboard
 from bot.plugin_manager import PluginManager
 from bot.plugins.agent_cron import AgentCronPlugin
 from bot.plugins.agent_tools import AgentToolsPlugin
@@ -30,7 +30,7 @@ def dashboard_db(tmp_path, monkeypatch):
     Database._reset_singleton()
 
 
-def _flatten_callbacks(markup: InlineKeyboardMarkup) -> list[str]:
+def _flatten_callbacks(markup: Keyboard) -> list[str]:
     return [btn.callback_data for row in markup.inline_keyboard for btn in row]
 
 

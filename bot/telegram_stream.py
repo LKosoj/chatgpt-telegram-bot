@@ -11,7 +11,7 @@ The module owns only the generic part of the streaming loop: chunking by
 ``chunk_size``, throttling/backoff, and guaranteed delivery of the final
 chunk. Everything transport-specific (how to edit/send a message, what a
 direct_result means for this call site) is injected as callbacks by the
-caller — the module never touches python-telegram-bot directly.
+caller — the module never touches the messenger client directly.
 """
 from __future__ import annotations
 
@@ -21,8 +21,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Any, AsyncIterator, Awaitable, Callable, Optional
 
-from telegram.error import RetryAfter, TimedOut
-
+from .messengers import RetryAfter, TimedOut
 from .utils import is_direct_result, log_exception_shape, split_into_chunks
 
 logger = logging.getLogger(__name__)
@@ -31,10 +30,9 @@ logger = logging.getLogger(__name__)
 def retry_after_seconds(exc: RetryAfter) -> float:
     """Normalize ``RetryAfter.retry_after`` to a plain float of seconds.
 
-    In python-telegram-bot 22.x ``retry_after`` is ``int`` by default and
-    ``datetime.timedelta`` when ``PTB_TIMEDELTA=true`` (opt-in early for a future
-    major version where ``timedelta`` becomes the only type); ``asyncio.sleep``
-    does not accept ``timedelta`` directly.
+    The adapter passes ``retry_after`` through as is: ``int``, ``float`` or
+    ``datetime.timedelta``; ``asyncio.sleep`` does not accept ``timedelta``
+    directly.
     """
     value = exc.retry_after
     if isinstance(value, timedelta):
@@ -43,7 +41,7 @@ def retry_after_seconds(exc: RetryAfter) -> float:
 
 # Колбэки — единственное, что знает о конкретном транспорте (обычный чат по
 # chat_id+message_id, инлайн по inline_message_id, vision-реплай и т.п.).
-# Сам модуль ни разу не вызывает python-telegram-bot напрямую.
+# Сам модуль ни разу не вызывает клиента мессенджера напрямую.
 EditFn = Callable[[Any, str, bool], Awaitable[None]]        # (message_id, text, markdown) -> None
 SendFn = Callable[[str, bool], Awaitable[Any]]               # (text, markdown) -> объект с .message_id
 DirectResultFn = Callable[[str, int], Awaitable[None]]        # (raw_content, total_tokens) -> None

@@ -14,13 +14,6 @@ from typing import Any, Dict, cast
 import httpx
 
 from uuid import uuid4
-from telegram import BotCommandScopeAllGroupChats, MessageEntity, Update, constants
-from telegram import InlineKeyboardMarkup, InlineKeyboardButton
-from telegram import BotCommand
-from telegram.error import RetryAfter, TimedOut, BadRequest
-from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, \
-    filters, InlineQueryHandler, CallbackQueryHandler, Application, ContextTypes, TypeHandler, \
-    Defaults
 
 
 from .utils import is_group_chat, get_thread_id, message_text, wrap_with_indicator, split_into_chunks, \
@@ -49,8 +42,11 @@ from .session_files import (
     prepare_direct_result_session_files,
 )
 from .conversation_key import get_conversation_key
-from .messengers import TELEGRAM, load_messenger
-from .messengers.bridge import BRIDGE_TOKEN, MessengerBridge
+from .messengers import (
+    TELEGRAM, Application, BadRequest, BotCommand, Button, CallbackQueryHandler, ChatAction, ChatType,
+    CommandHandler, CommandScope, Context, InlineQueryHandler, Keyboard, MessageHandler, ParseMode,
+    RetryAfter, TextEntity, TimedOut, TypeHandler, Update, filters, load_messenger,
+)
 from .request_context import RequestContext
 from .steering_router import SteeringDecision
 from .tool_result import direct_result_payload, json_dict
@@ -109,7 +105,6 @@ def _positive_int_env(name: str, default: int) -> int:
 
 
 WAITING_PROMPT = 1
-DEFAULT_TELEGRAM_BASE_URL = 'http://localhost:8081/bot'
 DEFAULT_CREDITS_API_URL = "https://api.vsegpt.ru/v1/balance"
 
 
@@ -304,7 +299,7 @@ class ChatGPTTelegramBot(
 
         return self._user_language_cache.setdefault(user_id, language)
 
-    async def prepare_user_language(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def prepare_user_language(self, update: Update, context: Context) -> None:
         set_current_language(await self._get_user_language_async(update))
         if getattr(update, "message", None) is not None and getattr(update, "effective_chat", None) is not None:
             self._notify_busy_status_chat_activity(
@@ -496,7 +491,7 @@ class ChatGPTTelegramBot(
         if not self.config.get("telegram_rich_drafts", True):
             return False
         chat = getattr(update, "effective_chat", None)
-        return getattr(chat, "type", None) == constants.ChatType.PRIVATE
+        return getattr(chat, "type", None) == ChatType.PRIVATE
 
     @staticmethod
     def _new_rich_draft_id() -> int:
@@ -959,7 +954,7 @@ class ChatGPTTelegramBot(
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update) if index == 0 else None,
                     text=chunk,
-                    parse_mode=constants.ParseMode.MARKDOWN
+                    parse_mode=ParseMode.MARKDOWN
                 )
             except BadRequest:
                 await update.effective_message.reply_text(
@@ -983,7 +978,7 @@ class ChatGPTTelegramBot(
             
             self._inline_cache_cleanup_time = current_time
 
-    async def help(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def help(self, update: Update, context: Context) -> None:
         """
         Shows the help menu.
         """
@@ -1038,7 +1033,7 @@ class ChatGPTTelegramBot(
                 help_sections.append(text)
         return '\n\n'.join(help_sections)
 
-    async def stats(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def stats(self, update: Update, context: Context):
         """
         Возвращает статистику использования токенов за текущий день и месяц,
         а также информацию о сессиях пользователя.
@@ -1100,18 +1095,18 @@ class ChatGPTTelegramBot(
             ) + "\n"
             text_current_session += "----------------------------\n"
 
-        if update.effective_chat.type in (constants.ChatType.GROUP, constants.ChatType.SUPERGROUP):
+        if update.effective_chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
             await message.reply_text(text_current_session or localized_text('session_none', bot_language),
-                                     parse_mode=constants.ParseMode.MARKDOWN)
+                                     parse_mode=ParseMode.MARKDOWN)
             return
 
-        buttons = InlineKeyboardMarkup([[InlineKeyboardButton(
+        buttons = Keyboard([[Button(
             localized_text('plugins_menu_back', bot_language), callback_data=f'stats_ui:summary:{user_id}',
         )]])
         if view == 'parameters':
             await callback.edit_message_text(
                 text_current_session or localized_text('session_none', bot_language),
-                parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons,
+                parse_mode=ParseMode.MARKDOWN, reply_markup=buttons,
             )
             return
 
@@ -1219,14 +1214,14 @@ class ChatGPTTelegramBot(
                 + f"{localized_text('usage_today', bot_language)}: ${current_cost['cost_today']:.2f}\n"
                 + f"{localized_text('usage_month', bot_language)}: ${current_cost['cost_month']:.2f}"
                 + text_budget)
-            buttons = InlineKeyboardMarkup([[
-                InlineKeyboardButton(localized_text('stats_details', bot_language), callback_data=f'stats_ui:details:{user_id}'),
-                InlineKeyboardButton(localized_text('stats_parameters', bot_language), callback_data=f'stats_ui:parameters:{user_id}'),
+            buttons = Keyboard([[
+                Button(localized_text('stats_details', bot_language), callback_data=f'stats_ui:details:{user_id}'),
+                Button(localized_text('stats_parameters', bot_language), callback_data=f'stats_ui:parameters:{user_id}'),
             ]])
             if callback:
-                await callback.edit_message_text(short_text, parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons)
+                await callback.edit_message_text(short_text, parse_mode=ParseMode.MARKDOWN, reply_markup=buttons)
             else:
-                await message.reply_text(short_text, parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons)
+                await message.reply_text(short_text, parse_mode=ParseMode.MARKDOWN, reply_markup=buttons)
             return
 
         stats_fragments = await self.openai.plugin_manager.collect_fragments(
@@ -1238,7 +1233,7 @@ class ChatGPTTelegramBot(
             text_current_session + text_all_sessions + text_today + text_month + text_budget
             + "".join(stats_fragments)
         )
-        await callback.edit_message_text(usage_text, parse_mode=constants.ParseMode.MARKDOWN, reply_markup=buttons)
+        await callback.edit_message_text(usage_text, parse_mode=ParseMode.MARKDOWN, reply_markup=buttons)
 
     async def get_credits(self):
         api_key = self.config['api_key']
@@ -1260,7 +1255,7 @@ class ChatGPTTelegramBot(
         else:
             return f"{response.status_code}: {response.text}"
 
-    async def resend(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def resend(self, update: Update, context: Context):
         """
         Resend the last request
         """
@@ -1289,9 +1284,8 @@ class ChatGPTTelegramBot(
         # Restore the saved prompt without the /resend command entities.
         logger.info(f'Resending the last prompt from user: {msg.from_user.name} '
                      f'(id: {msg.from_user.id})')
-        with msg._unfrozen() as message:
-            message.text = self.last_message[key]
-            message.entities = ()
+        msg.text = self.last_message[key]
+        msg.entities = ()
 
         await self.prompt(update=update, context=context, resend=True, session_id=session_id)
 
@@ -1305,7 +1299,7 @@ class ChatGPTTelegramBot(
             return None
         return get_plugin('agent_tools')
 
-    async def retry_delivery(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def retry_delivery(self, update: Update, context: Context):
         query = update.callback_query
         if query is None or update.effective_user is None or update.effective_chat is None:
             return
@@ -1346,7 +1340,7 @@ class ChatGPTTelegramBot(
         self._retry_deliveries.pop(token, None)
         await query.edit_message_text(localized_text('retry_delivery_done', language))
 
-    async def restart(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def restart(self, update: Update, context: Context):
         """
         Перезапускает бота. Доступно только администраторам.
         """
@@ -1402,7 +1396,7 @@ class ChatGPTTelegramBot(
         os.execl(sys.executable, sys.executable, '-m', 'bot', *sys.argv[1:])
 
     async def prompt(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE, *,
+        self, update: Update, context: Context, *,
         resend: bool = False, session_id: str | None = None,
     ):
         """
@@ -1680,7 +1674,7 @@ class ChatGPTTelegramBot(
                 async with self.buffer_lock:
                     count = len(self._queued_messages(chat_id, active_session_id, user_id))
                 steering_reply_text += "\n" + localized_text('steering_queue_count', self.config['bot_language']).format(count=count)
-                queue_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+                queue_markup = Keyboard([[Button(
                     localized_text('steering_queue_show', self.config['bot_language']),
                     callback_data=f"steering_queue:{active_session_id or ''}",
                 )]])
@@ -1696,7 +1690,7 @@ class ChatGPTTelegramBot(
         self,
         prompt: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         request_started_at: float | None = None,
         session_id: str | None = None,
         conversation_lock_key=None,
@@ -2027,7 +2021,7 @@ class ChatGPTTelegramBot(
                 "drafts_disabled"
                 if not self.config.get("telegram_rich_drafts", True)
                 else "non_private_chat"
-                if getattr(chat, "type", None) != constants.ChatType.PRIVATE
+                if getattr(chat, "type", None) != ChatType.PRIVATE
                 else "unknown"
             )
             logger.warning(
@@ -2118,7 +2112,7 @@ class ChatGPTTelegramBot(
         async def _publish_legacy_stream_snapshot(snapshot: str, token_state) -> None:
             nonlocal sent_message, last_published_chunk, prev
             snapshot = str(snapshot or "")
-            parts: list[tuple[str, list[MessageEntity]]]
+            parts: list[tuple[str, list[TextEntity]]]
             if token_state != 'not_finished':
                 parts = render_markdown_message_entities(snapshot)
             else:
@@ -2402,7 +2396,7 @@ class ChatGPTTelegramBot(
             await message.reply_text(
                 message_thread_id=get_thread_id(update),
                 text=localized_text('retry_delivery_hint', self.config['bot_language']),
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                reply_markup=Keyboard([[Button(
                     localized_text('retry_delivery_button', self.config['bot_language']),
                     callback_data=f'retry_delivery:{token}',
                 )]]),
@@ -2413,14 +2407,14 @@ class ChatGPTTelegramBot(
             reply_to_message_id=get_reply_to_message_id(self.config, update),
             text=(localized_text('stream_delivery_failed', self.config['bot_language']) if turn.stream_delivery_failed
                   else localized_text('chat_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language'])),
-            parse_mode=constants.ParseMode.MARKDOWN
+            parse_mode=ParseMode.MARKDOWN
         )
 
     async def _process_message_locked(
         self,
         prompt: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         request_started_at: float | None = None,
         session_id: str | None = None,
         bind_session=None,
@@ -2530,7 +2524,7 @@ class ChatGPTTelegramBot(
             )
             if self.config['stream'] and not force_non_stream:
                 await message.reply_chat_action(
-                    action=constants.ChatAction.TYPING,
+                    action=ChatAction.TYPING,
                     message_thread_id=get_thread_id(update)
                 )
                 suppressed_stream = self._iter_suppressed_stream(
@@ -2541,7 +2535,7 @@ class ChatGPTTelegramBot(
                 async def _reply():
                     await self._deliver_plain_answer(turn, request)
 
-                await wrap_with_indicator(update, context, _reply, constants.ChatAction.TYPING)
+                await wrap_with_indicator(update, context, _reply, ChatAction.TYPING)
             await self._dispatch_turn_response(turn)
 
             await self._record_turn_usage_once(turn, turn.total_tokens)
@@ -2573,7 +2567,7 @@ class ChatGPTTelegramBot(
         self,
         prompt: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         user_id: int,
         *,
         chat_id: int,
@@ -2751,7 +2745,7 @@ class ChatGPTTelegramBot(
             return
 
         application.add_handler(InlineQueryHandler(self.inline_query, chat_types=[
-            constants.ChatType.GROUP, constants.ChatType.SUPERGROUP, constants.ChatType.PRIVATE
+            ChatType.GROUP, ChatType.SUPERGROUP, ChatType.PRIVATE
         ]))
 
         application.add_handler(
@@ -2785,7 +2779,7 @@ class ChatGPTTelegramBot(
                 await bot.set_my_commands(commands, read_timeout=30, **kwargs)
 
         await update_commands(self.commands)
-        await update_commands(self.group_commands, scope=BotCommandScopeAllGroupChats())
+        await update_commands(self.group_commands, scope=CommandScope.ALL_GROUPS)
         languages = {}
         for language in supported_languages():
             code = language.split('-', 1)[0]
@@ -2799,7 +2793,7 @@ class ChatGPTTelegramBot(
             finally:
                 reset_current_language(token)
             await update_commands(commands, language_code=code)
-            await update_commands(group_commands, scope=BotCommandScopeAllGroupChats(), language_code=code)
+            await update_commands(group_commands, scope=CommandScope.ALL_GROUPS, language_code=code)
 
     async def post_init(self, application: Application):
         """
@@ -2885,7 +2879,7 @@ class ChatGPTTelegramBot(
                     log_exception_shape(exc),
                 )
 
-    async def handle_plugin_callback_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: Dict):
+    async def handle_plugin_callback_query(self, update: Update, context: Context, cmd: Dict):
         query = update.callback_query
         if not await self._ensure_allowed(update, context, deny_mode="callback_edit"):
             return
@@ -2909,7 +2903,7 @@ class ChatGPTTelegramBot(
             await self._refresh_tasks_dashboard_after_action(update, refresh_callback)
         return result
 
-    async def handle_plugin_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE, cmd: Dict):
+    async def handle_plugin_command(self, update: Update, context: Context, cmd: Dict):
         """Обработчик команд плагинов"""
         try:
             update_for_handler = self._wrap_update_with_message(update)
@@ -3042,7 +3036,7 @@ class ChatGPTTelegramBot(
     async def dispatch_callback_turn(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         text: str,
         *,
         session_id: str | None = None,
@@ -3276,34 +3270,11 @@ class ChatGPTTelegramBot(
                     asyncio.set_event_loop(loop)
                     created_loop = True
 
-            builder = ApplicationBuilder() \
-                .token(self.config['token']) \
-                .post_init(self.post_init) \
-                .post_shutdown(self._post_shutdown) \
-                .concurrent_updates(True) \
-                .defaults(Defaults(allow_sending_without_reply=True))
-
-            messenger_name = self.config.get('messenger', TELEGRAM)
-            if messenger_name != TELEGRAM:
-                # Вместо сети Telegram все запросы получает мост к другому интерфейсу
-                bridge = MessengerBridge(load_messenger(messenger_name))
-                builder = builder.token(BRIDGE_TOKEN).request(bridge).get_updates_request(bridge)
-            else:
-                telegram_local_mode = self.config.get('telegram_local_mode', True)
-                telegram_base_url = self.config.get(
-                    'telegram_base_url',
-                    DEFAULT_TELEGRAM_BASE_URL
-                )
-                builder = builder.local_mode(telegram_local_mode)
-                if telegram_local_mode and telegram_base_url:
-                    builder = builder.base_url(telegram_base_url)
-
-                telegram_proxy = self.config.get('proxy')
-                if telegram_proxy:
-                    builder = builder.proxy(telegram_proxy)
-                    builder = builder.get_updates_proxy(telegram_proxy)
-
-            application = builder.build()
+            application = Application(
+                load_messenger(self.config.get('messenger', TELEGRAM), self.config),
+                post_init=self.post_init,
+                post_shutdown=self._post_shutdown,
+            )
 
             self.application = application
             self._install_busy_status_outgoing_hook(application.bot)
@@ -3358,7 +3329,7 @@ class ChatGPTTelegramBot(
                 pattern="^admin_ui:",
             ))
 
-            application.run_polling(close_loop=created_loop)
+            application.run(close_loop=created_loop)
         finally:
             # Завершаем выполнение задач в текущем событийном цикле
             if loop is not None and not loop.is_closed() and not loop.is_running():

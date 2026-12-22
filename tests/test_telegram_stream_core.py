@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import BadRequest, RetryAfter, TimedOut
+from bot.messengers import BadRequest, RetryAfter, TimedOut
 
 from bot import telegram_stream
 from bot.telegram_stream import advance_overflow_chunk, stream_to_telegram

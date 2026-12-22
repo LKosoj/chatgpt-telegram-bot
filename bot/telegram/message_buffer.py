@@ -5,10 +5,9 @@ import logging
 import time
 from typing import Any
 
-from telegram import Update
-from telegram.ext import ContextTypes
 
 from ..conversation_key import get_conversation_key
+from ..messengers import Context, Update
 from ..session_activity import forget_session, protected_session_ids, remember_session, session_activity_lock
 from ..steering import SteeringMessage, SteeringMode, SteeringQueue
 from ..utils import get_thread_id, is_group_chat, log_exception_shape
@@ -28,7 +27,7 @@ class MessageBufferMixin:
     media_group_lock: asyncio.Lock
     media_group_timeout: float
 
-    async def _queue_vision_media_group(self, update: Update, context: ContextTypes.DEFAULT_TYPE, session_id: str | None = None) -> None:
+    async def _queue_vision_media_group(self, update: Update, context: Context, session_id: str | None = None) -> None:
         message = update.message
         image = self._image_attachment_from_message(message)
         if image is None:
@@ -138,7 +137,7 @@ class MessageBufferMixin:
         *,
         prompt: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         message_id: int,
         session_id: str | None = None,
     ) -> dict:
@@ -230,7 +229,7 @@ class MessageBufferMixin:
         user_id: int | None,
         session_id: str | None,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         message_id: int | None,
         message_timestamp: float | None = None,
         mode: SteeringMode = "steer",
@@ -331,7 +330,7 @@ class MessageBufferMixin:
     def _should_accept_group_steering(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         prompt: str,
     ) -> tuple[bool, str]:
         if not is_group_chat(update):

@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.ext import ContextTypes
 from typing import Any
 
 from ..agent_delivery import send_agent_response
 from ..i18n import localized_text
+from ..messengers import Button, Context, Keyboard, Update
 from ..openai_helper import OpenAIHelper
 from ..plugins.hooks import SideTaskPayload
 from ..tool_result import direct_result_payload
@@ -88,7 +87,7 @@ class SideTasksMixin:
         session_id: str | None,
         question: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         message_id: int | None,
     ) -> None:
         answer_fn = getattr(getattr(self, "openai", None), "answer_side_question", None)
@@ -153,6 +152,7 @@ class SideTasksMixin:
             return
 
         if target_message is not None:
+            parts: list[tuple[str, Any]]
             try:
                 parts = render_markdown_message_entities(answer)
             except Exception:
@@ -250,7 +250,7 @@ class SideTasksMixin:
         task: str,
         raw_text: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         message_id: int | None,
         message_timestamp: float | None,
     ) -> None:
@@ -324,8 +324,8 @@ class SideTasksMixin:
                         message_thread_id=get_thread_id(update),
                         reply_to_message_id=message_id,
                         text=localized_text('side_task_started', self.config['bot_language']),
-                        reply_markup=InlineKeyboardMarkup(
-                            [[InlineKeyboardButton(text=localized_text("stop_button", self.config["bot_language"]), callback_data=f"stop_turn:{turn_id}")]]
+                        reply_markup=Keyboard(
+                            ((Button(text=localized_text("stop_button", self.config["bot_language"]), callback_data=f"stop_turn:{turn_id}"),),)
                         ),
                     )
                 except Exception as exc:
@@ -397,7 +397,7 @@ class SideTasksMixin:
         task: str,
         answer: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         message_id: int | None,
     ) -> bool:
         """Отправляет файлы отдельной задачи как фоновый результат: с регистрацией в сессии (F#).

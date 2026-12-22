@@ -182,8 +182,8 @@ class FakeApplication:
         self.bot = object()
         self.handlers = []
         self.error_handlers = []
-        self.run_polling_calls = 0
-        self.run_polling_kwargs = []
+        self.run_calls = 0
+        self.run_kwargs = []
         self.invoke_post_shutdown = False
         self.post_shutdown_callback = None
 
@@ -193,63 +193,31 @@ class FakeApplication:
     def add_error_handler(self, handler):
         self.error_handlers.append(handler)
 
-    def run_polling(self, **kwargs):
-        self.run_polling_calls += 1
-        self.run_polling_kwargs.append(kwargs)
+    def run(self, **kwargs):
+        self.run_calls += 1
+        self.run_kwargs.append(kwargs)
         if self.invoke_post_shutdown and self.post_shutdown_callback is not None:
             asyncio.get_event_loop().run_until_complete(
                 self.post_shutdown_callback(self)
             )
 
 
-class FakeApplicationBuilder:
-    def __init__(self, application):
-        self.application = application
-        self.token_calls = []
-        self.local_mode_calls = []
-        self.base_url_calls = []
-        self.proxy_calls = []
-        self.get_updates_proxy_calls = []
+def _patch_application(monkeypatch, application):
+    """Подменяет Application и load_messenger; возвращает аргументы, с которыми их вызвали."""
+    created = {}
 
-    def token(self, token):
-        self.token_calls.append(token)
-        return self
+    def load_messenger(name, config):
+        created["messenger_args"] = (name, config)
+        return "messenger"
 
-    def post_init(self, callback):
-        self.post_init_callback = callback
-        return self
+    def factory(messenger, post_init=None, post_shutdown=None):
+        created.update(messenger=messenger, post_init=post_init)
+        application.post_shutdown_callback = post_shutdown
+        return application
 
-    def post_shutdown(self, callback):
-        self.post_shutdown_callback = callback
-        return self
-
-    def concurrent_updates(self, enabled):
-        self.concurrent_updates_value = enabled
-        return self
-
-    def defaults(self, defaults):
-        self.defaults_value = defaults
-        return self
-
-    def local_mode(self, enabled):
-        self.local_mode_calls.append(enabled)
-        return self
-
-    def base_url(self, url):
-        self.base_url_calls.append(url)
-        return self
-
-    def proxy(self, proxy):
-        self.proxy_calls.append(proxy)
-        return self
-
-    def get_updates_proxy(self, proxy):
-        self.get_updates_proxy_calls.append(proxy)
-        return self
-
-    def build(self):
-        self.application.post_shutdown_callback = self.post_shutdown_callback
-        return self.application
+    monkeypatch.setattr(telegram_bot, "load_messenger", load_messenger)
+    monkeypatch.setattr(telegram_bot, "Application", factory)
+    return created
 
 
 class CapturingTelegramBot:
@@ -303,14 +271,9 @@ def _restore_policy_loop(loop):
         asyncio.set_event_loop(None)
 
 
-def _run_bot_with_fake_builder(monkeypatch, config=None, *, reuse_current_loop=False):
+def _run_bot_with_fake_application(monkeypatch, config=None, *, reuse_current_loop=False):
     application = FakeApplication()
-    builder = FakeApplicationBuilder(application)
-    monkeypatch.setattr(
-        telegram_bot,
-        "ApplicationBuilder",
-        lambda: builder,
-    )
+    created = _patch_application(monkeypatch, application)
     bot = _make_bot(config)
 
     async def cleanup():
@@ -325,7 +288,8 @@ def _run_bot_with_fake_builder(monkeypatch, config=None, *, reuse_current_loop=F
     finally:
         if not reuse_current_loop:
             _restore_policy_loop(previous_loop)
-    return builder, application
+    created["bot"] = bot
+    return created, application
 
 
 def _set_required_env(monkeypatch):
@@ -360,51 +324,27 @@ def _run_main_with_fake_dependencies(monkeypatch):
     return CapturingTelegramBot.instances[0]
 
 
-def test_default_telegram_builder_uses_local_bot_api(monkeypatch):
-    builder, application = _run_bot_with_fake_builder(monkeypatch)
+def test_run_builds_application_on_configured_messenger(monkeypatch):
+    created, application = _run_bot_with_fake_application(monkeypatch)
 
-    assert builder.token_calls == ["telegram-token"]
-    assert builder.concurrent_updates_value is True
-    assert builder.local_mode_calls == [True]
-    assert builder.base_url_calls == ["http://localhost:8081/bot"]
-    assert application.run_polling_calls == 1
-    assert application.run_polling_kwargs == [{"close_loop": True}]
-
-
-def test_telegram_builder_allows_sending_without_reply_by_default(monkeypatch):
-    builder, _application = _run_bot_with_fake_builder(monkeypatch)
-
-    assert builder.defaults_value.allow_sending_without_reply is True
+    bot = created["bot"]
+    assert created["messenger_args"] == ("telegram", bot.config)
+    assert created["messenger"] == "messenger"
+    assert created["post_init"] == bot.post_init
+    assert application.run_calls == 1
+    assert application.run_kwargs == [{"close_loop": True}]
 
 
-@pytest.mark.asyncio
-async def test_defaults_add_allow_sending_without_reply_to_plain_replies():
-    # Ответ на удалённое сообщение не должен падать: PTB подставляет флаг из Defaults
-    from telegram.ext import Defaults, ExtBot
-
-    captured = {}
-
-    class _CapturingBot(ExtBot):
-        async def _do_post(self, endpoint, data, *args, **kwargs):
-            captured.update(data)
-            return {"message_id": 1, "date": 0, "chat": {"id": 1, "type": "private"}}
-
-    bot = _CapturingBot("1:token", defaults=Defaults(allow_sending_without_reply=True))
-    await bot.send_message(chat_id=1, text="x", reply_to_message_id=5)
-
-    assert captured["reply_parameters"].allow_sending_without_reply is True
-
-
-def test_telegram_builder_reuses_existing_current_loop_without_closing_it(monkeypatch):
+def test_run_reuses_existing_current_loop_without_closing_it(monkeypatch):
     previous_loop = _current_policy_loop()
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
 
     try:
-        _builder, application = _run_bot_with_fake_builder(monkeypatch, reuse_current_loop=True)
+        _created, application = _run_bot_with_fake_application(monkeypatch, reuse_current_loop=True)
 
-        assert application.run_polling_calls == 1
-        assert application.run_polling_kwargs == [{"close_loop": False}]
+        assert application.run_calls == 1
+        assert application.run_kwargs == [{"close_loop": False}]
         assert not loop.is_closed()
     finally:
         loop.close()
@@ -744,61 +684,10 @@ def test_main_parses_explicit_telegram_rich_messages(monkeypatch, raw, expected)
     assert bot.openai.config["telegram_rich_drafts"] is False
 
 
-def test_telegram_builder_uses_custom_local_base_url(monkeypatch):
-    builder, application = _run_bot_with_fake_builder(
-        monkeypatch,
-        {
-            "telegram_local_mode": True,
-            "telegram_base_url": "http://telegram-api.local/bot",
-        },
-    )
-
-    assert builder.local_mode_calls == [True]
-    assert builder.base_url_calls == ["http://telegram-api.local/bot"]
-    assert application.run_polling_calls == 1
-
-
-def test_telegram_builder_skips_base_url_when_local_mode_disabled(monkeypatch):
-    builder, application = _run_bot_with_fake_builder(
-        monkeypatch,
-        {
-            "telegram_local_mode": False,
-            "telegram_base_url": "http://telegram-api.local/bot",
-        },
-    )
-
-    assert builder.local_mode_calls == [False]
-    assert builder.base_url_calls == []
-    assert application.run_polling_calls == 1
-
-
-def test_telegram_builder_sets_proxy_when_configured(monkeypatch):
-    builder, application = _run_bot_with_fake_builder(
-        monkeypatch,
-        {"proxy": "http://proxy.local:8080"},
-    )
-
-    assert builder.proxy_calls == ["http://proxy.local:8080"]
-    assert builder.get_updates_proxy_calls == ["http://proxy.local:8080"]
-    assert application.run_polling_calls == 1
-
-
-def test_telegram_builder_skips_proxy_when_not_configured(monkeypatch):
-    builder, _application = _run_bot_with_fake_builder(monkeypatch)
-
-    assert builder.proxy_calls == []
-    assert builder.get_updates_proxy_calls == []
-
-
 def test_run_post_shutdown_cleanup_not_repeated_by_finally(monkeypatch):
     application = FakeApplication()
     application.invoke_post_shutdown = True
-    builder = FakeApplicationBuilder(application)
-    monkeypatch.setattr(
-        telegram_bot,
-        "ApplicationBuilder",
-        lambda: builder,
-    )
+    _patch_application(monkeypatch, application)
     bot = _make_bot()
     bot._cleanup_called = False
     calls = []
@@ -817,7 +706,7 @@ def test_run_post_shutdown_cleanup_not_repeated_by_finally(monkeypatch):
     finally:
         _restore_policy_loop(previous_loop)
 
-    assert application.run_polling_kwargs == [{"close_loop": True}]
+    assert application.run_kwargs == [{"close_loop": True}]
     assert calls == ["cleanup"]
 
 
@@ -975,8 +864,7 @@ async def test_post_init_registers_unique_localized_commands_for_groups_and_priv
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure", ["timeout", "retry_after"])
 async def test_post_init_skips_unchanged_menus_and_starts_after_menu_failure(failure, caplog):
-    from telegram import BotCommand
-    from telegram.error import RetryAfter, TimedOut
+    from bot.messengers import BotCommand, RetryAfter, TimedOut
     from unittest.mock import AsyncMock
 
     bot = _make_bot({"retention_cleanup_interval_seconds": 0})

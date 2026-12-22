@@ -5,7 +5,6 @@ import types
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.ext import CommandHandler, ConversationHandler, MessageHandler, filters
 
 
 _INSERTED_MODULES = []
@@ -46,6 +45,7 @@ _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
 from bot import telegram_bot  # noqa: E402
+from bot.messengers import MessageHandler, filters  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
 from tests.fakes import FakeEncoding  # noqa: E402
 
@@ -87,8 +87,8 @@ class FakeApplication:
         self.error_handlers = []
         self.post_init_callback = None
         self.owner = None
-        self.run_polling_calls = 0
-        self.run_polling_kwargs = []
+        self.run_calls = 0
+        self.run_kwargs = []
 
     def add_handler(self, handler, group=0):
         self.handlers.append(handler)
@@ -96,44 +96,14 @@ class FakeApplication:
     def add_error_handler(self, handler):
         self.error_handlers.append(handler)
 
-    def run_polling(self, **kwargs):
-        self.run_polling_calls += 1
-        self.run_polling_kwargs.append(kwargs)
+    def run(self, **kwargs):
+        self.run_calls += 1
+        self.run_kwargs.append(kwargs)
         if self.post_init_callback:
             self.owner._background_tasks = [object()]
             telegram_bot.asyncio.get_event_loop().run_until_complete(
                 self.post_init_callback(self)
             )
-
-
-class FakeApplicationBuilder:
-    def __init__(self, application):
-        self.application = application
-
-    def token(self, token):
-        return self
-
-    def post_init(self, callback):
-        self.application.post_init_callback = callback
-        return self
-
-    def post_shutdown(self, callback):
-        return self
-
-    def concurrent_updates(self, enabled):
-        return self
-
-    def defaults(self, defaults):
-        return self
-
-    def local_mode(self, enabled):
-        return self
-
-    def base_url(self, url):
-        return self
-
-    def build(self):
-        return self.application
 
 
 class FakePluginManager:
@@ -237,11 +207,12 @@ def test_plugin_message_handlers_registered_once_and_before_builtin_handlers(
     bot, plugin_manager = _make_bot(message_handlers)
     application = FakeApplication()
     application.owner = bot
-    monkeypatch.setattr(
-        telegram_bot,
-        "ApplicationBuilder",
-        lambda: FakeApplicationBuilder(application),
-    )
+    def build_application(messenger, post_init=None, post_shutdown=None):
+        application.post_init_callback = post_init
+        return application
+
+    monkeypatch.setattr(telegram_bot, "load_messenger", lambda name, config: object())
+    monkeypatch.setattr(telegram_bot, "Application", build_application)
 
     async def cleanup():
         return None
@@ -277,12 +248,12 @@ def test_plugin_message_handlers_registered_once_and_before_builtin_handlers(
     order_is_preserved = max(plugin_indexes) < text_index
 
     assert (
-        application.run_polling_calls,
+        application.run_calls,
         plugin_manager.get_message_handlers_calls,
         ready_handler_count,
         len(generated_plugin_handlers),
         order_is_preserved,
-        application.run_polling_kwargs,
+        application.run_kwargs,
     ) == (1, 1, 1, 1, True, [{"close_loop": True}])
 
 
@@ -402,26 +373,3 @@ async def test_ready_plugin_message_handler_allows_authorized_user():
     callback.assert_awaited_once_with(update, context)
     assert result == "ok"
     update.message.reply_text.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_ready_conversation_handler_entrypoint_rejects_unauthorized_user():
-    callback = AsyncMock()
-    conversation = ConversationHandler(
-        entry_points=[CommandHandler("animate_prompt", callback)],
-        states={1: [MessageHandler(filters.TEXT, AsyncMock())]},
-        fallbacks=[CommandHandler("cancel", AsyncMock())],
-    )
-    bot, _plugin_manager = _make_bot([
-        {"handler": conversation, "plugin_name": "sample_plugin"},
-    ])
-    bot.config["allowed_user_ids"] = "111"
-    application = FakeApplication()
-
-    bot._register_plugin_message_handlers(application, "test")
-    update = FakeUpdate(user_id=999)
-
-    await conversation.entry_points[0].callback(update, types.SimpleNamespace())
-
-    callback.assert_not_awaited()
-    update.message.reply_text.assert_awaited_once()

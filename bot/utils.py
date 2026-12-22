@@ -16,19 +16,7 @@ from PIL import Image, ImageOps
 from typing import Any, cast
 import uuid
 
-import telegram
 import telegramify_markdown
-from telegram import (
-    ChatMember,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Message,
-    MessageEntity,
-    Update,
-    User,
-    constants,
-)
-from telegram.ext import CallbackContext, ContextTypes
 from .i18n import localized_text
 
 from .artifact_paths import is_deliverable, is_protected_path, is_session_file_path
@@ -36,6 +24,21 @@ from .chat_response_utils import strip_pua_citation_markers
 from .usage_tracker import UsageTracker
 from .pricing import resolve_chat_cost
 from .html_utils import HTMLVisualizer
+from .messengers import (
+    BadRequest,
+    Button,
+    ChatAction,
+    ChatMemberStatus,
+    ChatType,
+    Context,
+    Keyboard,
+    Message,
+    ParseMode,
+    TextEntity,
+    TimedOut,
+    Update,
+    User,
+)
 from .tool_result import direct_result_payload
 from .telegram_rich import (
     MAX_RICH_MARKDOWN_BYTES,
@@ -70,12 +73,12 @@ def message_text(message: Message) -> str:
     if message_txt is None:
         return ''
 
-    for entity, text in message.parse_entities([MessageEntity.BOT_COMMAND]).items():
+    for entity, text in message.parse_entities([TextEntity.BOT_COMMAND]).items():
         if entity.offset == 0:
             return message_txt[len(text):].strip()
     return message_txt
 
-async def is_user_in_group(update: Update, context: CallbackContext, user_id: int) -> bool:
+async def is_user_in_group(update: Update, context: Context, user_id: int) -> bool:
     """
     Checks if user_id is a member of the group
     """
@@ -95,13 +98,13 @@ async def is_user_in_group(update: Update, context: CallbackContext, user_id: in
             if expires_at > now:
                 return allowed
         chat_member = await context.bot.get_chat_member(chat.id, user_id)
-        allowed = chat_member.status in [ChatMember.OWNER, ChatMember.ADMINISTRATOR, ChatMember.MEMBER]
+        allowed = chat_member.status in [ChatMemberStatus.OWNER, ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.MEMBER]
         _GROUP_MEMBERSHIP_CACHE[cache_key] = (
             now + _GROUP_MEMBERSHIP_CACHE_TTL_SECONDS,
             allowed,
         )
         return allowed
-    except telegram.error.BadRequest as e:
+    except BadRequest as e:
         if str(e) == "User not found":
             if 'cache_key' in locals():
                 _GROUP_MEMBERSHIP_CACHE[cache_key] = (
@@ -157,7 +160,7 @@ class BusyStatusMessage:
     def __init__(
         self,
         update: Update,
-        context: CallbackContext,
+        context: Context,
         description: str,
         *,
         config: dict | None = None,
@@ -165,7 +168,7 @@ class BusyStatusMessage:
         plan_provider=None,
         queue_provider=None,
         tool_active_provider=None,
-        reply_markup: InlineKeyboardMarkup | None = None,
+        reply_markup: Keyboard | None = None,
         stop_callback_data: str | None = None,
         stop_button_text: str | None = None,
         repost_debounce: float = 0.4,
@@ -181,10 +184,10 @@ class BusyStatusMessage:
         self.queue_provider = queue_provider
         self.tool_active_provider = tool_active_provider
         if reply_markup is not None:
-            self._reply_markup: InlineKeyboardMarkup | None = reply_markup
+            self._reply_markup: Keyboard | None = reply_markup
         elif stop_callback_data:
-            self._reply_markup = InlineKeyboardMarkup(
-                [[InlineKeyboardButton(text=stop_button_text or localized_text("stop_button", (config or {}).get("bot_language", "en")), callback_data=stop_callback_data)]]
+            self._reply_markup = Keyboard(
+                ((Button(text=stop_button_text or localized_text("stop_button", (config or {}).get("bot_language", "en")), callback_data=stop_callback_data),),)
             )
         else:
             self._reply_markup = None
@@ -276,7 +279,7 @@ class BusyStatusMessage:
             if final_text is not None:
                 try:
                     await message.edit_text(text=final_text, reply_markup=None)
-                except telegram.error.BadRequest as e:
+                except BadRequest as e:
                     if not str(e).startswith("Message is not modified"):
                         logging.warning(
                             "Failed to edit busy status message on stop error=%s",
@@ -386,7 +389,7 @@ class BusyStatusMessage:
                 kwargs["reply_markup"] = self._reply_markup
             await self.message.edit_text(**kwargs)
             self._last_text = text
-        except telegram.error.BadRequest as e:
+        except BadRequest as e:
             if str(e).startswith("Message is not modified"):
                 self._last_text = text
                 return
@@ -485,8 +488,8 @@ def is_group_chat(update: Update) -> bool:
     if not update.effective_chat:
         return False
     return update.effective_chat.type in [
-        constants.ChatType.GROUP,
-        constants.ChatType.SUPERGROUP
+        ChatType.GROUP,
+        ChatType.SUPERGROUP
     ]
 
 def _utf16_len(s: str) -> int:
@@ -581,14 +584,14 @@ def split_into_chunks(text: str, chunk_size: int = 4096) -> list[str]:
         chunks.append(current + closing(stack, current))
     return chunks
 
-def render_markdown_message_entities(markdown_text: str, max_utf16_len: int = 4096) -> list[tuple[str, list[MessageEntity]]]:
+def render_markdown_message_entities(markdown_text: str, max_utf16_len: int = 4096) -> list[tuple[str, list[TextEntity]]]:
     """
     Converts Markdown to Telegram text/entities chunks without parse_mode.
     """
     text, raw_entities = telegramify_markdown.convert(markdown_text)
     chunks = telegramify_markdown.split_entities(text, raw_entities, max_utf16_len)
     return [
-        (chunk_text, [MessageEntity(**entity.to_dict()) for entity in chunk_entities])
+        (chunk_text, [TextEntity(**entity.to_dict()) for entity in chunk_entities])
         for chunk_text, chunk_entities in chunks
     ]
 
@@ -699,8 +702,8 @@ async def try_send_rich_markdown_response(
         return []
 
 
-async def wrap_with_indicator(update: Update, context: CallbackContext, coroutine,
-                            chat_action: constants.ChatAction | str = "", is_inline=False):
+async def wrap_with_indicator(update: Update, context: Context, coroutine,
+                            chat_action: ChatAction | str = "", is_inline=False):
     """
     Wraps a coroutine while repeatedly sending a chat action to the user.
     """
@@ -736,12 +739,12 @@ async def wrap_with_indicator(update: Update, context: CallbackContext, coroutin
         raise
     except asyncio.TimeoutError as exc:
         task.cancel()
-        raise telegram.error.TimedOut("Operation timed out") from exc
+        raise TimedOut("Operation timed out") from exc
     except Exception as e:
         task.cancel()
         raise e
     
-async def edit_message_with_retry(context: ContextTypes.DEFAULT_TYPE, chat_id: int | None,
+async def edit_message_with_retry(context: Context, chat_id: int | None,
                                   message_id: str, text: str, markdown: bool = True, is_inline: bool = False):
     """
     Edit a message with retry logic in case of failure (e.g. broken markdown)
@@ -785,7 +788,7 @@ async def edit_message_with_retry(context: ContextTypes.DEFAULT_TYPE, chat_id: i
             parse_mode=None,
             entities=entities,
         )
-    except telegram.error.BadRequest as e:
+    except BadRequest as e:
         if str(e).startswith("Message is not modified"):
             return
         try:
@@ -803,13 +806,13 @@ async def edit_message_with_retry(context: ContextTypes.DEFAULT_TYPE, chat_id: i
         logging.warning("Failed to edit message error=%s", log_exception_shape(e))
         raise e
 
-async def error_handler(_: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def error_handler(_: object, context: Context) -> None:
     """
-    Handles errors in the telegram-python-bot library.
+    Handles errors raised by update handlers.
     """
     logging.error("Exception while handling an update error=%s", type(context.error).__name__)
 
-async def is_allowed(config, update: Update, context: CallbackContext, is_inline=False) -> bool:
+async def is_allowed(config, update: Update, context: Context, is_inline=False) -> bool:
     """
     Checks if the user is allowed to use the bot.
     """
@@ -1409,7 +1412,7 @@ def artifact_caption_kwargs(payload: dict) -> dict[str, Any]:
 def is_unreachable_optional_photo(artifact: dict, exc: Exception) -> bool:
     """Telegram не смог скачать необязательное фото по ссылке: его можно пропустить."""
     return bool(
-        isinstance(exc, telegram.error.BadRequest)
+        isinstance(exc, BadRequest)
         and artifact.get("optional")
         and artifact.get("kind") == "photo"
         and artifact.get("format") == "url"
@@ -1434,7 +1437,7 @@ async def send_artifact(kind: str, value: str, *, from_path: bool, target: Any, 
             # Пробуем отправить как документ
             with open(value, "rb") as fh:
                 return await send("document", fh)
-        except telegram.error.TimedOut:
+        except TimedOut:
             # Фото могло дойти: повтор прислал бы его второй раз
             raise
         except Exception as e:
@@ -1497,13 +1500,9 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
     if not message:
         logging.error("No message available to send direct result")
         return
-    # PTB only yields MaybeInaccessibleMessage for query.message when the
-    # Application is built with Defaults(block=False) and an out-of-TTL
-    # update; this project's builder (bot/telegram_bot.py) does not set
-    # Defaults(block=False), so message is always a full Message here.
-    # cast (not isinstance/assert): callers in tests pass duck-typed message
-    # doubles that are not actual telegram.Message instances, and this must
-    # stay a type-only annotation with no runtime check to avoid breaking them.
+    # query.message по типу может быть InaccessibleMessage, но сюда приходит обычное сообщение.
+    # cast (не isinstance/assert): тесты передают дублёры сообщений,
+    # поэтому это только аннотация типа без проверки на выполнении.
     message = cast(Message, message)
 
     common_args = {
@@ -1525,7 +1524,7 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                 artifact_messages = await handle_direct_result(
                     config, update, {"direct_result": artifact_payload}, bot=bot, session_id=session_id
                 )
-            except telegram.error.BadRequest as exc:
+            except BadRequest as exc:
                 if is_unreachable_optional_photo(artifact, exc):
                     logging.warning("Telegram could not fetch optional photo, skipping it")
                     continue
@@ -1654,7 +1653,7 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                         parse_mode=None,
                         entities=entities,
                     ))
-                except telegram.error.BadRequest as e:
+                except BadRequest as e:
                     if "can't parse entities" in str(e).lower():
                         logging.warning(
                             "Telegram entities error in handle_direct_result; retrying without formatting "
@@ -1864,7 +1863,7 @@ async def send_long_response_as_file(config, update: Update, response: str, sess
         document=response_file,
         filename=filename,
         caption=localized_text("full_response_caption", config.get("bot_language", "en")),
-        parse_mode=constants.ParseMode.HTML
+        parse_mode=ParseMode.HTML
     )
     
     # Удаляем созданный файл после отправки

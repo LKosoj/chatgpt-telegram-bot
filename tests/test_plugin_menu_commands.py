@@ -2,8 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
-from telegram import MessageEntity
 
+from bot.messengers import TextEntity
 from bot.plugins.agent_cron import AgentCronPlugin
 from bot.plugins.agent_tools import AgentToolsPlugin
 from bot.plugins.reminders import RemindersPlugin
@@ -11,7 +11,7 @@ from bot.plugins.reminders import RemindersPlugin
 
 def make_update(text, *, callback=True):
     user = SimpleNamespace(id=42)
-    entity = MessageEntity(MessageEntity.BOT_COMMAND, 0, len(text.split()[0]))
+    entity = TextEntity(TextEntity.BOT_COMMAND, 0, len(text.split()[0]))
     message = SimpleNamespace(
         from_user=SimpleNamespace(id=999) if callback else user,
         chat=SimpleNamespace(id=123),

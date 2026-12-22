@@ -310,10 +310,15 @@ id, поэтому человек, вошедший в веб-чат под св
 Веб-сервер работает по обычному HTTP: открывай его наружу только через прокси с HTTPS. В Docker задай
 `WEB_HOST=0.0.0.0` и опубликуй порт, например `ports: ["127.0.0.1:8080:8080"]`.
 
-**Как добавить мессенджер** (eXpress, Slack, ...): создай `bot/messengers/<имя>.py` с наследником `Messenger`
-(`bot/messengers/base.py`) и функцией `create_messenger()`, затем задай `MESSENGER=<имя>`. Обязательны только
-`start`, `stop`, `send` и `edit`. Адаптер должен давать каждому человеку постоянный целочисленный id и помнить
-его после перезапуска. Ядро и плагины менять не нужно; рабочий пример — `bot/messengers/web.py`.
+**Как добавить мессенджер** (eXpress, Slack, ...): создай `bot/messengers/<имя>.py` с наследником `SimpleMessenger`
+(`bot/messengers/simple.py`) и функцией `create_messenger(config)`, затем задай `MESSENGER=<имя>`. Обязательны
+только `start`, `stop`, `show` и `update`. Адаптер должен давать каждому человеку постоянный целочисленный id и
+помнить его после перезапуска. Ядро и плагины менять не нужно; рабочий пример — `bot/messengers/web.py`.
+Мессенджер с полноценным API ботов может сразу реализовать `Messenger` (`bot/messengers/base.py`), как
+`bot/messengers/telegram.py`.
+
+**Свои плагины** должны брать типы мессенджера из `bot.messengers`, а не из `telegram` / `telegram.ext`
+(`Button`, `Keyboard`, `ForceReply`, `UploadFile`, `filters`, обработчики). `ConversationHandler` не поддерживается.
 
 ### Telegram core
 

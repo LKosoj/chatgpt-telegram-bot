@@ -5,7 +5,7 @@ import os
 import sys
 from typing import cast
 
-from telegram import CallbackQuery, Message, Update
+from ..messengers import CallbackQuery, Message, Update
 
 logger = logging.getLogger(__name__)
 
@@ -47,12 +47,11 @@ def require_query(update: Update) -> CallbackQuery | None:
 
 
 def require_accessible_message(query: CallbackQuery) -> Message | None:
-    """query.message бывает MaybeInaccessibleMessage (Bot API 7.0: callback на сообщение
-    старше 48 часов или иначе ставшее недоступным — такой объект не имеет методов отправки)
-    или None. Этот проект отдельно ветку MaybeInaccessibleMessage не обрабатывает ни до, ни
-    после этого рефакторинга, поэтому здесь достаточно типовой узости через cast, без рантайм
-    isinstance-проверки: она отсекала бы валидные дак-тайпинг-объекты (например, тестовые
-    дублёры), которых MaybeInaccessibleMessage в реальности никогда не касается."""
+    """query.message бывает недоступным сообщением (Message.is_accessible=False: callback на
+    сообщение старше 48 часов или иначе ставшее недоступным — такой объект не имеет методов
+    отправки) или None. Этот проект отдельно ветку недоступного сообщения не обрабатывает, поэтому
+    здесь достаточно типовой узости через cast, без рантайм isinstance-проверки: она отсекала бы
+    валидные дак-тайпинг-объекты (например, тестовые дублёры)."""
     msg = query.message
     if msg is None:
         logger.warning(

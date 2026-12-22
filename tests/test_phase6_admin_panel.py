@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import BadRequest
 
+from bot.messengers import BadRequest
 from bot.plugin_manager import PluginManager
 from bot.plugins.hooks import DashboardTaskItem, TasksDashboardPayload
 from bot.telegram.admin_controller import AdminPanelMixin

@@ -8,13 +8,10 @@ import time
 import uuid
 from typing import Any, Dict, List, cast
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest, TelegramError
-from telegram.ext import ContextTypes
-
 from ...agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
 from ...session_activity import forget_session, remember_session
 from ...i18n import localized_text
+from ...messengers import BadRequest, Button, Context, Keyboard, MessengerError, Update
 from ...request_context import GoalTokenBudgetExceeded, RequestContext
 from ...tool_result import json_dict
 from ...utils import compute_scope_key, get_thread_id, message_text
@@ -85,12 +82,12 @@ class _BackgroundRunsMixin:
             return False
         return True
 
-    def _build_background_keyboard(self, chat_id: int, user_id: int) -> InlineKeyboardMarkup:
+    def _build_background_keyboard(self, chat_id: int, user_id: int) -> Keyboard:
         scope = self._background_scope(chat_id, user_id)
         jobs = [job for job in (self.background_jobs.get(scope) or {}).values()
                 if job.get("user_id") == user_id and job.get("chat_id") == chat_id]
         jobs.sort(key=lambda item: item.get("created_at", 0), reverse=True)
-        rows: List[List[InlineKeyboardButton]] = []
+        rows: List[List[Button]] = []
         status_label = self._bg_t("bg_ui_btn_details", "ℹ️ Status")
         cancel_label = self._bg_t("bg_ui_btn_cancel", "❌ Cancel")
         active_idx = 0
@@ -100,22 +97,22 @@ class _BackgroundRunsMixin:
             active_idx += 1
             job_id = str(job["id"])
             rows.append([
-                InlineKeyboardButton(
+                Button(
                     f"{active_idx}. {status_label}",
                     callback_data=f"bg_ui:status:{job_id}",
                 ),
-                InlineKeyboardButton(
+                Button(
                     cancel_label,
                     callback_data=f"bg_ui:cancel:{job_id}",
                 ),
             ])
         rows.append([
-            InlineKeyboardButton(self._bg_t("bg_ui_btn_refresh", "🔄 Refresh"), callback_data="bg_ui:refresh"),
-            InlineKeyboardButton(self._bg_t("bg_ui_clear", "🧹 Clear done"), callback_data="bg_ui:clear"),
+            Button(self._bg_t("bg_ui_btn_refresh", "🔄 Refresh"), callback_data="bg_ui:refresh"),
+            Button(self._bg_t("bg_ui_clear", "🧹 Clear done"), callback_data="bg_ui:clear"),
         ])
-        return InlineKeyboardMarkup(rows)
+        return Keyboard(rows)
 
-    async def handle_background_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool | None:
+    async def handle_background_callback(self, update: Update, context: Context) -> bool | None:
         query = update.callback_query
         message = getattr(query, "message", None)
         user = update.effective_user
@@ -132,7 +129,7 @@ class _BackgroundRunsMixin:
                     self._bg_t("bg_ui_unauthorized", "You cannot manage another user's background jobs."),
                     show_alert=True,
                 )
-            except TelegramError:
+            except MessengerError:
                 pass
             return
 
@@ -145,7 +142,7 @@ class _BackgroundRunsMixin:
         if action == "refresh":
             try:
                 await query.answer()
-            except TelegramError:
+            except MessengerError:
                 pass
             await self._safe_edit_bg_message(
                 query,
@@ -158,7 +155,7 @@ class _BackgroundRunsMixin:
             notice = self._clear_background_jobs(chat_id, user_id)
             try:
                 await query.answer(notice)
-            except TelegramError:
+            except MessengerError:
                 pass
             await self._safe_edit_bg_message(
                 query,
@@ -176,26 +173,26 @@ class _BackgroundRunsMixin:
                         self._bg_t("bg_ui_unauthorized", "Background job not found or access denied."),
                         show_alert=True,
                     )
-                except TelegramError:
+                except MessengerError:
                     pass
                 return
 
             if action == "status":
                 try:
                     await query.answer()
-                except TelegramError:
+                except MessengerError:
                     pass
-                buttons: List[List[InlineKeyboardButton]] = []
+                buttons: List[List[Button]] = []
                 if job.get("status") not in BACKGROUND_CLOSED_STATUSES:
                     buttons.append([
-                        InlineKeyboardButton(
+                        Button(
                             self._bg_t("bg_ui_btn_cancel", "❌ Cancel"),
                             callback_data=f"bg_ui:cancel:{job_id}",
                         )
                     ])
                 from ...telegram.tasks_controller import tasks_dashboard_refresh_callback
                 buttons.append([
-                    InlineKeyboardButton(
+                    Button(
                         self._bg_t("bg_ui_btn_back", "⬅️ Back"),
                         callback_data=tasks_dashboard_refresh_callback(query) or "bg_ui:refresh",
                     )
@@ -203,14 +200,14 @@ class _BackgroundRunsMixin:
                 await self._safe_edit_bg_message(
                     query,
                     await self._format_background_job_status(chat_id, user_id, job_id),
-                    reply_markup=InlineKeyboardMarkup(buttons),
+                    reply_markup=Keyboard(buttons),
                 )
                 return
 
             notice = await self._cancel_background_job(chat_id, user_id, job_id)
             try:
                 await query.answer(notice)
-            except TelegramError:
+            except MessengerError:
                 pass
             from ...telegram.tasks_controller import tasks_dashboard_refresh_callback
             if tasks_dashboard_refresh_callback(query):
@@ -224,10 +221,10 @@ class _BackgroundRunsMixin:
 
         try:
             await query.answer()
-        except TelegramError:
+        except MessengerError:
             pass
 
-    async def handle_goal_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool | None:
+    async def handle_goal_callback(self, update: Update, context: Context) -> bool | None:
         query = update.callback_query
         message = getattr(query, "message", None)
         user = update.effective_user
@@ -241,7 +238,7 @@ class _BackgroundRunsMixin:
                     self._bg_t("bg_ui_unauthorized", "You cannot manage another user's goal runs."),
                     show_alert=True,
                 )
-            except TelegramError:
+            except MessengerError:
                 pass
             return
 
@@ -256,7 +253,7 @@ class _BackgroundRunsMixin:
             if self.db_handle is None or not run_id:
                 try:
                     await query.answer(self._bg_t("goal_not_found", "Goal run not found."), show_alert=True)
-                except TelegramError:
+                except MessengerError:
                     pass
                 return
             scope = self._background_scope(chat_id, user_id)
@@ -267,7 +264,7 @@ class _BackgroundRunsMixin:
                         self._bg_t("bg_ui_unauthorized", "Goal run not found or access denied."),
                         show_alert=True,
                     )
-                except TelegramError:
+                except MessengerError:
                     pass
                 return
             result = await self._manage_goal_runs(
@@ -280,7 +277,7 @@ class _BackgroundRunsMixin:
             notice = str(result.get("output") or result.get("error") or "Updated.")
             try:
                 await query.answer(notice, show_alert=not bool(result.get("success")))
-            except TelegramError:
+            except MessengerError:
                 pass
             if result.get("success") and row.get("status") not in GOAL_RUN_CLOSED_STATUSES and row.get("status") != "cancelling":
                 return True
@@ -288,7 +285,7 @@ class _BackgroundRunsMixin:
 
         try:
             await query.answer()
-        except TelegramError:
+        except MessengerError:
             pass
 
     async def contribute_prompt_fragment(self, slot: str, payload: Any) -> Any | None:
@@ -409,7 +406,7 @@ class _BackgroundRunsMixin:
 
         return items
 
-    async def handle_background_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_background_command(self, update: Update, context: Context):
         message = update.effective_message
         if not message:
             return

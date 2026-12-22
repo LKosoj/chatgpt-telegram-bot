@@ -11,8 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from telegram import MessageEntity, constants
-from telegram.error import TimedOut
 
 
 _INSERTED_MODULES = []
@@ -71,6 +69,7 @@ from bot.i18n import localized_text  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
 from bot.telegram import media_controller  # noqa: E402
 from bot.telegram import inline_controller  # noqa: E402
+from bot.messengers import ParseMode, TextEntity, TimedOut  # noqa: E402
 from bot.utils import make_usage_tracker  # noqa: E402
 from bot.user_settings import (  # noqa: E402
     USER_DISABLED_PLUGINS_SETTING,
@@ -482,8 +481,14 @@ class FakeContextBot:
         self.error = error
         self.error_after = error_after
 
-    async def _post(self, endpoint, data=None, **kwargs):
-        self.calls.append((endpoint, data, kwargs))
+    async def send_rich(self, **kwargs):
+        return self._record("send_rich", kwargs)
+
+    async def send_rich_draft(self, **kwargs):
+        return self._record("send_rich_draft", kwargs)
+
+    def _record(self, method, kwargs):
+        self.calls.append((method, {key: value for key, value in kwargs.items() if value is not None}))
         if self.error is not None:
             raise self.error
         if self.error_after is not None and len(self.calls) > self.error_after:
@@ -901,7 +906,7 @@ async def test_nonstream_response_uses_entities_without_parse_mode(monkeypatch):
     assert len(replies) == 1
     reply = replies[0]
     assert reply["parse_mode"] is None
-    assert all(isinstance(entity, MessageEntity) for entity in reply["entities"])
+    assert all(isinstance(entity, TextEntity) for entity in reply["entities"])
     assert {entity.type for entity in reply["entities"]} >= {"bold", "text_link"}
 
 
@@ -932,12 +937,11 @@ async def test_nonstream_response_uses_rich_markdown_when_enabled(monkeypatch):
     assert final_legacy_replies == []
     assert context_bot.calls == [
         (
-            "sendRichMessage",
+            "send_rich",
             {
                 "chat_id": 1234,
-                "rich_message": {"markdown": "**Bold** and [link](https://example.com)"},
+                "markdown": "**Bold** and [link](https://example.com)",
             },
-            {"api_kwargs": None},
         )
     ]
 
@@ -1273,17 +1277,17 @@ async def test_streaming_uses_rich_draft_and_final_message(monkeypatch):
 
     await bot.process_message("hello", update, _make_context(bot=context_bot))
 
-    assert [endpoint for endpoint, _data, _kwargs in context_bot.calls] == [
-        "sendRichMessageDraft",
-        "sendRichMessage",
+    assert [endpoint for endpoint, _data in context_bot.calls] == [
+        "send_rich_draft",
+        "send_rich",
     ]
     draft_payload = context_bot.calls[0][1]
     assert draft_payload["chat_id"] == 1234
     assert draft_payload["draft_id"] != 0
-    assert draft_payload["rich_message"] == {"markdown": "Hello"}
+    assert draft_payload["markdown"] == "Hello"
     assert context_bot.calls[1][1] == {
         "chat_id": 1234,
-        "rich_message": {"markdown": "Hello **world**"},
+        "markdown": "Hello **world**",
     }
     assert update.effective_message.reply_text_calls == []
     edit_message.assert_not_awaited()
@@ -1310,8 +1314,8 @@ async def test_streaming_rich_drafts_reuse_same_draft_id(monkeypatch):
     await bot.process_message("hello", FakeUpdate(FakeMessage()), _make_context(bot=context_bot))
 
     draft_payloads = [
-        data for endpoint, data, _kwargs in context_bot.calls
-        if endpoint == "sendRichMessageDraft"
+        data for endpoint, data in context_bot.calls
+        if endpoint == "send_rich_draft"
     ]
     assert len(draft_payloads) == 2
     assert draft_payloads[0]["draft_id"] == draft_payloads[1]["draft_id"]
@@ -1338,7 +1342,7 @@ async def test_streaming_rich_auto_failure_falls_back_to_legacy(monkeypatch, cap
     caplog.set_level(logging.WARNING)
     await bot.process_message("hello", update, _make_context(bot=context_bot))
 
-    assert context_bot.calls[0][0] == "sendRichMessageDraft"
+    assert context_bot.calls[0][0] == "send_rich_draft"
     assert update.effective_message.reply_text_calls[0]["text"] == "Hello"
     assert "Telegram rich draft delivery failed; falling back to legacy streaming" in caplog.text
     edit_message.assert_awaited()
@@ -1365,9 +1369,9 @@ async def test_streaming_rich_auto_late_failure_publishes_full_legacy_snapshot(m
     caplog.set_level(logging.WARNING)
     await bot.process_message("hello", update, _make_context(bot=context_bot))
 
-    assert [endpoint for endpoint, _data, _kwargs in context_bot.calls] == [
-        "sendRichMessageDraft",
-        "sendRichMessage",
+    assert [endpoint for endpoint, _data in context_bot.calls] == [
+        "send_rich_draft",
+        "send_rich",
     ]
     delivered = "".join(call["text"] for call in update.effective_message.reply_text_calls)
     assert delivered == full_response
@@ -1395,7 +1399,7 @@ async def test_streaming_rich_required_failure_does_not_fallback_to_legacy(monke
     caplog.set_level(logging.ERROR)
     await bot.process_message("hello", update, _make_context(bot=context_bot))
 
-    assert context_bot.calls[0][0] == "sendRichMessageDraft"
+    assert context_bot.calls[0][0] == "send_rich_draft"
     assert all(call["text"] != "Hello" for call in update.effective_message.reply_text_calls)
     assert "Chat message processing failed" in caplog.text
     edit_message.assert_not_awaited()
@@ -1451,12 +1455,11 @@ async def test_streaming_rich_required_with_drafts_disabled_sends_final_rich(mon
 
     assert context_bot.calls == [
         (
-            "sendRichMessage",
+            "send_rich",
             {
                 "chat_id": 1234,
-                "rich_message": {"markdown": "Hello world"},
+                "markdown": "Hello world",
             },
-            {"api_kwargs": None},
         )
     ]
     assert update.effective_message.reply_text_calls == []
@@ -1503,7 +1506,7 @@ async def test_streaming_rich_group_chat_uses_legacy(monkeypatch, caplog):
     bot.config["telegram_rich_drafts"] = True
     bot.config["group_trigger_keyword"] = ""
     update = FakeUpdate(FakeMessage())
-    update.effective_chat.type = telegram_bot.constants.ChatType.GROUP
+    update.effective_chat.type = telegram_bot.ChatType.GROUP
     context_bot = FakeContextBot()
 
     caplog.set_level(logging.WARNING)
@@ -1534,20 +1537,19 @@ async def test_streaming_rich_required_group_chat_sends_final_rich(monkeypatch):
     bot.config["telegram_rich_drafts"] = True
     bot.config["group_trigger_keyword"] = ""
     update = FakeUpdate(FakeMessage())
-    update.effective_chat.type = telegram_bot.constants.ChatType.GROUP
+    update.effective_chat.type = telegram_bot.ChatType.GROUP
     context_bot = FakeContextBot()
 
     await bot.process_message("hello", update, _make_context(bot=context_bot))
 
     assert context_bot.calls == [
         (
-            "sendRichMessage",
+            "send_rich",
             {
                 "chat_id": 1234,
-                "rich_message": {"markdown": "Hello world"},
-                "reply_parameters": {"message_id": 7, "allow_sending_without_reply": True},
+                "markdown": "Hello world",
+                "reply_to_message_id": 7,
             },
-            {"api_kwargs": None},
         )
     ]
     assert update.effective_message.reply_text_calls == []
@@ -1573,8 +1575,8 @@ async def test_streaming_rich_final_message_includes_reply_parameters_when_quoti
 
     await bot.process_message("hello", FakeUpdate(FakeMessage()), _make_context(bot=context_bot))
 
-    assert context_bot.calls[1][0] == "sendRichMessage"
-    assert context_bot.calls[1][1]["reply_parameters"] == {"message_id": 7, "allow_sending_without_reply": True}
+    assert context_bot.calls[1][0] == "send_rich"
+    assert context_bot.calls[1][1]["reply_to_message_id"] == 7
     edit_message.assert_not_awaited()
 
 
@@ -1865,7 +1867,7 @@ async def test_vision_media_download_failure_escapes_markdown_error(monkeypatch,
 
     error_calls = [
         call for call in message.reply_text_calls
-        if call.get("parse_mode") == constants.ParseMode.MARKDOWN
+        if call.get("parse_mode") == ParseMode.MARKDOWN
     ]
     assert error_calls
     assert "bad_chars: `_*[]" not in error_calls[0]["text"]

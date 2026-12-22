@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from telegram import constants
+from bot.messengers import ChatType
 
 
 _INSERTED_MODULES = []
@@ -237,7 +237,7 @@ def _group_update(data):
         data,
         user_id=42,
         chat_id=-100123,
-        chat_type=constants.ChatType.SUPERGROUP,
+        chat_type=ChatType.SUPERGROUP,
     )
 
 
@@ -246,7 +246,7 @@ def _private_update(data):
         data,
         user_id=42,
         chat_id=42,
-        chat_type=constants.ChatType.PRIVATE,
+        chat_type=ChatType.PRIVATE,
     )
 
 

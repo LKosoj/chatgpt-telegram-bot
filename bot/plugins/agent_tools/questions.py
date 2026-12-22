@@ -7,9 +7,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Update
-from telegram.ext import ContextTypes
-
+from ...messengers import Button, Context, Keyboard, Update, UploadFile
 from ...utils import compute_session_scope_key
 
 
@@ -402,7 +400,7 @@ class _QuestionsMixin:
         if document is not None:
             sent_message = await bot.send_document(
                 chat_id=chat_id,
-                document=InputFile(document, filename="skill-operation.txt"),
+                document=UploadFile(document, filename="skill-operation.txt"),
                 caption=question,
                 reply_markup=markup,
             )
@@ -474,7 +472,7 @@ class _QuestionsMixin:
         *,
         multi_select: bool = False,
         selected_indices: set | None = None,
-    ) -> InlineKeyboardMarkup | None:
+    ) -> Keyboard | None:
         selected = selected_indices or set()
         rows = []
         for index, option in enumerate(options):
@@ -482,18 +480,18 @@ class _QuestionsMixin:
             if multi_select:
                 label = f"✅ {option}" if index in selected else f"☐ {option}"
             rows.append(
-                [InlineKeyboardButton(label, callback_data=f"agentask:{question_id}:{index}")]
+                [Button(label, callback_data=f"agentask:{question_id}:{index}")]
             )
         if multi_select and options:
-            rows.append([InlineKeyboardButton("Confirm", callback_data=f"agentask:{question_id}:confirm")])
+            rows.append([Button("Confirm", callback_data=f"agentask:{question_id}:confirm")])
         elif allow_free_text and options:
-            rows.append([InlineKeyboardButton("Reply with text", callback_data=f"agentask:{question_id}:text")])
-        return InlineKeyboardMarkup(rows) if rows else None
+            rows.append([Button("Reply with text", callback_data=f"agentask:{question_id}:text")])
+        return Keyboard(rows) if rows else None
 
     async def _dispatch_callback_turn(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         text: str,
         *,
         chat_id: int | None = None,
@@ -551,7 +549,7 @@ class _QuestionsMixin:
             except Exception:
                 logging.debug("Failed to send callback notice via bot", exc_info=True)
 
-    async def handle_ask_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_ask_callback(self, update: Update, context: Context) -> None:
         query = update.callback_query
         if not query:
             return

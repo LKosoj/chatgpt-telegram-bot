@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import ForceReply
+from bot.messengers import ForceReply
 
 
 _INSERTED_MODULES = []

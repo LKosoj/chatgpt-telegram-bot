@@ -1,5 +1,3 @@
-from types import MappingProxyType
-
 import pytest
 
 from bot.telegram_rich import (
@@ -27,8 +25,14 @@ class FakeBot:
         self.calls = []
         self.result = result if result is not None else {"ok": True}
 
-    async def _post(self, endpoint, data=None, **kwargs):
-        self.calls.append((endpoint, data, kwargs))
+    async def send_rich(self, **kwargs):
+        return self._record("send_rich", kwargs)
+
+    async def send_rich_draft(self, **kwargs):
+        return self._record("send_rich_draft", kwargs)
+
+    def _record(self, method, kwargs):
+        self.calls.append((method, {key: value for key, value in kwargs.items() if value is not None}))
         return self.result
 
 
@@ -99,7 +103,7 @@ def test_build_send_rich_message_draft_payload_uses_markdown_only():
 
 
 @pytest.mark.asyncio
-async def test_send_rich_markdown_posts_rich_message_payload():
+async def test_send_rich_markdown_passes_arguments_to_client():
     bot = FakeBot()
 
     result = await send_rich_markdown(
@@ -113,35 +117,19 @@ async def test_send_rich_markdown_posts_rich_message_payload():
     assert result == {"ok": True}
     assert bot.calls == [
         (
-            "sendRichMessage",
+            "send_rich",
             {
                 "chat_id": 123,
-                "rich_message": {"markdown": "**hello**"},
-                "reply_parameters": {"message_id": 456, "allow_sending_without_reply": True},
+                "markdown": "**hello**",
+                "reply_to_message_id": 456,
+                "api_kwargs": {"allow_paid_broadcast": False},
             },
-            {"api_kwargs": {"allow_paid_broadcast": False}},
         )
     ]
 
 
 @pytest.mark.asyncio
-async def test_send_rich_markdown_converts_full_message_result():
-    bot = FakeBot(result={
-        "message_id": 99,
-        "date": 0,
-        "chat": {"id": 123, "type": "private"},
-        "rich_message": {"blocks": []},
-    })
-
-    message = await send_rich_markdown(bot, chat_id=123, markdown="hello")
-
-    assert message.message_id == 99
-    assert message.chat_id == 123
-    assert message.api_kwargs == MappingProxyType({"rich_message": {"blocks": []}})
-
-
-@pytest.mark.asyncio
-async def test_send_rich_markdown_draft_posts_rich_draft_payload():
+async def test_send_rich_markdown_draft_passes_arguments_to_client():
     bot = FakeBot()
 
     result = await send_rich_markdown_draft(
@@ -152,17 +140,16 @@ async def test_send_rich_markdown_draft_posts_rich_draft_payload():
     )
 
     assert result == {"ok": True}
-    assert bot.calls == [
-        (
-            "sendRichMessageDraft",
-            {
-                "chat_id": 123,
-                "draft_id": 55,
-                "rich_message": {"markdown": "_draft_"},
-            },
-            {"api_kwargs": None},
-        )
-    ]
+    assert bot.calls == [("send_rich_draft", {"chat_id": 123, "draft_id": 55, "markdown": "_draft_"})]
+
+
+@pytest.mark.asyncio
+async def test_send_rich_markdown_draft_requires_non_zero_draft_id():
+    bot = FakeBot()
+
+    with pytest.raises(ValueError, match="draft_id"):
+        await send_rich_markdown_draft(bot, chat_id=123, draft_id=0, markdown="draft")
+    assert bot.calls == []
 
 
 @pytest.mark.parametrize(

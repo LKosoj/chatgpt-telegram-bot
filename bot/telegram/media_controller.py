@@ -9,13 +9,11 @@ import shutil
 import warnings
 from PIL import Image
 from contextlib import nullcontext
-from telegram import Update, constants
-from telegram.error import BadRequest, TimedOut
-from telegram.ext import ContextTypes
 from typing import Any
 
 from ..conversation_key import get_conversation_key
 from ..i18n import localized_text
+from ..messengers import BadRequest, ChatAction, Context, ParseMode, TimedOut, Update
 from ..request_context import RequestContext
 from ..session_files import session_file_path
 from . import require_message
@@ -95,7 +93,7 @@ class MediaMixin:
     _register_session_file_best_effort: Any
     _remember_inflight_session: Any
 
-    async def image(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def image(self, update: Update, context: Context):
         """
         Generates an image for the given prompt using DALL·E APIs
         """
@@ -242,7 +240,7 @@ class MediaMixin:
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update),
                     text=localized_text('image_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language']),
-                    parse_mode=constants.ParseMode.MARKDOWN
+                    parse_mode=ParseMode.MARKDOWN
                 )
             finally:
                 self._forget_inflight_session(conversation_key, session_id)
@@ -250,11 +248,11 @@ class MediaMixin:
         conversation_lock = await self._get_conversation_lock(conversation_key)
         try:
             async with conversation_lock:
-                await wrap_with_indicator(update, context, _generate, constants.ChatAction.UPLOAD_PHOTO)
+                await wrap_with_indicator(update, context, _generate, ChatAction.UPLOAD_PHOTO)
         finally:
             await self._flush_steering_to_buffer(chat_id)
 
-    async def tts(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def tts(self, update: Update, context: Context):
         """
         Generates an speech for the given input using TTS APIs
         """
@@ -307,12 +305,12 @@ class MediaMixin:
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update),
                     text=localized_text('tts_fail', self.config['bot_language']) + '. ' + localized_text('try_again', self.config['bot_language']),
-                    parse_mode=constants.ParseMode.MARKDOWN
+                    parse_mode=ParseMode.MARKDOWN
                 )
 
-        await wrap_with_indicator(update, context, _generate, constants.ChatAction.UPLOAD_VOICE)
+        await wrap_with_indicator(update, context, _generate, ChatAction.UPLOAD_VOICE)
 
-    async def transcribe(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def transcribe(self, update: Update, context: Context):
         """
         Transcribe audio messages.
         """
@@ -384,7 +382,7 @@ class MediaMixin:
                                 f"{localized_text('media_download_fail', bot_language)[0]}. "
                                 f"{localized_text('media_download_fail', bot_language)[1]}"
                             ),
-                            parse_mode=constants.ParseMode.MARKDOWN
+                            parse_mode=ParseMode.MARKDOWN
                         )
                         return
 
@@ -501,7 +499,7 @@ class MediaMixin:
                     message_thread_id=get_thread_id(update),
                     reply_to_message_id=get_reply_to_message_id(self.config, update),
                     text=localized_text('transcribe_fail', bot_language) + '. ' + localized_text('try_again', bot_language),
-                    parse_mode=constants.ParseMode.MARKDOWN
+                    parse_mode=ParseMode.MARKDOWN
                 )
             finally:
                 # Очищаем временные файлы
@@ -516,7 +514,7 @@ class MediaMixin:
                 session_id = await self._pinned_session_id(conversation_key, None)
                 self._remember_inflight_session(conversation_key, session_id)
                 try:
-                    await wrap_with_indicator(update, context, _execute, constants.ChatAction.TYPING)
+                    await wrap_with_indicator(update, context, _execute, ChatAction.TYPING)
                 finally:
                     self._forget_inflight_session(conversation_key, session_id)
         finally:
@@ -698,7 +696,7 @@ class MediaMixin:
         finally:
             self._forget_inflight_session(conversation_key, session_id)
 
-    async def vision(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def vision(self, update: Update, context: Context):
         """
         Interpret image using vision model.
         """
@@ -833,7 +831,7 @@ class MediaMixin:
                             f"{localized_text('media_download_fail', bot_language)[0]}. "
                             f"{localized_text('media_download_fail', bot_language)[1]}"
                         ),
-                        parse_mode=constants.ParseMode.MARKDOWN
+                        parse_mode=ParseMode.MARKDOWN
                     )
                     return
 
@@ -987,7 +985,7 @@ class MediaMixin:
                 async with conversation_lock:
                     self._remember_inflight_session(conversation_key, session_id)
                     try:
-                        await wrap_with_indicator(update, context, _execute, constants.ChatAction.TYPING)
+                        await wrap_with_indicator(update, context, _execute, ChatAction.TYPING)
                     finally:
                         self._forget_inflight_session(conversation_key, session_id)
             finally:
@@ -1015,7 +1013,7 @@ class MediaMixin:
                 ])
             )
 
-    async def handle_document(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_document(self, update: Update, context: Context):
         """
         Catch-all handler for non-image/non-audio/non-video document uploads.
         Registers the file in session_files, caches it on disk, and either

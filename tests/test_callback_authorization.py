@@ -5,8 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from telegram import ChatMember
-from telegram.error import BadRequest
+from bot.messengers import BadRequest, ChatMemberStatus
 
 
 _INSERTED_MODULES = []
@@ -481,7 +480,7 @@ async def test_restricted_group_callback_checks_membership_without_message():
     update = FakeCallbackUpdate("session:back", user_id=999, chat_id=-100123)
     update.effective_chat.type = "supergroup"
     context = _make_context()
-    context.bot.get_chat_member.return_value = SimpleNamespace(status=ChatMember.MEMBER)
+    context.bot.get_chat_member.return_value = SimpleNamespace(status=ChatMemberStatus.MEMBER)
 
     allowed = await is_allowed(
         {"allowed_user_ids": "111", "admin_user_ids": "-", "bot_language": "en"},
@@ -502,7 +501,7 @@ async def test_restricted_group_membership_check_uses_ttl_cache(monkeypatch):
     update = FakeCallbackUpdate("session:back", user_id=999, chat_id=-100456)
     update.effective_chat.type = "supergroup"
     context = _make_context()
-    context.bot.get_chat_member.return_value = SimpleNamespace(status=ChatMember.MEMBER)
+    context.bot.get_chat_member.return_value = SimpleNamespace(status=ChatMemberStatus.MEMBER)
     config = {"allowed_user_ids": "111", "admin_user_ids": "-", "bot_language": "en"}
 
     assert await is_allowed(config, update, context) is True
@@ -525,7 +524,7 @@ async def test_restricted_group_membership_unexpected_bad_request_is_not_cached(
     context = _make_context()
     context.bot.get_chat_member.side_effect = [
         BadRequest("Chat not found"),
-        SimpleNamespace(status=ChatMember.MEMBER),
+        SimpleNamespace(status=ChatMemberStatus.MEMBER),
     ]
     config = {"allowed_user_ids": "111", "admin_user_ids": "-", "bot_language": "en"}
 
@@ -565,7 +564,7 @@ async def test_group_callback_rejected_when_membership_grant_disabled():
     context = _make_context()
     # Даже если бы код спросил Telegram, ответ был бы "участник" -- проверяем,
     # что при выключенном флаге код вообще не долетает до этого вызова.
-    context.bot.get_chat_member.return_value = SimpleNamespace(status=ChatMember.MEMBER)
+    context.bot.get_chat_member.return_value = SimpleNamespace(status=ChatMemberStatus.MEMBER)
 
     await bot.reset(update, context)
 

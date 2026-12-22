@@ -8,12 +8,12 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from telegram.error import BadRequest, TelegramError
 
 pytest.importorskip("tiktoken")
 
 import bot.plugins.hindsight_memory as hindsight_pkg
 from bot.database import Database
+from bot.messengers import BadRequest, MessengerError
 from bot.plugins.db_handle import DbHandle
 from bot.plugins.hindsight_memory import (
     HINDSIGHT_DREAM_RUN_STALE_SECONDS,
@@ -397,7 +397,7 @@ async def test_handle_memory_callback_error_handling_and_safe_edit(db_plugin):
     # 1. BadRequest("Message is not modified") is ignored by _safe_edit_message_text
     query_not_mod = SimpleNamespace(
         data="memory:status",
-        answer=AsyncMock(side_effect=TelegramError("query expired")),
+        answer=AsyncMock(side_effect=MessengerError("query expired")),
         edit_message_text=AsyncMock(side_effect=BadRequest("Message is not modified")),
         message=SimpleNamespace(delete=AsyncMock()),
     )
@@ -425,12 +425,12 @@ async def test_handle_memory_callback_error_handling_and_safe_edit(db_plugin):
     assert "503 unavailable" in args[0]
     assert kwargs["reply_markup"] is not None
 
-    # 3. close action ignores TelegramError from delete()
+    # 3. close action ignores MessengerError from delete()
     query_close = SimpleNamespace(
         data="memory:close",
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
-        message=SimpleNamespace(delete=AsyncMock(side_effect=TelegramError("can't delete"))),
+        message=SimpleNamespace(delete=AsyncMock(side_effect=MessengerError("can't delete"))),
     )
     await plugin.handle_memory_callback(
         SimpleNamespace(callback_query=query_close, effective_user=SimpleNamespace(id=42)),

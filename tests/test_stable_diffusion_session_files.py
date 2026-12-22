@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import MessageEntity
 
 from bot import telegram_bot
 from bot.database import Database
+from bot.messengers import TextEntity
 from bot.media_service import MediaService
 from bot.openai_helper import OpenAIHelper
 from bot.plugins.stable_diffusion import StableDiffusionPlugin
@@ -461,7 +461,7 @@ async def test_image_command_registers_session_file_and_records_history(isolated
         chat_id=42,
         message_id=10,
         message_thread_id=None,
-        parse_entities=lambda types=None: {MessageEntity("bot_command", 0, 6): "/image"},
+        parse_entities=lambda types=None: {TextEntity("bot_command", 0, 6): "/image"},
         reply_photo=AsyncMock(return_value=sent_msg),
         reply_text=AsyncMock(),
     )

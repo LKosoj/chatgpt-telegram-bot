@@ -12,12 +12,12 @@ import httpx
 import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
-from telegram.error import TimedOut
 
 # Гарантируем, что корень проекта в sys.path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from bot.database import Database
+from bot.messengers import TimedOut
 from bot.plugins.db_handle import DbHandle
 from bot.plugins.reminders import REMINDER_LEASE_SECONDS, RemindersPlugin
 

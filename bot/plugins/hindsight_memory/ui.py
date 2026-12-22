@@ -6,11 +6,9 @@ import sys
 from typing import Any, Dict, List
 
 import httpx
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest, TelegramError
-from telegram.ext import ContextTypes
 
 from ...i18n import localized_text
+from ...messengers import BadRequest, Button, Context, Keyboard, MessengerError, Update
 from ...utils import (
     get_reply_to_message_id,
     get_thread_id,
@@ -86,7 +84,7 @@ class HindsightUIMixin:
                 return
             raise
 
-    async def handle_memory_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_memory_command(self, update: Update, context: Context):
         message = update.effective_message
         user_id = update.effective_user.id if update.effective_user else None
         if not message or not user_id:
@@ -120,9 +118,9 @@ class HindsightUIMixin:
         if action == "clear":
             await message.reply_text(
                 self._ui_text("memory_clear_confirm_prompt"),
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton(self._ui_text("memory_btn_clear_confirm"), callback_data="memory:clear_confirm")],
-                    [InlineKeyboardButton(self._ui_text("memory_btn_cancel"), callback_data="memory:status")],
+                reply_markup=Keyboard([
+                    [Button(self._ui_text("memory_btn_clear_confirm"), callback_data="memory:clear_confirm")],
+                    [Button(self._ui_text("memory_btn_cancel"), callback_data="memory:status")],
                 ]),
             )
             return
@@ -132,7 +130,7 @@ class HindsightUIMixin:
             parse_mode="Markdown",
         )
 
-    async def handle_memory_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_memory_callback(self, update: Update, context: Context):
         query = update.callback_query
         user_id = update.effective_user.id if update.effective_user else None
         helper = getattr(self, "openai", None)
@@ -140,7 +138,7 @@ class HindsightUIMixin:
             return
         try:
             await query.answer()
-        except TelegramError as exc:
+        except MessengerError as exc:
             logger.debug("Ignoring Telegram error on memory callback answer: %s", exc)
 
         action = str(query.data or "memory:status").split(":", 1)[1]
@@ -153,7 +151,7 @@ class HindsightUIMixin:
                 if callable(delete_fn):
                     try:
                         await delete_fn()
-                    except TelegramError as exc:
+                    except MessengerError as exc:
                         logger.debug("Ignoring Telegram error deleting memory menu message: %s", exc)
                 return
             if action == "export":
@@ -211,9 +209,9 @@ class HindsightUIMixin:
                 await self._safe_edit_message_text(
                     query,
                     self._ui_text("memory_clear_confirm_prompt"),
-                    reply_markup=InlineKeyboardMarkup([
-                        [InlineKeyboardButton(self._ui_text("memory_btn_clear_confirm"), callback_data="memory:clear_confirm")],
-                        [InlineKeyboardButton(self._ui_text("memory_btn_cancel"), callback_data="memory:status")],
+                    reply_markup=Keyboard([
+                        [Button(self._ui_text("memory_btn_clear_confirm"), callback_data="memory:clear_confirm")],
+                        [Button(self._ui_text("memory_btn_cancel"), callback_data="memory:status")],
                     ]),
                 )
                 return
@@ -242,7 +240,7 @@ class HindsightUIMixin:
                 reply_markup=self._memory_menu(),
                 parse_mode="Markdown",
             )
-        except (HindsightError, httpx.HTTPError, TelegramError) as exc:
+        except (HindsightError, httpx.HTTPError, MessengerError) as exc:
             logger.warning(
                 "Hindsight memory callback action=%s failed for user_id=%s: %s",
                 action, user_id, exc,
@@ -254,19 +252,19 @@ class HindsightUIMixin:
                     reply_markup=self._memory_menu(),
                     parse_mode=None,
                 )
-            except TelegramError as edit_exc:
+            except MessengerError as edit_exc:
                 logger.debug("Failed to show memory callback error message: %s", edit_exc)
 
-    def _memory_menu(self, lang: str | None = None) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup([
+    def _memory_menu(self, lang: str | None = None) -> Keyboard:
+        return Keyboard([
             [
-                InlineKeyboardButton(self._ui_text("memory_btn_refresh", lang), callback_data="memory:status"),
-                InlineKeyboardButton(self._ui_text("memory_btn_export", lang), callback_data="memory:export"),
+                Button(self._ui_text("memory_btn_refresh", lang), callback_data="memory:status"),
+                Button(self._ui_text("memory_btn_export", lang), callback_data="memory:export"),
             ],
-            [InlineKeyboardButton(self._ui_text("memory_btn_report", lang), callback_data="memory:report")],
-            [InlineKeyboardButton(self._ui_text("memory_btn_candidates", lang), callback_data="memory:candidates")],
-            [InlineKeyboardButton(self._ui_text("memory_btn_clear", lang), callback_data="memory:clear")],
-            [InlineKeyboardButton(self._ui_text("memory_btn_close", lang), callback_data="memory:close")],
+            [Button(self._ui_text("memory_btn_report", lang), callback_data="memory:report")],
+            [Button(self._ui_text("memory_btn_candidates", lang), callback_data="memory:candidates")],
+            [Button(self._ui_text("memory_btn_clear", lang), callback_data="memory:clear")],
+            [Button(self._ui_text("memory_btn_close", lang), callback_data="memory:close")],
         ])
 
     async def _memory_status_text(self, helper, user_id: int, lang: str | None = None) -> str:
@@ -322,24 +320,24 @@ class HindsightUIMixin:
             f"{content}"
         )
 
-    def _memory_candidates_menu(self, rows: list[dict[str, Any]], lang: str | None = None) -> InlineKeyboardMarkup:
+    def _memory_candidates_menu(self, rows: list[dict[str, Any]], lang: str | None = None) -> Keyboard:
         buttons = [
-            [InlineKeyboardButton(str(row["path"])[:48], callback_data=f"memory:candidate:{row['id']}")]
+            [Button(str(row["path"])[:48], callback_data=f"memory:candidate:{row['id']}")]
             for row in rows[:10]
         ]
-        buttons.append([InlineKeyboardButton(self._ui_text("memory_btn_refresh", lang), callback_data="memory:candidates")])
-        buttons.append([InlineKeyboardButton(self._ui_text("memory_btn_back", lang), callback_data="memory:status")])
-        return InlineKeyboardMarkup(buttons)
+        buttons.append([Button(self._ui_text("memory_btn_refresh", lang), callback_data="memory:candidates")])
+        buttons.append([Button(self._ui_text("memory_btn_back", lang), callback_data="memory:status")])
+        return Keyboard(buttons)
 
-    def _memory_candidate_detail_menu(self, document_id: int | None, lang: str | None = None) -> InlineKeyboardMarkup:
+    def _memory_candidate_detail_menu(self, document_id: int | None, lang: str | None = None) -> Keyboard:
         if document_id is None:
-            return InlineKeyboardMarkup([[InlineKeyboardButton(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")]])
-        return InlineKeyboardMarkup([
+            return Keyboard([[Button(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")]])
+        return Keyboard([
             [
-                InlineKeyboardButton(self._ui_text("memory_btn_approve", lang), callback_data=f"memory:approve:{document_id}"),
-                InlineKeyboardButton(self._ui_text("memory_btn_discard", lang), callback_data=f"memory:discard:{document_id}"),
+                Button(self._ui_text("memory_btn_approve", lang), callback_data=f"memory:approve:{document_id}"),
+                Button(self._ui_text("memory_btn_discard", lang), callback_data=f"memory:discard:{document_id}"),
             ],
-            [InlineKeyboardButton(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")],
+            [Button(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")],
         ])
 
     async def _approve_candidate_document(self, user_id: int, document_id: int | None) -> str:

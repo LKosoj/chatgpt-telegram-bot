@@ -40,8 +40,8 @@ class FakeBot:
         self.messages.append(kwargs)
         return SimpleNamespace(message_id=len(self.messages))
 
-    async def _post(self, endpoint, data=None, **kwargs):
-        self.posts.append((endpoint, data, kwargs))
+    async def send_rich(self, **kwargs):
+        self.posts.append({key: value for key, value in kwargs.items() if value is not None})
         return SimpleNamespace(message_id=len(self.posts))
 
 
@@ -133,17 +133,11 @@ async def test_agent_cron_failure_uses_rich_config(tmp_path, cron_db):
     assert stored["status"] == "failed"
     assert bot.messages == []
     assert bot.posts == [
-        (
-            "sendRichMessage",
-            {
-                "chat_id": 100,
-                "rich_message": {
-                    "markdown": f"Cron job `{job['id']}` failed: Task failed"
-                },
-                "reply_parameters": {"message_id": 77, "allow_sending_without_reply": True},
-            },
-            {"api_kwargs": None},
-        )
+        {
+            "chat_id": 100,
+            "markdown": f"Cron job `{job['id']}` failed: Task failed",
+            "reply_to_message_id": 77,
+        }
     ]
 
 

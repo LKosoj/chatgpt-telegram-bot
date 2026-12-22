@@ -17,9 +17,11 @@ from typing import Any
 from urllib.parse import quote
 
 from aiohttp import web
+from lxml.etree import ParserError
 from lxml_html_clean import Cleaner
 
-from .base import Inbox, Messenger, OutgoingMessage, StoredFile
+from .errors import NetworkError
+from .simple import Inbox, Shown, SimpleMessenger, StoredFile
 
 logger = logging.getLogger(__name__)
 
@@ -78,8 +80,9 @@ class _Feed:
         return [item for item in self.items.values() if item['version'] > version]
 
 
-class WebMessenger(Messenger):
+class WebMessenger(SimpleMessenger):
     def __init__(self, users: dict[int, str], host: str, port: int):
+        super().__init__()
         self._users = users
         self._host = host
         self._port = port
@@ -99,7 +102,7 @@ class WebMessenger(Messenger):
             web.get('/api/file/{file_id}', self._file),
         ])
 
-    # --- Messenger ---
+    # --- SimpleMessenger ---
 
     async def start(self, inbox: Inbox) -> None:
         self._inbox = inbox
@@ -109,23 +112,24 @@ class WebMessenger(Messenger):
         logger.info('Web interface is available at http://%s:%s', self._host, self._port)
 
     async def stop(self) -> None:
-        if self._runner is not None:
-            await self._runner.cleanup()
+        runner, self._runner = self._runner, None
+        if runner is not None:
+            await runner.cleanup()
 
-    async def send(self, message: OutgoingMessage) -> None:
-        feed = self._user_feed(message.chat_id)
+    async def show(self, shown: Shown) -> None:
+        feed = self._user_feed(shown.chat_id)
         if 'draft' in feed.items:
             feed.put('draft', {'deleted': True})
         feed.typing_until = 0
-        self._show(feed, message)
+        self._put(feed, shown)
 
-    async def edit(self, message: OutgoingMessage) -> None:
-        self._show(self._user_feed(message.chat_id), message)
+    async def update(self, shown: Shown) -> None:
+        self._put(self._user_feed(shown.chat_id), shown)
 
-    async def delete(self, chat_id: int, message_id: int) -> None:
+    async def hide(self, chat_id: int, message_id: int) -> None:
         self._user_feed(chat_id).put(str(message_id), {'deleted': True})
 
-    async def draft(self, chat_id: int, text: str, html: str | None) -> None:
+    async def show_draft(self, chat_id: int, text: str, html: str | None) -> None:
         self._user_feed(chat_id).put('draft', {'role': 'bot', 'text': text, 'html': _safe_html(html)})
 
     async def typing(self, chat_id: int) -> None:
@@ -137,7 +141,7 @@ class WebMessenger(Messenger):
     async def notify(self, chat_id: int, text: str) -> None:
         self._user_feed(chat_id).put('notice', {'role': 'notice', 'text': text, 'time': time.time()})
 
-    async def set_commands(self, commands: list[tuple[str, str]]) -> None:
+    async def show_commands(self, commands: list[tuple[str, str]]) -> None:
         self._commands = commands
 
     def _user_feed(self, chat_id: int) -> _Feed:
@@ -147,13 +151,13 @@ class WebMessenger(Messenger):
             raise RuntimeError('This user has no access to the web interface')
         return feed
 
-    def _show(self, feed: _Feed, message: OutgoingMessage) -> None:
-        feed.put(str(message.message_id), {
-            'id': message.message_id, 'role': 'bot', 'text': message.text, 'html': _safe_html(message.html),
+    def _put(self, feed: _Feed, shown: Shown) -> None:
+        feed.put(str(shown.message_id), {
+            'id': shown.message_id, 'role': 'bot', 'text': shown.text, 'html': _safe_html(shown.html),
             'buttons': [
-                [{'text': b.text, 'data': b.data, 'url': b.url} for b in row] for row in message.buttons
+                [{'text': b.text, 'data': b.callback_data, 'url': b.url} for b in row] for row in shown.buttons
             ],
-            'file': self._publish_file(message.chat_id, message.file),
+            'file': self._publish_file(shown.chat_id, shown.file),
         })
 
     def _publish_file(self, user_id: int, file: StoredFile | None) -> dict[str, Any] | None:
@@ -174,7 +178,10 @@ class WebMessenger(Messenger):
             if user_id is None:
                 raise web.HTTPUnauthorized()
             request[_USER_ID] = user_id
-        response = await handler(request)
+        try:
+            response = await handler(request)
+        except NetworkError:  # бот останавливается
+            raise web.HTTPServiceUnavailable() from None
         response.headers['X-Content-Type-Options'] = 'nosniff'
         response.headers['Referrer-Policy'] = 'no-referrer'
         response.headers.setdefault('Cache-Control', 'no-store')
@@ -285,10 +292,15 @@ class WebMessenger(Messenger):
 
 
 def _safe_html(html: str | None) -> str | None:
-    return _CLEANER.clean_html(html) if html and html.strip() else None
+    if not html or not html.strip():
+        return None
+    try:
+        return _CLEANER.clean_html(html)
+    except ParserError:  # разметка без содержимого, например один комментарий
+        return None
 
 
-def create_messenger() -> Messenger:
+def create_messenger(config: Any = None) -> WebMessenger:
     return WebMessenger(
         parse_users(os.environ.get('WEB_USERS', '')),
         os.environ.get('WEB_HOST') or '127.0.0.1',

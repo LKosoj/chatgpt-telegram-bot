@@ -16,7 +16,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from telegram import constants
+
+from bot.messengers import ChatType, ParseMode
 
 _INSERTED_MODULES = []
 
@@ -89,7 +90,7 @@ class FakeUpdate:
     def __init__(self, message):
         self.message = message
         self.effective_message = message
-        self.effective_chat = SimpleNamespace(id=message.chat_id, type=constants.ChatType.PRIVATE)
+        self.effective_chat = SimpleNamespace(id=message.chat_id, type=ChatType.PRIVATE)
         self.effective_user = message.from_user
         self.edited_message = None
         self.callback_query = None
@@ -121,7 +122,7 @@ async def test_image_generation_failure_hides_exception(monkeypatch):
 
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
-    assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert "bad" not in kwargs["text"]
     assert telegram_bot.localized_text("image_fail", "en") in kwargs["text"]
 
@@ -141,7 +142,7 @@ async def test_tts_generation_failure_hides_exception(monkeypatch):
 
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
-    assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert "bad" not in kwargs["text"]
     assert telegram_bot.localized_text("tts_fail", "en") in kwargs["text"]
 
@@ -167,7 +168,7 @@ async def test_inline_callback_loading_message_escapes_cached_query(monkeypatch)
     )
     update = SimpleNamespace(
         callback_query=callback_query,
-        effective_chat=SimpleNamespace(id=42, type=constants.ChatType.PRIVATE),
+        effective_chat=SimpleNamespace(id=42, type=ChatType.PRIVATE),
         effective_user=SimpleNamespace(id=42),
     )
     context = SimpleNamespace(bot=SimpleNamespace(edit_message_text=AsyncMock()))
@@ -217,7 +218,7 @@ async def test_transcribe_download_failure_hides_exception(monkeypatch):
 
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
-    assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert "bad" not in kwargs["text"]
     assert telegram_bot.localized_text("media_download_fail", "en")[0] in kwargs["text"]
     bot.openai.transcribe.assert_not_awaited()
@@ -247,6 +248,6 @@ async def test_transcribe_response_failure_hides_exception(monkeypatch):
 
     update.message.reply_text.assert_awaited_once()
     _, kwargs = update.message.reply_text.call_args
-    assert kwargs["parse_mode"] == constants.ParseMode.MARKDOWN
+    assert kwargs["parse_mode"] == ParseMode.MARKDOWN
     assert "bad" not in kwargs["text"]
     assert telegram_bot.localized_text("transcribe_fail", "en") in kwargs["text"]

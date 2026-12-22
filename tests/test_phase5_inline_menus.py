@@ -3,9 +3,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import ForceReply, InlineKeyboardMarkup, MessageEntity
 
 from bot.database import Database
+from bot.messengers import ForceReply, Keyboard, TextEntity
 from bot.plugins.agent_cron import AgentCronPlugin
 from bot.plugins.agent_tools import AgentToolsPlugin
 from bot.plugins.db_handle import DbHandle
@@ -26,7 +26,7 @@ def cron_db(tmp_path, monkeypatch):
 def _make_command_update(text: str, *, chat_id: int = 100, user_id: int = 42, message_id: int = 10):
     user = SimpleNamespace(id=user_id)
     first_token = text.split()[0]
-    entity = MessageEntity(MessageEntity.BOT_COMMAND, 0, len(first_token))
+    entity = TextEntity(TextEntity.BOT_COMMAND, 0, len(first_token))
     message = SimpleNamespace(
         from_user=user,
         chat=SimpleNamespace(id=chat_id),
@@ -81,7 +81,7 @@ def _make_callback_update(
     )
 
 
-def _flatten_callbacks(markup: InlineKeyboardMarkup) -> list[str]:
+def _flatten_callbacks(markup: Keyboard) -> list[str]:
     return [btn.callback_data for row in markup.inline_keyboard for btn in row]
 
 
@@ -128,7 +128,7 @@ async def test_cron_no_args_renders_inline_keyboard(tmp_path, cron_db):
     update.message.reply_text.assert_awaited_once()
     text = update.message.reply_text.await_args.args[0]
     markup = update.message.reply_text.await_args.kwargs["reply_markup"]
-    assert isinstance(markup, InlineKeyboardMarkup)
+    assert isinstance(markup, Keyboard)
     assert "▶️" in text
     assert "⏸️" in text
 
@@ -314,7 +314,7 @@ async def test_background_no_args_renders_inline_keyboard(tmp_path):
 
     update.message.reply_text.assert_awaited_once()
     markup = update.message.reply_text.await_args.kwargs["reply_markup"]
-    assert isinstance(markup, InlineKeyboardMarkup)
+    assert isinstance(markup, Keyboard)
     cbs = _flatten_callbacks(markup)
     assert f"bg_ui:status:{active_job['id']}" in cbs
     assert f"bg_ui:cancel:{active_job['id']}" in cbs

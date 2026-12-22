@@ -8,10 +8,9 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from telegram import Update
-from telegram.ext import ContextTypes
 
 from ..db.sessions_repo import SessionCandidateChanged
+from ..messengers import Context, Update
 from ..session_files import session_file_path
 from ..tool_result import direct_result_payload
 from ..utils import localized_text, log_exception_shape
@@ -50,7 +49,7 @@ class ReplyFilesMixin:
 
     async def _download_telegram_file_to_path(
         self,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         file_id: str,
         dest_path: Path,
     ) -> int | None:
@@ -77,7 +76,7 @@ class ReplyFilesMixin:
     async def _resolve_replied_file_for_model(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         *,
         session_id: str | None,
         chat_id: int,
@@ -254,7 +253,7 @@ class ReplyFilesMixin:
     async def _download_replied_file_for_model(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
     ) -> dict | None:
         message = update.effective_message
         replied_message = getattr(message, "reply_to_message", None)
@@ -545,7 +544,7 @@ class ReplyFilesMixin:
 
     async def _download_to_session_cache(
         self,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         session_id: str | None,
         short_id: str | None,
         file_id: str,

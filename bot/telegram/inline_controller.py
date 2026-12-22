@@ -3,17 +3,10 @@ from __future__ import annotations
 from typing import Any
 import logging
 from contextlib import nullcontext
-from telegram import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    InlineQueryResultArticle,
-    InputTextMessageContent,
-    Update,
-)
-from telegram.ext import CallbackContext, ContextTypes
 from uuid import uuid4
 
 from ..i18n import localized_text
+from ..messengers import Button, Context, InlineArticle, Keyboard, Update
 from . import require_query
 from ..telegram_stream import stream_to_telegram
 from ..utils import (
@@ -38,7 +31,7 @@ class InlineMixin:
     usage: Any
     _ensure_usage_tracker: Any
 
-    async def inline_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def inline_query(self, update: Update, context: Context) -> None:
         """
         Handle the inline query. This is run when you type: @botusername <query>
         """
@@ -68,15 +61,15 @@ class InlineMixin:
             reply_markup = None
             bot_language = self.config['bot_language']
             if callback_data:
-                reply_markup = InlineKeyboardMarkup([[
-                    InlineKeyboardButton(text=f'🤖 {localized_text("answer_with_chatgpt", bot_language)}',
-                                         callback_data=callback_data)
-                ]])
+                reply_markup = Keyboard(((
+                    Button(text=f'🤖 {localized_text("answer_with_chatgpt", bot_language)}',
+                                         callback_data=callback_data),
+                ),))
 
-            inline_query_result = InlineQueryResultArticle(
+            inline_query_result = InlineArticle(
                 id=result_id,
                 title=localized_text("ask_chatgpt", bot_language),
-                input_message_content=InputTextMessageContent(message_content),
+                text=message_content,
                 description=message_content,
                 reply_markup=reply_markup
             )
@@ -88,7 +81,7 @@ class InlineMixin:
                 log_exception_shape(e),
             )
 
-    async def handle_callback_inline_query(self, update: Update, context: CallbackContext):
+    async def handle_callback_inline_query(self, update: Update, context: Context):
         """Answer an inline question without accessing the user's conversation."""
         callback_query = require_query(update)
         assert callback_query is not None

@@ -2,8 +2,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import MessageEntity
 
+from bot.messengers import TextEntity
 from bot.utils import (
     edit_message_with_retry,
     escape_markdown,
@@ -19,7 +19,7 @@ def test_render_markdown_message_entities_converts_markdown_to_entities():
     assert len(parts) == 1
     text, entities = parts[0]
     assert text == "hello with link"
-    assert all(isinstance(entity, MessageEntity) for entity in entities)
+    assert all(isinstance(entity, TextEntity) for entity in entities)
     assert {entity.type for entity in entities} >= {"bold", "text_link"}
 
 
@@ -39,7 +39,7 @@ async def test_edit_message_with_retry_uses_entities_without_parse_mode():
     kwargs = bot.edit_message_text.await_args.kwargs
     assert kwargs["text"] == "hello with link"
     assert kwargs["parse_mode"] is None
-    assert all(isinstance(entity, MessageEntity) for entity in kwargs["entities"])
+    assert all(isinstance(entity, TextEntity) for entity in kwargs["entities"])
     assert {entity.type for entity in kwargs["entities"]} >= {"bold", "text_link"}
 
 

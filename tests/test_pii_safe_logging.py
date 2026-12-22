@@ -7,8 +7,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-import telegram
 
+from bot.messengers import BadRequest
 from bot.utils import (
     BusyStatusMessage,
     edit_message_with_retry,
@@ -177,7 +177,7 @@ async def test_edit_message_with_retry_failure_logs_exception_value(caplog):
     bot = SimpleNamespace(
         edit_message_text=AsyncMock(
             side_effect=[
-                telegram.error.BadRequest("render failed"),
+                BadRequest("render failed"),
                 RuntimeError(secret),
             ]
         )

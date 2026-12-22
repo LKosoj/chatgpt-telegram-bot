@@ -3112,7 +3112,7 @@ async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, 
     )
     assert result['success'] is True
     assert result['pending'] is True
-    assert instructions.strip().encode() in bot.document['document'].input_file_content
+    assert instructions.strip().encode() in bot.document['document'].content
     assert bot.document['reply_markup'].inline_keyboard
     question_id = result['question_id']
     class Query:

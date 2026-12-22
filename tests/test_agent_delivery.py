@@ -3,9 +3,8 @@ import tempfile
 from types import SimpleNamespace
 
 import pytest
-from telegram import MessageEntity
-
 from bot.agent_delivery import send_agent_response, send_text_chunks
+from bot.messengers import TextEntity
 
 
 class FakeBot:
@@ -17,8 +16,8 @@ class FakeBot:
         self.calls.append(("message", kwargs))
         return SimpleNamespace(message_id=len(self.calls))
 
-    async def _post(self, endpoint, data=None, **kwargs):
-        self.calls.append(("post", {"endpoint": endpoint, "data": data, "kwargs": kwargs}))
+    async def send_rich(self, **kwargs):
+        self.calls.append(("rich", {key: value for key, value in kwargs.items() if value is not None}))
         if self.rich_exception is not None:
             raise self.rich_exception
         return SimpleNamespace(message_id=len(self.calls))
@@ -79,7 +78,7 @@ async def test_send_agent_response_final_sends_artifacts_before_text(tmp_path):
     assert message_kwargs["reply_to_message_id"] == 77
     assert message_kwargs["message_thread_id"] == 88
     assert message_kwargs["parse_mode"] is None
-    assert all(isinstance(entity, MessageEntity) for entity in message_kwargs["entities"])
+    assert all(isinstance(entity, TextEntity) for entity in message_kwargs["entities"])
     assert [message.message_id for message in sent] == [1, 2]
     assert artifact.exists()
 
@@ -203,7 +202,7 @@ async def test_send_text_chunks_uses_entities_for_markdown():
     kwargs = bot.calls[0][1]
     assert kwargs["text"] == "hello"
     assert kwargs["parse_mode"] is None
-    assert all(isinstance(entity, MessageEntity) for entity in kwargs["entities"])
+    assert all(isinstance(entity, TextEntity) for entity in kwargs["entities"])
 
 
 @pytest.mark.asyncio
@@ -219,17 +218,15 @@ async def test_send_agent_response_rich_enabled_sends_single_rich_message():
         config={"telegram_rich_messages": "auto"},
     )
 
-    assert [kind for kind, _kwargs in bot.calls] == ["post"]
+    assert [kind for kind, _kwargs in bot.calls] == ["rich"]
     assert sent[0].message_id == 1
     call = bot.calls[0][1]
-    assert call["endpoint"] == "sendRichMessage"
-    assert call["data"] == {
+    assert call == {
         "chat_id": 123,
         "message_thread_id": 88,
-        "rich_message": {"markdown": "**hello**"},
-        "reply_parameters": {"message_id": 77, "allow_sending_without_reply": True},
+        "markdown": "**hello**",
+        "reply_to_message_id": 77,
     }
-    assert call["kwargs"] == {"api_kwargs": None}
 
 
 @pytest.mark.asyncio
@@ -244,12 +241,12 @@ async def test_send_text_chunks_rich_auto_failure_falls_back_with_warning(caplog
         config={"telegram_rich_messages": "auto"},
     )
 
-    assert [kind for kind, _kwargs in bot.calls] == ["post", "message"]
+    assert [kind for kind, _kwargs in bot.calls] == ["rich", "message"]
     assert sent[0].message_id == 2
     kwargs = bot.calls[1][1]
     assert kwargs["text"] == "hello"
     assert kwargs["parse_mode"] is None
-    assert all(isinstance(entity, MessageEntity) for entity in kwargs["entities"])
+    assert all(isinstance(entity, TextEntity) for entity in kwargs["entities"])
     assert "Rich markdown delivery failed; falling back to legacy text delivery" in caplog.text
 
 
@@ -265,7 +262,7 @@ async def test_send_text_chunks_rich_required_failure_raises():
             config={"telegram_rich_messages": "required"},
         )
 
-    assert [kind for kind, _kwargs in bot.calls] == ["post"]
+    assert [kind for kind, _kwargs in bot.calls] == ["rich"]
 
 
 @pytest.mark.asyncio

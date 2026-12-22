@@ -3,8 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from telegram import InlineKeyboardButton
-
+from bot.messengers import Button
 from bot.plugins.hindsight_memory import HindsightMemoryPlugin
 from bot.plugins.hooks import SettingsMenuPayload, StatsBlockPayload
 
@@ -78,7 +77,7 @@ async def test_settings_menu_buttons_returns_one_row_with_memory_button():
     row = rows[0]
     assert isinstance(row, list) and len(row) == 1
     btn = row[0]
-    assert isinstance(btn, InlineKeyboardButton)
+    assert isinstance(btn, Button)
     assert btn.text == "Hindsight memory"
     assert btn.callback_data == "memory:status"
 

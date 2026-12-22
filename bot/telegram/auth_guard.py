@@ -6,18 +6,16 @@ import sys
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
-from telegram import Update
-from telegram.ext import (
+from ..i18n import localized_text
+from ..messengers import (
     Application,
     CallbackQueryHandler,
     CommandHandler,
-    ContextTypes,
-    ConversationHandler,
+    Context,
     MessageHandler,
+    Update,
     filters,
 )
-
-from ..i18n import localized_text
 from ..utils import (
     _budget_user_and_name,
     get_thread_id,
@@ -57,7 +55,7 @@ class TelegramAuthMixin:
     async def check_allowed_and_within_budget(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         is_inline=False,
     ) -> bool:
         """
@@ -86,7 +84,7 @@ class TelegramAuthMixin:
     async def _ensure_allowed(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         *,
         is_inline: bool = False,
         deny_mode: str = "reply",
@@ -124,7 +122,7 @@ class TelegramAuthMixin:
     async def _ensure_plugin_handler_allowed(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         plugin_name: str | None,
         *,
         silent_when_disabled: bool = False,
@@ -198,7 +196,7 @@ class TelegramAuthMixin:
     async def send_disallowed_message(
         self,
         update: Update,
-        _: ContextTypes.DEFAULT_TYPE,
+        _: Context,
         is_inline=False,
     ):
         """
@@ -222,7 +220,7 @@ class TelegramAuthMixin:
     async def send_budget_reached_message(
         self,
         update: Update,
-        _: ContextTypes.DEFAULT_TYPE,
+        _: Context,
         is_inline=False,
     ):
         """
@@ -322,22 +320,6 @@ class TelegramAuthMixin:
         *,
         silent_when_disabled: bool = False,
     ):
-        if isinstance(handler, ConversationHandler):
-            for child in handler.entry_points:
-                self._wrap_plugin_handler_with_authorization(
-                    child, plugin_name, silent_when_disabled=silent_when_disabled
-                )
-            for state_handlers in handler.states.values():
-                for child in state_handlers:
-                    self._wrap_plugin_handler_with_authorization(
-                        child, plugin_name, silent_when_disabled=silent_when_disabled
-                    )
-            for child in handler.fallbacks:
-                self._wrap_plugin_handler_with_authorization(
-                    child, plugin_name, silent_when_disabled=silent_when_disabled
-                )
-            return handler
-
         callback = getattr(handler, "callback", None)
         if not callable(callback) or getattr(callback, "_chatgpt_auth_wrapped", False) is True:
             return handler

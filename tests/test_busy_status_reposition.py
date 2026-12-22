@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import InlineKeyboardMarkup
 
+from bot.messengers import BotClient, Chat, Keyboard, Message, Messenger, OutgoingMessage
 from bot.telegram_bot import ChatGPTTelegramBot
 from bot.utils import BusyStatusMessage, is_busy_status_send_suppressed
 
@@ -90,7 +90,7 @@ async def test_busy_status_reposition_deletes_old_and_resends_with_stop_button()
         assert status.message is second_msg
         assert not second_msg.deleted
         markup = sent_kwargs[1]["reply_markup"]
-        assert isinstance(markup, InlineKeyboardMarkup)
+        assert isinstance(markup, Keyboard)
         assert markup.inline_keyboard[0][0].callback_data == "stop_turn:turn1"
     finally:
         await status.stop()
@@ -247,15 +247,15 @@ async def test_busy_status_stop_cancels_pending_reposition():
 async def test_outgoing_bot_post_hook_repositions_only_on_other_messages_in_same_chat_and_thread():
     bot = _make_bot_stub()
 
-    class _FakeTgBot:
+    class _FakeMessenger(Messenger):
         def __init__(self):
-            self.calls: list[tuple[str, dict]] = []
+            self.calls: list[OutgoingMessage] = []
 
-        async def _post(self, endpoint: str, data=None, *args, **kwargs):
-            self.calls.append((endpoint, dict(data or {})))
-            return {"message_id": len(self.calls)}
+        async def send(self, message):
+            self.calls.append(message)
+            return Message(message_id=len(self.calls), chat=Chat(message.chat_id, "supergroup"))
 
-    tg_bot = _FakeTgBot()
+    tg_bot = BotClient(_FakeMessenger())
     bot._install_busy_status_outgoing_hook(tg_bot)
 
     sent_ids: list[int] = []
@@ -282,13 +282,10 @@ async def test_outgoing_bot_post_hook_repositions_only_on_other_messages_in_same
 
         async def reply_text(self, **kwargs):
             suppressed_flags.append(is_busy_status_send_suppressed())
-            # Simulate PTB routing reply_text through bot._post("sendMessage", ...)
-            res = await tg_bot._post(
-                "sendMessage",
-                {"chat_id": 900, "message_thread_id": kwargs.get("message_thread_id"), "text": kwargs["text"]},
-            )
-            sent_ids.append(res["message_id"])
-            return _FakeStatusMsg(res["message_id"])
+            # reply_text отправляет через клиента, как настоящий Message
+            res = await tg_bot.send_message(900, kwargs["text"], message_thread_id=kwargs.get("message_thread_id"))
+            sent_ids.append(res.message_id)
+            return _FakeStatusMsg(res.message_id)
 
     incoming = _FakeIncoming()
     update = SimpleNamespace(
@@ -306,22 +303,22 @@ async def test_outgoing_bot_post_hook_repositions_only_on_other_messages_in_same
         assert suppressed_flags == [True]
 
         # Non-message endpoint -> must NOT trigger reposition
-        await tg_bot._post("sendChatAction", {"chat_id": 900, "message_thread_id": 77, "action": "typing"})
+        await tg_bot.send_chat_action(900, "typing", message_thread_id=77)
         # Different chat -> must NOT trigger reposition
-        await tg_bot._post("sendMessage", {"chat_id": 999, "message_thread_id": 77, "text": "other chat"})
+        await tg_bot.send_message(999, "other chat", message_thread_id=77)
         # Different thread -> must NOT trigger reposition
-        await tg_bot._post("sendMessage", {"chat_id": 900, "message_thread_id": 88, "text": "other thread"})
+        await tg_bot.send_message(900, "other thread", message_thread_id=88)
         await asyncio.sleep(0.06)
         assert len(sent_ids) == 1
         assert deleted_ids == []
 
         # Intermediate bot message in the same chat + thread -> MUST delete old and resend
-        await tg_bot._post("sendMessage", {"chat_id": 900, "message_thread_id": 77, "text": "intermediate"})
+        await tg_bot.send_message(900, "intermediate", message_thread_id=77)
         await _wait_until(lambda: len(sent_ids) == 2)
         assert deleted_ids == [sent_ids[0]]
 
         # Intermediate document in the same chat + thread -> MUST delete previous and resend again
-        await tg_bot._post("sendDocument", {"chat_id": 900, "message_thread_id": 77})
+        await tg_bot.send_document(900, "doc.pdf", message_thread_id=77)
         await _wait_until(lambda: len(sent_ids) == 3)
         assert deleted_ids == [sent_ids[0], sent_ids[1]]
     finally:

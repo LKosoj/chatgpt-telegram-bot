@@ -10,13 +10,10 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, cast
 
-from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest, TelegramError
-from telegram.ext import ContextTypes
-
 from ..agent_delivery import resolve_delivery_session_id, send_agent_response, send_text_chunks
 from ..session_activity import forget_session, remember_session
 from ..i18n import localized_text
+from ..messengers import BadRequest, Button, Context, ForceReply, Keyboard, MessengerError, Update
 from ..request_context import RequestContext
 from ..utils import compute_scope_key, get_thread_id, message_text
 from .background import BackgroundTask
@@ -293,7 +290,7 @@ class AgentCronPlugin(Plugin):
         *,
         prompt: str,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         helper=None,
         bot=None,
     ) -> bool:
@@ -328,7 +325,7 @@ class AgentCronPlugin(Plugin):
         await message.reply_text(self._format_created(job), parse_mode="Markdown")
         return True
 
-    async def handle_cron_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_cron_command(self, update: Update, context: Context):
         message = update.effective_message
         if not message:
             return
@@ -372,8 +369,8 @@ class AgentCronPlugin(Plugin):
 
         await message.reply_text(self._usage(), parse_mode="Markdown")
 
-    def _build_cron_keyboard(self, jobs: List[Dict[str, Any]], page: int = 0) -> InlineKeyboardMarkup:
-        rows: List[List[InlineKeyboardButton]] = []
+    def _build_cron_keyboard(self, jobs: List[Dict[str, Any]], page: int = 0) -> Keyboard:
+        rows: List[List[Button]] = []
         pause_label = self._t("cron_ui_btn_pause", "⏸️ Pause")
         resume_label = self._t("cron_ui_btn_resume", "▶️ Resume")
         run_label = self._t("cron_ui_btn_run", "⚡ Run")
@@ -385,50 +382,50 @@ class AgentCronPlugin(Plugin):
             if self._is_completed_once(job):
                 toggle_btn = None
             elif job.get("paused"):
-                toggle_btn = InlineKeyboardButton(
+                toggle_btn = Button(
                     f"{idx}. {resume_label}",
                     callback_data=f"cron_ui:resume:{job_id}",
                 )
             else:
-                toggle_btn = InlineKeyboardButton(
+                toggle_btn = Button(
                     f"{idx}. {pause_label}",
                     callback_data=f"cron_ui:pause:{job_id}",
                 )
             rows.append(([toggle_btn] if toggle_btn else []) + [
-                InlineKeyboardButton(run_label if toggle_btn else f"{idx}. {run_label}", callback_data=f"cron_ui:run:{job_id}"),
-                InlineKeyboardButton(delete_label, callback_data=f"cron_ui:delete:{job_id}"),
+                Button(run_label if toggle_btn else f"{idx}. {run_label}", callback_data=f"cron_ui:run:{job_id}"),
+                Button(delete_label, callback_data=f"cron_ui:delete:{job_id}"),
             ])
         nav = []
         if page:
-            nav.append(InlineKeyboardButton("⬅️", callback_data=f"cron_ui:page:{page - 1}"))
+            nav.append(Button("⬅️", callback_data=f"cron_ui:page:{page - 1}"))
         if (page + 1) * 10 < len(jobs):
-            nav.append(InlineKeyboardButton("➡️", callback_data=f"cron_ui:page:{page + 1}"))
+            nav.append(Button("➡️", callback_data=f"cron_ui:page:{page + 1}"))
         if nav:
             rows.append(nav)
         rows.append([
-            InlineKeyboardButton(self._t("cron_ui_add", "➕ Add"), callback_data="cron_ui:add_menu"),
-            InlineKeyboardButton(self._t("cron_ui_btn_refresh", "🔄 Refresh"), callback_data=f"cron_ui:page:{page}" if page else "cron_ui:refresh"),
+            Button(self._t("cron_ui_add", "➕ Add"), callback_data="cron_ui:add_menu"),
+            Button(self._t("cron_ui_btn_refresh", "🔄 Refresh"), callback_data=f"cron_ui:page:{page}" if page else "cron_ui:refresh"),
         ])
-        return InlineKeyboardMarkup(rows)
+        return Keyboard(rows)
 
-    def _build_cron_add_keyboard(self) -> InlineKeyboardMarkup:
-        rows: List[List[InlineKeyboardButton]] = []
+    def _build_cron_add_keyboard(self) -> Keyboard:
+        rows: List[List[Button]] = []
         for i in range(0, len(CRON_UI_PRESETS), 2):
             row = []
             for label, schedule in CRON_UI_PRESETS[i:i + 2]:
                 row.append(
-                    InlineKeyboardButton(
+                    Button(
                         f"🕒 {label}",
                         callback_data=f"cron_ui:add_preset:{schedule}",
                     )
                 )
             rows.append(row)
         rows.append([
-            InlineKeyboardButton(self._t("cron_ui_btn_back", "⬅️ Back"), callback_data="cron_ui:refresh"),
+            Button(self._t("cron_ui_btn_back", "⬅️ Back"), callback_data="cron_ui:refresh"),
         ])
-        return InlineKeyboardMarkup(rows)
+        return Keyboard(rows)
 
-    async def handle_cron_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool | None:
+    async def handle_cron_callback(self, update: Update, context: Context) -> bool | None:
         query = update.callback_query
         message = getattr(query, "message", None)
         user = update.effective_user
@@ -442,7 +439,7 @@ class AgentCronPlugin(Plugin):
                     self._t("cron_ui_unauthorized", "You cannot manage another user's cron jobs."),
                     show_alert=True,
                 )
-            except TelegramError:
+            except MessengerError:
                 pass
             return
 
@@ -456,7 +453,7 @@ class AgentCronPlugin(Plugin):
         if action == "add_menu":
             try:
                 await query.answer()
-            except TelegramError:
+            except MessengerError:
                 pass
             prompt_text = self._t(
                 "cron_ui_add_choose_schedule",
@@ -475,7 +472,7 @@ class AgentCronPlugin(Plugin):
             if not self._parse_schedule(schedule):
                 try:
                     await query.answer(self._t("cron_ui_invalid_schedule", "Invalid schedule preset."), show_alert=True)
-                except TelegramError:
+                except MessengerError:
                     pass
                 return
             self._prune_pending_cron_add()
@@ -483,7 +480,7 @@ class AgentCronPlugin(Plugin):
             self._pending_cron_add[(chat_id, user_id)] = pending
             try:
                 await query.answer()
-            except TelegramError:
+            except MessengerError:
                 pass
             ask_text = self._t(
                 "cron_ui_enter_prompt",
@@ -498,15 +495,15 @@ class AgentCronPlugin(Plugin):
             if self._pending_cron_add.get((chat_id, user_id)) is not pending:
                 return
             self._pending_cron_add[(chat_id, user_id)] = (schedule, pending[1], invitation.message_id)
-            cancel = InlineKeyboardButton(self._t("action_cancel", "Cancel"), callback_data="cron_ui:cancel")
-            await self._safe_edit_message_text(query, schedule, reply_markup=InlineKeyboardMarkup([[cancel]]))
+            cancel = Button(self._t("action_cancel", "Cancel"), callback_data="cron_ui:cancel")
+            await self._safe_edit_message_text(query, schedule, reply_markup=Keyboard([[cancel]]))
             return
 
         if action in {"refresh", "cancel", "page"}:
             self._pending_cron_add.pop((chat_id, user_id), None)
             try:
                 await query.answer()
-            except TelegramError:
+            except MessengerError:
                 pass
             jobs = await self._list_jobs(chat_id, user_id)
             page = int(target) if action == "page" and target.isdigit() else 0
@@ -521,7 +518,7 @@ class AgentCronPlugin(Plugin):
             if not job_id or self.db_handle is None:
                 try:
                     await query.answer(self._t("cron_ui_not_found", "Cron job not found."), show_alert=True)
-                except TelegramError:
+                except MessengerError:
                     pass
                 return
             job = await self.db_handle.fetch_one(
@@ -533,7 +530,7 @@ class AgentCronPlugin(Plugin):
                         self._t("cron_ui_unauthorized", "Cron job not found or access denied."),
                         show_alert=True,
                     )
-                except TelegramError:
+                except MessengerError:
                     pass
                 return
 
@@ -591,7 +588,7 @@ class AgentCronPlugin(Plugin):
 
             try:
                 await query.answer(notice)
-            except TelegramError:
+            except MessengerError:
                 pass
             from ..telegram.tasks_controller import tasks_dashboard_refresh_callback
             if tasks_dashboard_refresh_callback(query):
@@ -604,7 +601,7 @@ class AgentCronPlugin(Plugin):
 
         try:
             await query.answer()
-        except TelegramError:
+        except MessengerError:
             pass
 
     async def _handle_job_action(self, action: str, job_id: str, chat_id: int, user_id: int, bot, message) -> None:

@@ -8,10 +8,6 @@ from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any
 
-from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest
-from telegram.ext import ContextTypes, filters
-
 from ..chat_modes_registry import get_localized_mode_field
 from ..conversation_key import get_conversation_key
 from ..db.sessions_repo import SessionCandidateChanged
@@ -24,6 +20,7 @@ from ..i18n import (
     set_current_language,
     supported_languages,
 )
+from ..messengers import BadRequest, Button, Context, ForceReply, Keyboard, Update, filters
 from ..plugins.hooks import SettingsMenuPayload
 from ..session_activity import SessionInUseError
 from ..session_transcript import render_session_transcript, transcript_download_name
@@ -64,7 +61,7 @@ class TelegramMenusMixin:
     _user_language_cache: Any
     _user_plugin_menu_entries: Any
 
-    async def settings(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def settings(self, update: Update, context: Context):
         if not await self._ensure_allowed(update, context):
             return
 
@@ -78,7 +75,7 @@ class TelegramMenusMixin:
             reply_markup=await self._build_settings_menu(bot_language, user_id),
         )
 
-    async def handle_settings_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_settings_callback(self, update: Update, context: Context):
         query = update.callback_query
         if not query:
             return
@@ -259,13 +256,13 @@ class TelegramMenusMixin:
             )
         )
 
-    async def _build_settings_menu(self, bot_language: str, user_id: int | None = None) -> InlineKeyboardMarkup:
+    async def _build_settings_menu(self, bot_language: str, user_id: int | None = None) -> Keyboard:
         settings = await self._settings_for_user_async(user_id)
         tts_model = str(settings.get(USER_TTS_MODEL_SETTING) or self.openai.config.get("tts_model", ""))
         tts_voice = str(settings.get(USER_TTS_VOICE_SETTING) or self.openai.config.get("tts_voice", ""))
         keyboard = [
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_language_button", self.config["bot_language"]).format(
                         language=language_name(bot_language)
                     ),
@@ -273,7 +270,7 @@ class TelegramMenusMixin:
                 )
             ],
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_tts_model_button", self.config["bot_language"]).format(
                         model=self._settings_label(tts_model)
                     ),
@@ -281,7 +278,7 @@ class TelegramMenusMixin:
                 )
             ],
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_tts_voice_button", self.config["bot_language"]).format(
                         voice=self._settings_label(tts_voice)
                     ),
@@ -289,13 +286,13 @@ class TelegramMenusMixin:
                 )
             ],
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_plugins_button", self.config["bot_language"]),
                     callback_data="settings:plugins:0",
                 )
             ],
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_skills_button", self.config["bot_language"]),
                     callback_data="settings:skills:0",
                 )
@@ -313,15 +310,15 @@ class TelegramMenusMixin:
                         keyboard.append(row)
         keyboard.append(
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_close", self.config["bot_language"]),
                     callback_data="settings:close",
                 )
             ]
         )
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
-    def _build_language_settings_menu(self, page: int, current_language: str) -> InlineKeyboardMarkup:
+    def _build_language_settings_menu(self, page: int, current_language: str) -> Keyboard:
         languages = list(supported_languages())
         page_size = LANGUAGE_MENU_PAGE_SIZE
         total_pages = max(1, (len(languages) + page_size - 1) // page_size)
@@ -336,7 +333,7 @@ class TelegramMenusMixin:
             for language in page_languages[index : index + 2]:
                 prefix = "✓ " if language == current_language else ""
                 row.append(
-                    InlineKeyboardButton(
+                    Button(
                         f"{prefix}{language_name(language)}",
                         callback_data=f"settings:lang_set:{language}",
                     )
@@ -345,12 +342,12 @@ class TelegramMenusMixin:
 
         nav_row = []
         if page > 0:
-            nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"settings:lang_page:{page - 1}"))
+            nav_row.append(Button("⬅️", callback_data=f"settings:lang_page:{page - 1}"))
         if page < total_pages - 1:
-            nav_row.append(InlineKeyboardButton("➡️", callback_data=f"settings:lang_page:{page + 1}"))
+            nav_row.append(Button("➡️", callback_data=f"settings:lang_page:{page + 1}"))
         if nav_row:
             nav_row.append(
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_page", self.config["bot_language"]).format(
                         current=page + 1,
                         total=total_pages,
@@ -362,13 +359,13 @@ class TelegramMenusMixin:
 
         keyboard.append(
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_back", self.config["bot_language"]),
                     callback_data="settings:root",
                 )
             ]
         )
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
     def _build_option_settings_menu(
         self,
@@ -379,7 +376,7 @@ class TelegramMenusMixin:
         page_action: str,
         set_action: str,
         voice_model: str | None = None,
-    ) -> InlineKeyboardMarkup:
+    ) -> Keyboard:
         page_size = SETTINGS_MENU_PAGE_SIZE
         total_pages = max(1, (len(items) + page_size - 1) // page_size)
         page = max(0, min(page, total_pages - 1))
@@ -398,7 +395,7 @@ class TelegramMenusMixin:
                     token = hashlib.sha256(value.encode()).hexdigest()[:16]
                     callback_data += f":{token}"
                 row.append(
-                    InlineKeyboardButton(
+                    Button(
                         f"{prefix}{self._settings_label(item)}",
                         callback_data=callback_data,
                     )
@@ -406,7 +403,7 @@ class TelegramMenusMixin:
             keyboard.append(row)
 
         self._append_settings_nav_rows(keyboard, page, total_pages, page_action)
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
     def _build_described_toggle_settings_menu(
         self,
@@ -417,7 +414,7 @@ class TelegramMenusMixin:
         page_action: str,
         toggle_action: str,
         info_action: str,
-    ) -> InlineKeyboardMarkup:
+    ) -> Keyboard:
         page_size = SETTINGS_MENU_PAGE_SIZE
         total_pages = max(1, (len(items) + page_size - 1) // page_size)
         page = max(0, min(page, total_pages - 1))
@@ -431,13 +428,13 @@ class TelegramMenusMixin:
             status_key = "settings_toggle_disabled" if item in disabled else "settings_toggle_enabled"
             keyboard.append(
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text(status_key, self.config["bot_language"]).format(
                             item=self._settings_label(item)
                         ),
                         callback_data=f"settings:{toggle_action}:{page}:{item_token}",
                     ),
-                    InlineKeyboardButton(
+                    Button(
                         "ℹ️",
                         callback_data=f"settings:{info_action}:{page}:{item_token}",
                     ),
@@ -445,17 +442,17 @@ class TelegramMenusMixin:
             )
 
         self._append_settings_nav_rows(keyboard, page, total_pages, page_action)
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
     def _append_settings_nav_rows(self, keyboard: list, page: int, total_pages: int, page_action: str) -> None:
         nav_row = []
         if page > 0:
-            nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"settings:{page_action}:{page - 1}"))
+            nav_row.append(Button("⬅️", callback_data=f"settings:{page_action}:{page - 1}"))
         if page < total_pages - 1:
-            nav_row.append(InlineKeyboardButton("➡️", callback_data=f"settings:{page_action}:{page + 1}"))
+            nav_row.append(Button("➡️", callback_data=f"settings:{page_action}:{page + 1}"))
         if nav_row:
             nav_row.append(
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_page", self.config["bot_language"]).format(
                         current=page + 1,
                         total=total_pages,
@@ -467,18 +464,18 @@ class TelegramMenusMixin:
 
         keyboard.append(
             [
-                InlineKeyboardButton(
+                Button(
                     localized_text("settings_back", self.config["bot_language"]),
                     callback_data="settings:root",
                 )
             ]
         )
 
-    def _build_description_back_settings_menu(self, list_action: str, page: int) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup(
+    def _build_description_back_settings_menu(self, list_action: str, page: int) -> Keyboard:
+        return Keyboard(
             [
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text("settings_back", self.config["bot_language"]),
                         callback_data=f"settings:{list_action}:{page}",
                     )
@@ -584,7 +581,7 @@ class TelegramMenusMixin:
         available_skills = getattr(skills_plugin, "available_skills", {}) or {}
         return sorted(str(name) for name in available_skills.keys())
 
-    async def _build_plugin_settings_menu(self, page: int, user_id: int | None) -> InlineKeyboardMarkup:
+    async def _build_plugin_settings_menu(self, page: int, user_id: int | None) -> Keyboard:
         settings = await self._settings_for_user_async(user_id)
         plugins = self._available_plugin_names()
         if not plugins:
@@ -598,7 +595,7 @@ class TelegramMenusMixin:
             info_action="plugin_info",
         )
 
-    async def _build_skill_settings_menu(self, page: int, user_id: int | None) -> InlineKeyboardMarkup:
+    async def _build_skill_settings_menu(self, page: int, user_id: int | None) -> Keyboard:
         settings = await self._settings_for_user_async(user_id)
         skills = self._available_skill_names()
         if not skills:
@@ -912,11 +909,11 @@ class TelegramMenusMixin:
             reply_markup=await self._build_skill_settings_menu(page, user_id),
         )
 
-    def _build_back_settings_menu(self) -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup(
+    def _build_back_settings_menu(self) -> Keyboard:
+        return Keyboard(
             [
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text("settings_back", self.config["bot_language"]),
                         callback_data="settings:root",
                     )
@@ -924,7 +921,7 @@ class TelegramMenusMixin:
             ]
         )
 
-    async def reset(self, update: Update, context: ContextTypes.DEFAULT_TYPE, error: bool = False):
+    async def reset(self, update: Update, context: Context, error: bool = False):
         """
         Сброс контекста разговора и управление сессиями
         """
@@ -980,7 +977,7 @@ class TelegramMenusMixin:
             keyboard = []
             active_session = next((s for s in sessions if s["is_active"]), None)
             if active_session:
-                preview_button = InlineKeyboardButton(
+                preview_button = Button(
                     f"{localized_text('session_preview_active', self.config['bot_language'])}: "
                     f"{active_session['session_name'][:30]}{'…' if len(active_session['session_name']) > 30 else ''}",
                     callback_data=f"session:preview:{active_session['session_id']}",
@@ -990,7 +987,7 @@ class TelegramMenusMixin:
             # Добавляем кнопку создания новой сессии
             keyboard.append(
                 [
-                    InlineKeyboardButton(
+                    Button(
                         text=localized_text("session_new", self.config["bot_language"]),
                         callback_data="session:new",
                     )
@@ -1022,11 +1019,11 @@ class TelegramMenusMixin:
                     # Добавляем кнопку для каждой сессии
                     keyboard.append(
                         [
-                            InlineKeyboardButton(
+                            Button(
                                 text=session_name,
                                 callback_data=f"session:switch:{session['session_id']}",
                             ),
-                            InlineKeyboardButton(
+                            Button(
                                 text="🗑️",
                                 callback_data=f"session:delete:{session['session_id']}",
                             ),
@@ -1036,15 +1033,15 @@ class TelegramMenusMixin:
             if len(sessions) > SESSION_MENU_PAGE_SIZE:
                 navigation = []
                 if page > 0:
-                    navigation.append(InlineKeyboardButton("←", callback_data=f"session:page:{page - 1}"))
+                    navigation.append(Button("←", callback_data=f"session:page:{page - 1}"))
                 if (page + 1) * SESSION_MENU_PAGE_SIZE < len(sessions):
-                    navigation.append(InlineKeyboardButton("→", callback_data=f"session:page:{page + 1}"))
+                    navigation.append(Button("→", callback_data=f"session:page:{page + 1}"))
                 keyboard.append(navigation)
 
             # Добавляем разделитель
             keyboard.append(
                 [
-                    InlineKeyboardButton(
+                    Button(
                         text=localized_text("session_change_mode", self.config["bot_language"]),
                         callback_data="session:change_mode",
                     )
@@ -1052,7 +1049,7 @@ class TelegramMenusMixin:
             )
 
             if len(self._configured_openai_models()) > 1:
-                keyboard.append([InlineKeyboardButton(
+                keyboard.append([Button(
                     text=localized_text("session_change_model", self.config["bot_language"]),
                     callback_data="session:change_model",
                 )])
@@ -1060,7 +1057,7 @@ class TelegramMenusMixin:
             # Добавляем кнопку экспорта сессий
             keyboard.append(
                 [
-                    InlineKeyboardButton(
+                    Button(
                         text=localized_text("session_export", self.config["bot_language"]),
                         callback_data="session:export",
                     )
@@ -1070,14 +1067,14 @@ class TelegramMenusMixin:
             # Добавляем кнопку закрытия меню
             keyboard.append(
                 [
-                    InlineKeyboardButton(
+                    Button(
                         text=localized_text("session_close_menu", self.config["bot_language"]),
                         callback_data="session:close",
                     )
                 ]
             )
 
-            reply_markup = InlineKeyboardMarkup(keyboard)
+            reply_markup = Keyboard(keyboard)
 
             # Формируем текст сообщения
             message_text = localized_text("session_management_title", self.config["bot_language"]) + "\n\n"
@@ -1227,7 +1224,7 @@ class TelegramMenusMixin:
         chat_modes: dict,
         bot_language: str | None = None,
         session_id: str | None = None,
-    ) -> InlineKeyboardMarkup:
+    ) -> Keyboard:
         """Клавиатура со списком групп режимов + кнопка возврата к сессиям."""
         lang = self._resolve_sync_language(bot_language)
         default_group = localized_text("session_group_other", lang)
@@ -1244,7 +1241,7 @@ class TelegramMenusMixin:
         for raw_group in sorted(mode_groups.keys()):
             keyboard.append(
                 [
-                    InlineKeyboardButton(
+                    Button(
                         text=mode_groups[raw_group],
                         callback_data=f"promptgroup:{hashlib.sha256(str(session_id).encode()).hexdigest()[:16]}:{hashlib.sha256(raw_group.encode()).hexdigest()[:16]}",
                     )
@@ -1253,16 +1250,16 @@ class TelegramMenusMixin:
 
         keyboard.append(
             [
-                InlineKeyboardButton(
+                Button(
                     text=localized_text("session_back_to_sessions", lang),
                     callback_data="session:back",
                 )
             ]
         )
 
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
-    async def handle_prompt_selection(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_prompt_selection(self, update: Update, context: Context):
         """
         Обрабатывает выбор промпта пользователем
         """
@@ -1292,7 +1289,7 @@ class TelegramMenusMixin:
     async def _handle_prompt_selection_locked(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         query,
         conversation_key,
     ):
@@ -1327,7 +1324,7 @@ class TelegramMenusMixin:
                         mode_display = get_localized_mode_field(mode_data, "name", bot_language) or mode_key
                         keyboard.append(
                             [
-                                InlineKeyboardButton(
+                                Button(
                                     text=mode_display,
                                     callback_data=f"prompt:{token}:{hashlib.sha256(mode_key.encode()).hexdigest()[:16]}",
                                 )
@@ -1337,14 +1334,14 @@ class TelegramMenusMixin:
                 # Добавляем кнопку "Назад"
                 keyboard.append(
                     [
-                        InlineKeyboardButton(
+                        Button(
                             text=localized_text("prompt_back_to_groups", bot_language),
                             callback_data=f"promptback:{token}:main",
                         )
                     ]
                 )
 
-                reply_markup = InlineKeyboardMarkup(keyboard)
+                reply_markup = Keyboard(keyboard)
                 await query.edit_message_text(
                     text=localized_text("prompt_choose_from_group", bot_language).format(group=display_group_title),
                     reply_markup=reply_markup,
@@ -1421,7 +1418,7 @@ class TelegramMenusMixin:
                 text=localized_text("generic_error_try_again", self.config["bot_language"])
             )
 
-    async def handle_plugins_menu(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_plugins_menu(self, update: Update, context: Context):
         """Показывает меню плагинов с командами."""
         if not await self._ensure_allowed(update, context):
             return
@@ -1474,7 +1471,7 @@ class TelegramMenusMixin:
             return None
         return cmd
 
-    async def handle_plugin_menu_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_plugin_menu_callback(self, update: Update, context: Context):
         """Обработчик выбора команды из меню плагинов."""
         query = require_query(update)
         if query is None:
@@ -1573,19 +1570,19 @@ class TelegramMenusMixin:
             back_page = self._get_page_for_command_id(cmd_id)
             keyboard = [
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text("plugins_menu_enter_params", bot_language),
                         callback_data=f"pluginmenu:input:{plugin_name}:{cmd_id}",
                     )
                 ],
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text("plugins_menu_back", bot_language),
                         callback_data=f"pluginmenu:page:{plugin_name}:{back_page}",
                     )
                 ],
                 [
-                    InlineKeyboardButton(
+                    Button(
                         f"❌ {localized_text('settings_close', bot_language)}",
                         callback_data="pluginmenu:close",
                     )
@@ -1600,7 +1597,7 @@ class TelegramMenusMixin:
                 + localized_text("plugins_menu_description_label", bot_language).format(
                     description=cmd.get("description", "")
                 ),
-                reply_markup=InlineKeyboardMarkup(keyboard),
+                reply_markup=Keyboard(keyboard),
             )
             return
 
@@ -1610,7 +1607,7 @@ class TelegramMenusMixin:
             logger.error("Plugin menu command failed error=%s", log_exception_shape(e))
             await query.edit_message_text(localized_text("generic_error_try_again", bot_language))
 
-    async def handle_plugin_menu_args_reply(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_plugin_menu_args_reply(self, update: Update, context: Context):
         """Обработчик ответов на запрос параметров команд плагинов."""
         message = require_message(update)
         if message is None:
@@ -1646,7 +1643,7 @@ class TelegramMenusMixin:
         context.args = message.text.split() if message.text else []
         await self.handle_plugin_command(update, context, cmd)
 
-    def _build_plugins_menu(self, page: int = 0, plugin: str | None = None, user_id=None) -> InlineKeyboardMarkup:
+    def _build_plugins_menu(self, page: int = 0, plugin: str | None = None, user_id=None) -> Keyboard:
         # items — list[str] (имена плагинов) при plugin=None, иначе list[tuple[str, dict]]
         # (id команды, спека); форма определяется тем же условием ниже, поэтому здесь
         # достаточно широкой аннотации.
@@ -1667,7 +1664,7 @@ class TelegramMenusMixin:
                 title = self._format_plugin_title(plugin_name)
                 keyboard.append(
                     [
-                        InlineKeyboardButton(
+                        Button(
                             title,
                             callback_data=f"pluginmenu:plugin:{plugin_name}",
                         )
@@ -1679,7 +1676,7 @@ class TelegramMenusMixin:
                 title = f"/{cmd_name} — {cmd.get('description', '')}"
                 keyboard.append(
                     [
-                        InlineKeyboardButton(
+                        Button(
                             title,
                             callback_data=f"pluginmenu:cmd:{plugin}:{idx}",
                         )
@@ -1689,13 +1686,13 @@ class TelegramMenusMixin:
         nav_row = []
         if page > 0:
             scope = "root" if plugin is None else plugin
-            nav_row.append(InlineKeyboardButton("⬅️", callback_data=f"pluginmenu:page:{scope}:{page - 1}"))
+            nav_row.append(Button("⬅️", callback_data=f"pluginmenu:page:{scope}:{page - 1}"))
         if page < total_pages - 1:
             scope = "root" if plugin is None else plugin
-            nav_row.append(InlineKeyboardButton("➡️", callback_data=f"pluginmenu:page:{scope}:{page + 1}"))
+            nav_row.append(Button("➡️", callback_data=f"pluginmenu:page:{scope}:{page + 1}"))
         if plugin is not None:
             nav_row.append(
-                InlineKeyboardButton(
+                Button(
                     localized_text("plugins_menu_back", self.config["bot_language"]),
                     callback_data="pluginmenu:page:root:0",
                 )
@@ -1704,13 +1701,13 @@ class TelegramMenusMixin:
             keyboard.append(nav_row)
         keyboard.append(
             [
-                InlineKeyboardButton(
+                Button(
                     f"❌ {localized_text('settings_close', self.config['bot_language'])}",
                     callback_data="pluginmenu:close",
                 )
             ]
         )
-        return InlineKeyboardMarkup(keyboard)
+        return Keyboard(keyboard)
 
     def _get_plugins_list(self, user_id=None) -> list[str]:
         entries = self._resolve_menu_entries(user_id)
@@ -1805,7 +1802,7 @@ class TelegramMenusMixin:
         if error_key:
             await query.edit_message_text(
                 localized_text(error_key, language),
-                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                reply_markup=Keyboard([[Button(
                     localized_text("session_back_to_sessions", language),
                     callback_data="session:back",
                 )]]),
@@ -1819,7 +1816,7 @@ class TelegramMenusMixin:
             return []
         return listed if isinstance(listed, list) else []
 
-    async def handle_session_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+    async def handle_session_callback(self, update: Update, context: Context):
         """
         Обработчик callback-запросов для управления сессиями.
         """
@@ -1883,7 +1880,7 @@ class TelegramMenusMixin:
         session_token = hashlib.sha256(str(session_id).encode()).hexdigest()[:16]
         keyboard = [
             [
-                InlineKeyboardButton(
+                Button(
                     text=f"{'✓ ' if model == current_model else ''}{model}",
                     callback_data=f"session:set_model_id:{session_token}:{hashlib.sha256(model.encode()).hexdigest()[:16]}",
                 )
@@ -1892,7 +1889,7 @@ class TelegramMenusMixin:
         ]
         keyboard.append(
             [
-                InlineKeyboardButton(
+                Button(
                     text=localized_text("session_back_to_sessions", self.config["bot_language"]),
                     callback_data="session:back",
                 )
@@ -1904,13 +1901,13 @@ class TelegramMenusMixin:
                 session_name=(session or {}).get("session_name") or localized_text("session_model_unnamed", self.config["bot_language"]),
                 model=current_model,
             ),
-            reply_markup=InlineKeyboardMarkup(keyboard),
+            reply_markup=Keyboard(keyboard),
         )
 
     async def _handle_session_callback_locked(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         query,
         conversation_key,
         *,
@@ -1984,19 +1981,19 @@ class TelegramMenusMixin:
 
             keyboard = [
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text("session_export_md", self.config["bot_language"]),
                         callback_data=f"session:export_md:{session_id}",
                     )
                 ],
                 [
-                    InlineKeyboardButton(
+                    Button(
                         localized_text("session_back_to_sessions_label", self.config["bot_language"]),
                         callback_data="session:back",
                     )
                 ],
             ]
-            reply_markup = InlineKeyboardMarkup(keyboard)
+            reply_markup = Keyboard(keyboard)
 
             await query.edit_message_text(preview_text, reply_markup=reply_markup)
             return
@@ -2033,10 +2030,10 @@ class TelegramMenusMixin:
                         localized_text("session_replace_confirm", self.config["bot_language"]).format(
                             session_name=", ".join(names.get(sid, sid) for sid in session_ids)
                         ),
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                        reply_markup=Keyboard([[Button(
                             localized_text("session_replace_yes", self.config["bot_language"]),
                             callback_data=f"session:new_confirm:{token}",
-                        ), InlineKeyboardButton(
+                        ), Button(
                             localized_text("session_replace_cancel", self.config["bot_language"]),
                             callback_data="session:back",
                         )]]),
@@ -2104,9 +2101,9 @@ class TelegramMenusMixin:
                              + localized_text("stats_session_name", language).format(session_name=details.get("session_name", "")) + "\n"
                              + localized_text("stats_session_messages", language).format(message_count=details.get("message_count", 0)))
                     token = hashlib.sha256(str(details["version"]).encode()).hexdigest()[:12]
-                    await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[
-                        InlineKeyboardButton(localized_text("session_delete_yes", language), callback_data=f"session:delok:{session_id}:{token}"),
-                        InlineKeyboardButton(localized_text("action_cancel", language), callback_data="session:back"),
+                    await query.edit_message_text(text, reply_markup=Keyboard([[
+                        Button(localized_text("session_delete_yes", language), callback_data=f"session:delok:{session_id}:{token}"),
+                        Button(localized_text("action_cancel", language), callback_data="session:back"),
                     ]]))
 
                 token = hashlib.sha256(str(session["version"]).encode()).hexdigest()[:12]
@@ -2211,7 +2208,7 @@ class TelegramMenusMixin:
                 if error_key:
                     await query.edit_message_text(
                         localized_text(error_key, self.config["bot_language"]),
-                        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                        reply_markup=Keyboard([[Button(
                             localized_text("session_back_to_sessions", self.config["bot_language"]),
                             callback_data="session:back",
                         )]]),

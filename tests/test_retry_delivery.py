@@ -105,7 +105,7 @@ async def test_retry_resumes_after_partial_delivery_without_losing_markdown():
 @pytest.mark.asyncio
 @pytest.mark.parametrize('missing', [False, True])
 async def test_retry_updates_existing_draft_or_sends_when_deleted(missing):
-    from telegram.error import BadRequest
+    from bot.messengers import BadRequest
     bot = make_bot()
     bot._retry_deliveries['token']['parts'] = [('**важно**', 77)]
     update = make_update()
@@ -136,7 +136,7 @@ async def test_retry_preserves_draft_after_other_edit_error():
 
 @pytest.mark.asyncio
 async def test_retry_treats_unchanged_draft_as_delivered():
-    from telegram.error import BadRequest
+    from bot.messengers import BadRequest
     bot = make_bot()
     bot._retry_deliveries['token']['parts'] = [('**важно**', 77)]
     update = make_update()

@@ -2,13 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest
-from telegram.ext import ContextTypes
 from typing import Any
 from uuid import uuid4
 
 from ..i18n import localized_text
+from ..messengers import BadRequest, Button, Context, Keyboard, Update
 from ..session_activity import session_activity_lock
 from ..utils import (
     BusyStatusMessage,
@@ -19,30 +17,6 @@ from ..utils import (
 )
 
 logger = logging.getLogger(__name__)
-
-_OUTGOING_MESSAGE_ENDPOINTS = frozenset({
-    "sendMessage",
-    "sendPhoto",
-    "sendAudio",
-    "sendDocument",
-    "sendVideo",
-    "sendAnimation",
-    "sendVoice",
-    "sendVideoNote",
-    "sendMediaGroup",
-    "sendLocation",
-    "sendVenue",
-    "sendContact",
-    "sendPoll",
-    "sendDice",
-    "sendSticker",
-    "sendInvoice",
-    "forwardMessage",
-    "forwardMessages",
-    "copyMessage",
-    "copyMessages",
-})
-
 
 class TurnsMixin:
     """Статус занятости, реестр активных ходов и кнопки «стоп»/очередь."""
@@ -140,27 +114,21 @@ class TurnsMixin:
     def _install_busy_status_outgoing_hook(self, bot: Any) -> None:
         if bot is None or getattr(bot, "_busy_status_hook_installed", False):
             return
-        original_post = getattr(bot, "_post", None)
-        if not callable(original_post):
+        on_sent = getattr(bot, "on_sent", None)
+        if not callable(on_sent):
             return
 
-        async def _post_with_busy_status_hook(endpoint: str, data=None, *args, **kwargs):
-            result = await original_post(endpoint, data, *args, **kwargs)
-            if endpoint in _OUTGOING_MESSAGE_ENDPOINTS and not is_busy_status_send_suppressed():
-                payload = data if isinstance(data, dict) else {}
-                self._notify_busy_status_chat_activity(
-                    payload.get("chat_id"),
-                    thread_id=payload.get("message_thread_id"),
-                )
-            return result
+        def _on_sent(chat_id: Any, message_thread_id: int | None) -> None:
+            if not is_busy_status_send_suppressed():
+                self._notify_busy_status_chat_activity(chat_id, thread_id=message_thread_id)
 
-        bot._post = _post_with_busy_status_hook
+        on_sent(_on_sent)
         bot._busy_status_hook_installed = True
 
     def _build_busy_status(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
         chat_id,
         user_id,
         session_id=None,
@@ -361,7 +329,7 @@ class TurnsMixin:
             text = prefix + localized_text('steering_queue_empty', language)
         markup = None
         if items and items[-1][2] is not None:
-            markup = InlineKeyboardMarkup([[InlineKeyboardButton(
+            markup = Keyboard([[Button(
                 localized_text('steering_queue_cancel_last', language),
                 callback_data=f"queue_cancel:{session_id or ''}:{items[-1][2]}",
             )]])
@@ -405,7 +373,7 @@ class TurnsMixin:
     async def handle_stop_turn_callback(
         self,
         update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
+        context: Context,
     ) -> None:
         query = getattr(update, "callback_query", None)
         if query is None:

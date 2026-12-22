@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Optional, cast
 from datetime import datetime as dt
 
 if TYPE_CHECKING:
-    from telegram import Bot
+    from .messengers import BotClient
 
 from functools import lru_cache
 import httpx
@@ -205,7 +205,7 @@ class OpenAIHelper(
         self._active_tool_batches: dict[Any, int] = {}
         self._background_tasks: set[asyncio.Task] = set()
         self._media_service: MediaService | None = None
-        self.bot: Bot | None = None
+        self.bot: BotClient | None = None
         self._usage_recorder = None
         current_dir = os.path.dirname(os.path.abspath(__file__))
         self.chat_modes_registry = ChatModesRegistry(os.path.join(current_dir, 'chat_modes.yml'))

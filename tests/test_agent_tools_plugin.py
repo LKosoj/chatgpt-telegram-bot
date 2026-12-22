@@ -43,8 +43,8 @@ class FakeBot:
         self.messages.append(kwargs)
         return SimpleNamespace(message_id=len(self.messages))
 
-    async def _post(self, endpoint, data=None, **kwargs):
-        self.posts.append((endpoint, data, kwargs))
+    async def send_rich(self, **kwargs):
+        self.posts.append({key: value for key, value in kwargs.items() if value is not None})
         return SimpleNamespace(message_id=len(self.posts))
 
     async def edit_message_reply_markup(self, **kwargs):
@@ -1957,17 +1957,11 @@ async def test_background_job_failure_uses_rich_config(tmp_path):
     assert stored["status"] == "failed"
     assert bot.messages == []
     assert bot.posts == [
-        (
-            "sendRichMessage",
-            {
-                "chat_id": 100,
-                "rich_message": {
-                    "markdown": f"Background job `{job['id']}` failed: {plugin.t('generic_error_try_again')}"
-                },
-                "reply_parameters": {"message_id": 555, "allow_sending_without_reply": True},
-            },
-            {"api_kwargs": None},
-        )
+        {
+            "chat_id": 100,
+            "markdown": f"Background job `{job['id']}` failed: {plugin.t('generic_error_try_again')}",
+            "reply_to_message_id": 555,
+        }
     ]
 
 
@@ -3340,7 +3334,7 @@ async def test_session_reset_cancels_pending_skill_confirm(tmp_path, agent_db):
 
 @pytest.mark.asyncio
 async def test_dispatch_callback_turn_handles_real_inaccessible_message():
-    from telegram import Chat, InaccessibleMessage
+    from bot.messengers import Chat, InaccessibleMessage
     from bot.telegram_bot import ChatGPTTelegramBot
 
     bot_inst = object.__new__(ChatGPTTelegramBot)
@@ -5135,12 +5129,12 @@ async def test_background_open_question_status_in_both_languages(tmp_path, langu
 
 @pytest.mark.asyncio
 async def test_background_dashboard_details_and_cancel_return_to_page(tmp_path):
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    from bot.messengers import Button, Keyboard
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
     job = plugin._create_background_job(chat_id=10, user_id=42, prompt="work", reply_to_message_id=1, message_thread_id=None)
     marker = "tasks_ui:refresh:background:1"
-    message = SimpleNamespace(chat_id=10, reply_to_message=None, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("refresh", callback_data=marker)]]))
+    message = SimpleNamespace(chat_id=10, reply_to_message=None, reply_markup=Keyboard([[Button("refresh", callback_data=marker)]]))
     query = SimpleNamespace(message=message, data=f"bg_ui:status:{job['id']}", answer=AsyncMock(), edit_message_text=AsyncMock())
     update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=42))
     await plugin.handle_background_callback(update, None)

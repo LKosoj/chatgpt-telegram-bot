@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
-from telegram.error import BadRequest, TimedOut
+from bot.messengers import BadRequest, TimedOut
 
 from bot.agent_delivery import send_agent_response
 from bot.utils import handle_direct_result

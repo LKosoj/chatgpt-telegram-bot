@@ -302,10 +302,15 @@ restart (at most 500 per user); the bot itself still remembers the dialog. Sent 
 The web server speaks plain HTTP: expose it only behind an HTTPS reverse proxy. In Docker set
 `WEB_HOST=0.0.0.0` and publish the port, e.g. `ports: ["127.0.0.1:8080:8080"]`.
 
-**Adding a messenger** (eXpress, Slack, ...): create `bot/messengers/<name>.py` with a `Messenger` subclass
-(`bot/messengers/base.py`) and a `create_messenger()` function, then set `MESSENGER=<name>`. Only `start`,
-`stop`, `send` and `edit` are mandatory. The adapter must give every person a stable integer ID and
+**Adding a messenger** (eXpress, Slack, ...): create `bot/messengers/<name>.py` with a `SimpleMessenger` subclass
+(`bot/messengers/simple.py`) and a `create_messenger(config)` function, then set `MESSENGER=<name>`. Only
+`start`, `stop`, `show` and `update` are mandatory. The adapter must give every person a stable integer ID and
 remember it across restarts. Core code and plugins do not change; `bot/messengers/web.py` is a working example.
+A messenger with a full bot API of its own can implement `Messenger` (`bot/messengers/base.py`) directly, as
+`bot/messengers/telegram.py` does.
+
+**Your own plugins** must import messenger types from `bot.messengers` instead of `telegram` / `telegram.ext`
+(`Button`, `Keyboard`, `ForceReply`, `UploadFile`, `filters`, handlers). `ConversationHandler` is not supported.
 
 ### Telegram Core
 

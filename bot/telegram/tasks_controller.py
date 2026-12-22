@@ -4,11 +4,8 @@ import inspect
 import logging
 from typing import Any, Iterable
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.error import BadRequest, TelegramError
-from telegram.ext import ContextTypes
-
 from ..i18n import localized_text, set_current_language
+from ..messengers import BadRequest, Button, Context, Keyboard, MessengerError, Update
 from ..plugins.hooks import DashboardTaskItem, TasksDashboardPayload
 from ..utils import get_thread_id, is_admin
 from . import require_accessible_message
@@ -174,7 +171,7 @@ class TasksDashboardMixin:
         active_tab: str = "all",
         page: int = 0,
         bot_language: str = "en",
-    ) -> tuple[str, InlineKeyboardMarkup]:
+    ) -> tuple[str, Keyboard]:
         tab = active_tab if active_tab in _VALID_TABS else "all"
         def translate(key: str) -> str:
             return localized_text(key, bot_language)
@@ -200,15 +197,15 @@ class TasksDashboardMixin:
         lines = [translate("tasks_dashboard_title")]
         if not selected:
             lines.extend(["", translate("tasks_dashboard_empty")])
-        keyboard: list[list[InlineKeyboardButton]] = []
+        keyboard: list[list[Button]] = []
         running_count = sum(item.status in {"running", "processing", "sending"} for item in items)
-        tab_buttons = [InlineKeyboardButton(
+        tab_buttons = [Button(
             ("✓ " if key == tab else "") + translate('tasks_tab_' + key) + f" ({len(items) if key == 'all' else len(grouped.get(key, []))})"
             + (f" · {translate('tasks_tab_running')} {running_count}" if key == "all" else ""),
             callback_data=f"tasks_ui:tab:{key}",
         ) for key in ("all", *_CATEGORY_ORDER)]
         keyboard.extend([tab_buttons[:1], tab_buttons[1:3], tab_buttons[3:]])
-        keyboard.extend([[InlineKeyboardButton(("✓ " if key == tab else "") + translate("tasks_tab_" + key), callback_data=f"tasks_ui:tab:{key}") for key in _STATE_TABS[i:i + 2]] for i in (0, 2)])
+        keyboard.extend([[Button(("✓ " if key == tab else "") + translate("tasks_tab_" + key), callback_data=f"tasks_ui:tab:{key}") for key in _STATE_TABS[i:i + 2]] for i in (0, 2)])
         previous_category = None
         statuses = {"queued", "running", "waiting", "waiting_for_input", "completed", "failed",
                     "cancelled", "cancelling", "interrupted", "paused", "active", "delivery_failed",
@@ -228,23 +225,23 @@ class TasksDashboardMixin:
             title = self._truncate_title(item.title) or translate("tasks_untitled")
             lines.append(f"{icon + ' ' if icon else ''}{index}. [{status}] {title}{meta}")
             if item.actions:
-                keyboard.append([InlineKeyboardButton(
+                keyboard.append([Button(
                     f"{index}. {label}" if action_index == 0 else label,
                     callback_data=callback_data,
                 ) for action_index, (label, callback_data) in enumerate(item.actions[:3])])
         navigation = []
         if page:
-            navigation.append(InlineKeyboardButton("←", callback_data=f"tasks_ui:page:{tab}:{page - 1}"))
+            navigation.append(Button("←", callback_data=f"tasks_ui:page:{tab}:{page - 1}"))
         if (page + 1) * page_size < len(ordered):
-            navigation.append(InlineKeyboardButton("→", callback_data=f"tasks_ui:page:{tab}:{page + 1}"))
+            navigation.append(Button("→", callback_data=f"tasks_ui:page:{tab}:{page + 1}"))
         if navigation:
             lines.append(translate("tasks_page").format(page=page + 1, total=(len(ordered) - 1) // page_size + 1))
             keyboard.append(navigation)
         keyboard.append([
-            InlineKeyboardButton(translate("tasks_refresh"), callback_data=f"tasks_ui:refresh:{tab}:{page}"),
-            InlineKeyboardButton(translate("tasks_close"), callback_data="tasks_ui:close"),
+            Button(translate("tasks_refresh"), callback_data=f"tasks_ui:refresh:{tab}:{page}"),
+            Button(translate("tasks_close"), callback_data="tasks_ui:close"),
         ])
-        return _truncate_text_lines(lines), InlineKeyboardMarkup(keyboard)
+        return _truncate_text_lines(lines), Keyboard(keyboard)
 
     async def _refresh_tasks_dashboard_after_action(self, update: Update, callback: str) -> None:
         query = update.callback_query
@@ -259,7 +256,7 @@ class TasksDashboardMixin:
         text, markup = self._render_tasks_dashboard(items, active_tab=tab, page=int(page), bot_language=language)
         await self._safe_edit_tasks_message(query, text, reply_markup=markup)
 
-    async def tasks_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def tasks_command(self, update: Update, context: Context) -> None:
         ensure_allowed = getattr(self, "_ensure_allowed", None)
         if callable(ensure_allowed) and not await ensure_allowed(update, context):
             return
@@ -286,7 +283,7 @@ class TasksDashboardMixin:
             message_thread_id=get_thread_id(update),
         )
 
-    async def handle_tasks_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def handle_tasks_callback(self, update: Update, context: Context) -> None:
         query = update.callback_query
         if query is None:
             return
@@ -314,7 +311,7 @@ class TasksDashboardMixin:
                     localized_text("tasks_not_owner", bot_language),
                     show_alert=True,
                 )
-            except TelegramError:
+            except MessengerError:
                 pass
             return
 
@@ -328,13 +325,13 @@ class TasksDashboardMixin:
         if action == "close":
             try:
                 await query.answer()
-            except TelegramError:
+            except MessengerError:
                 pass
             accessible = require_accessible_message(query)
             if accessible is not None:
                 try:
                     await accessible.delete()
-                except TelegramError:
+                except MessengerError:
                     pass
             return
 
@@ -342,7 +339,7 @@ class TasksDashboardMixin:
             active_tab = target if target in _VALID_TABS else "all"
             try:
                 await query.answer()
-            except TelegramError:
+            except MessengerError:
                 pass
             try:
                 page = max(0, int(parts[3])) if len(parts) > 3 and action != "tab" else 0
@@ -353,5 +350,5 @@ class TasksDashboardMixin:
 
         try:
             await query.answer()
-        except TelegramError:
+        except MessengerError:
             pass

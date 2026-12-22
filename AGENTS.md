@@ -25,23 +25,26 @@ rules from the current session.
 - Runtime is a Python Telegram bot. The process entrypoint is `bot/__main__.py`.
 - Required runtime env vars are `OPENAI_API_KEY` and, with the default `MESSENGER=telegram`,
   `TELEGRAM_BOT_TOKEN`; startup exits when one is missing (`bot/config.py::missing_required_env`).
-- Telegram can be replaced: with `MESSENGER=<name>` `ChatGPTTelegramBot.run()` plugs
-  `bot/messengers/bridge.py::MessengerBridge` into python-telegram-bot instead of its HTTP client. It turns
-  Bot API calls into calls of `bot/messengers/base.py::Messenger` and user actions into updates, so core code
-  and plugins keep using python-telegram-bot types and need no per-messenger branches. Adapters live in
-  `bot/messengers/<name>.py` (`create_messenger()`); in tree: `web.py`. When code starts using a new Bot API
-  method, add it to `MessengerBridge._call`: an unknown method raises `BadRequest`.
+- Messenger layer: core code and plugins take every messenger type (`Update`, `Message`, `Button`, `Keyboard`,
+  handlers, `filters`, errors) from `bot/messengers/__init__.py` and send through
+  `bot/messengers/client.py::BotClient`. `MESSENGER=<name>` selects one adapter for the whole process:
+  `load_messenger()` imports `bot/messengers/<name>.py` and calls its `create_messenger(config)`. Names and
+  semantics follow python-telegram-bot, but `import telegram` is allowed only in `bot/messengers/telegram.py`
+  (`tests/test_no_telegram_imports.py`). Adapters implement `bot/messengers/base.py::Messenger`; a messenger
+  without its own bot API is easier to build on `bot/messengers/simple.py::SimpleMessenger`, as `web.py` does.
+  To use a new messenger feature, add it to `Messenger` and `BotClient`, then to `telegram.py`.
 - Startup creates `PluginManager`, `Database`, `OpenAIHelper`, then `ChatGPTTelegramBot`
   (`bot/__main__.py::main`).
 - After the env-var check but before `PluginManager`/`Database`/`OpenAIHelper` are created, `main()` acquires a single-instance file lock
   (`bot/instance_lock.py`), defaulting to a path next to `DB_PATH` and overridable via
   `INSTANCE_LOCK_PATH`; a second process against the same lock file logs ERROR and exits
   non-zero (`bot/__main__.py::main`).
-- Telegram polling is owned by `ChatGPTTelegramBot.run()` in `bot/telegram_bot.py`; the current
-  builder enables concurrent updates, `Defaults(allow_sending_without_reply=True)` and local
-  Telegram Bot API mode (`TELEGRAM_LOCAL_MODE`, default true); in local mode the base URL is
-  `TELEGRAM_BASE_URL`, defaulting to `http://localhost:8081/bot` (`bot/telegram_bot.py::ChatGPTTelegramBot.run`,
-  `bot/config.py::load_runtime_config`).
+- `ChatGPTTelegramBot.run()` registers handlers on `bot/messengers/router.py::Application`, which routes
+  updates (one handler per group, up to 256 updates at once) and owns start and shutdown. Telegram polling
+  belongs to the adapter: `bot/messengers/telegram.py::TelegramMessenger` sets
+  `Defaults(allow_sending_without_reply=True)` and local Telegram Bot API mode (`TELEGRAM_LOCAL_MODE`, default
+  true); in local mode the base URL is `TELEGRAM_BASE_URL`, defaulting to `http://localhost:8081/bot`
+  (`bot/config.py::load_runtime_config`). Channel posts are not passed to the core.
 - Main request flow:
   - Telegram update handling: `bot/telegram_bot.py` (`ChatGPTTelegramBot`, the prompt path) plus the
     mixins it inherits from `bot/telegram/`: `turns_controller.py` (active turns, stop button, busy
@@ -349,11 +352,9 @@ regression guard. Keep the two definitions in sync when changing task statuses, 
   run are registered in `session_files` exactly like files of an ordinary reply
   (`prepare_direct_result_session_files` / `finalize_direct_result_session_files`,
   `bot/agent_delivery.py::send_agent_response`). New background runners must do the same.
-- Replies sent through the application bot with `reply_to_message_id` or a `ReplyParameters`
-  object get `allow_sending_without_reply=True` from the builder's `Defaults`
-  (`bot/telegram_bot.py::ChatGPTTelegramBot.run`), so a deleted original message does not fail the delivery; PTB does
-  not apply it to a plain-dict `reply_parameters`, so `bot/agent_delivery.py` and the rich-message payload
-  (`bot/telegram_rich.py::build_send_rich_message_payload`) also set it explicitly.
+- Replies in Telegram get `allow_sending_without_reply=True`, so a deleted original message does not fail the
+  delivery: ordinary messages from the builder's `Defaults` (`bot/messengers/telegram.py::TelegramMessenger`), rich
+  messages from their payload (`bot/telegram_rich.py::build_send_rich_message_payload`).
 - Steering: a message that arrives while the bot is still answering is queued
   (`_enqueue_steering_message`, `bot/telegram/message_buffer.py`). Whatever the running handler did not
   consume is moved into the message buffer and processed as a new turn by
@@ -512,7 +513,8 @@ in `bot/telegram_bot.py`, `bot/telegram/` or plugins.
   - chat mode validation: `tests/test_chat_modes_registry.py`
   - SQLite sessions/context: `tests/test_database.py`
   - MCP plugin behavior: `tests/test_mcp_server.py`
-  - messenger bridge and web chat: `tests/test_messenger_bridge.py`
+  - messenger layer and adapters: `tests/test_messenger_layer.py`, `tests/test_telegram_messenger.py`,
+    `tests/test_web_messenger.py`, `tests/test_no_telegram_imports.py`
   - hook framework: `tests/test_plugin_hooks.py`, `tests/test_db_handle.py`
   - core/plugin boundary: `tests/test_no_hardcoded_plugin_refs.py`
   - references in this file: `tests/test_agents_md_refs.py`

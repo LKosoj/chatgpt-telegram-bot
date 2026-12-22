@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from telegram import Message
-
 RICH_MESSAGES_AUTO = "auto"
 RICH_MESSAGES_REQUIRED = "required"
 RICH_MESSAGES_OFF = "off"
@@ -92,13 +90,6 @@ def build_send_rich_message_draft_payload(
     })
 
 
-def _message_from_post_result(result: Any, bot) -> Any:
-    if isinstance(result, dict) and "message_id" in result and "chat" in result:
-        message = Message.de_json(result, bot)
-        return message if message is not None else result
-    return result
-
-
 async def send_rich_markdown(
     bot,
     *,
@@ -112,21 +103,17 @@ async def send_rich_markdown(
     api_kwargs: dict[str, Any] | None = None,
     **timeouts,
 ) -> Any:
-    result = await bot._post(
-        "sendRichMessage",
-        data=build_send_rich_message_payload(
-            chat_id=chat_id,
-            markdown=markdown,
-            message_thread_id=message_thread_id,
-            reply_to_message_id=reply_to_message_id,
-            reply_markup=reply_markup,
-            is_rtl=is_rtl,
-            skip_entity_detection=skip_entity_detection,
-        ),
+    return await bot.send_rich(
+        chat_id=chat_id,
+        markdown=markdown,
+        message_thread_id=message_thread_id,
+        reply_to_message_id=reply_to_message_id,
+        reply_markup=reply_markup,
+        is_rtl=is_rtl,
+        skip_entity_detection=skip_entity_detection,
         api_kwargs=api_kwargs,
         **timeouts,
     )
-    return _message_from_post_result(result, bot)
 
 
 async def send_rich_markdown_draft(
@@ -141,16 +128,15 @@ async def send_rich_markdown_draft(
     api_kwargs: dict[str, Any] | None = None,
     **timeouts,
 ) -> Any:
-    return await bot._post(
-        "sendRichMessageDraft",
-        data=build_send_rich_message_draft_payload(
-            chat_id=chat_id,
-            draft_id=draft_id,
-            markdown=markdown,
-            message_thread_id=message_thread_id,
-            is_rtl=is_rtl,
-            skip_entity_detection=skip_entity_detection,
-        ),
+    if int(draft_id) == 0:
+        raise ValueError("draft_id must be non-zero")
+    return await bot.send_rich_draft(
+        chat_id=int(chat_id),
+        draft_id=int(draft_id),
+        markdown=markdown,
+        message_thread_id=message_thread_id,
+        is_rtl=is_rtl,
+        skip_entity_detection=skip_entity_detection,
         api_kwargs=api_kwargs,
         **timeouts,
     )

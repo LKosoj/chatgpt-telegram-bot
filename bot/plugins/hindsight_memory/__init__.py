@@ -7,12 +7,11 @@ from collections import OrderedDict
 from contextlib import nullcontext
 from typing import Any, Dict, List
 
-from telegram import InlineKeyboardButton
-
 from ..plugin import Plugin
 from ...chat_response_utils import first_choice_or_raise
 from ...env_utils import env_bool
 from ...i18n import localized_text
+from ...messengers import Button
 from ...session_logger import get_trace
 from ...utils import (
     get_reply_to_message_id,
@@ -582,7 +581,7 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
                 return f"\nHindsight memory: enabled; bank `{bank_id}`; stats failed: {exc}\n"
         if slot == "settings_menu_buttons":
             lang = self._ui_language(getattr(payload, "bot_language", None))
-            return [[InlineKeyboardButton(localized_text("memory_settings_button", lang), callback_data="memory:status")]]
+            return [[Button(localized_text("memory_settings_button", lang), callback_data="memory:status")]]
         return None
 
     def get_source_name(self) -> str:

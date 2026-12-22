@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import InlineKeyboardMarkup
 
+from bot.messengers import Keyboard
 from bot.steering import SteeringQueue
 from bot.telegram_bot import ChatGPTTelegramBot
 from bot.utils import BusyStatusMessage
@@ -84,7 +84,7 @@ async def test_busy_status_renders_compact_step_and_attaches_stop_button():
     assert "🔄 2. Проанализировать логи" in first_text
 
     markup = sent_kwargs[0]["reply_markup"]
-    assert isinstance(markup, InlineKeyboardMarkup)
+    assert isinstance(markup, Keyboard)
     assert markup.inline_keyboard[0][0].text == "⏹️ Стоп"
     assert markup.inline_keyboard[0][0].callback_data == "stop_turn:abc123"
 
@@ -94,7 +94,7 @@ async def test_busy_status_renders_compact_step_and_attaches_stop_button():
     await status._edit()
     assert len(edited_kwargs) == 1
     assert "⏳ Шаг 3/4: Подготовить отчёт…" in edited_kwargs[0]["text"]
-    assert isinstance(edited_kwargs[0]["reply_markup"], InlineKeyboardMarkup)
+    assert isinstance(edited_kwargs[0]["reply_markup"], Keyboard)
 
     await status.stop()
     assert deleted is True

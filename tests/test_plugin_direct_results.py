@@ -8,12 +8,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import MessageEntity
-from telegram.constants import ReactionEmoji
-from telegram.error import BadRequest
 
 
 _INSERTED_MODULES = []
+FIRE_REACTION = "🔥"
 
 
 def _install_module_if_missing(name, module):
@@ -26,6 +24,7 @@ _markdown2 = types.ModuleType("markdown2")
 _markdown2.markdown = lambda text, *args, **kwargs: text
 _install_module_if_missing("markdown2", _markdown2)
 
+from bot.messengers import BadRequest, TextEntity  # noqa: E402
 from bot.utils import (  # noqa: E402
     cleanup_intermediate_files,
     direct_result_inline_fallback_text,
@@ -82,8 +81,8 @@ class FakeRichBot:
         self.result = result if result is not None else {"ok": True}
         self.error = error
 
-    async def _post(self, endpoint, data=None, **kwargs):
-        self.calls.append((endpoint, data, kwargs))
+    async def send_rich(self, **kwargs):
+        self.calls.append(("send_rich", {key: value for key, value in kwargs.items() if value is not None}))
         if self.error is not None:
             raise self.error
         return self.result
@@ -93,7 +92,7 @@ class FakeRichBot:
 async def test_handle_direct_result_reaction_without_format_sets_reply_target_reaction():
     target = FakeReactionTarget()
     message = FakeMessage(reply_to_message=target)
-    response = _reaction_response(ReactionEmoji.FIRE.value)
+    response = _reaction_response(FIRE_REACTION)
     assert "format" not in response["direct_result"]
 
     await handle_direct_result(_config(), FakeUpdate(message), response)
@@ -101,8 +100,8 @@ async def test_handle_direct_result_reaction_without_format_sets_reply_target_re
     target.set_reaction.assert_awaited_once()
     reaction_call = target.set_reaction.await_args
     assert (
-        reaction_call.args == (ReactionEmoji.FIRE.value,)
-        or reaction_call.kwargs.get("reaction") == ReactionEmoji.FIRE.value
+        reaction_call.args == (FIRE_REACTION,)
+        or reaction_call.kwargs.get("reaction") == FIRE_REACTION
     )
     message.reply_text.assert_not_called()
 
@@ -138,7 +137,7 @@ async def test_handle_direct_result_text_branch_replies_with_entities():
     kwargs = message.reply_text.await_args.kwargs
     assert kwargs["text"] == "hello with link"
     assert kwargs["parse_mode"] is None
-    assert all(isinstance(entity, MessageEntity) for entity in kwargs["entities"])
+    assert all(isinstance(entity, TextEntity) for entity in kwargs["entities"])
     assert {entity.type for entity in kwargs["entities"]} >= {"bold", "text_link"}
     assert sent_messages == [message.reply_text.return_value]
 
@@ -164,12 +163,8 @@ async def test_handle_direct_result_text_branch_uses_rich_markdown():
     message.reply_text.assert_not_called()
     assert bot.calls == [
         (
-            "sendRichMessage",
-            {
-                "chat_id": 123,
-                "rich_message": {"markdown": "**hello**"},
-            },
-            {"api_kwargs": None},
+            "send_rich",
+            {"chat_id": 123, "markdown": "**hello**"},
         )
     ]
     assert sent_messages == [{"ok": True}]
