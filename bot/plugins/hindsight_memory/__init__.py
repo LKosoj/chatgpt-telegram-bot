@@ -130,6 +130,8 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
         super().initialize(openai=openai, bot=bot, storage_root=storage_root)
         # Async DbHandle facade (Stage 4C-3): used by hooks and the finalize worker.
         self.db_handle = db
+        # (chat_id, user_id) -> (запрос, найденная память) последней проверки.
+        self._baseline_recall_cache: Dict[tuple[Any, int], tuple[str, str]] = {}
         # Plugin-owned config slice (prefix "hindsight_"). Defaults set HERE.
         # Why: core (__main__) больше не знает про hindsight-ключи — плагин читает
         # свои env-переменные самостоятельно (через setdefault не перетирает значения,
@@ -414,16 +416,28 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
         needs_baseline_recall = not has_baseline_memory
         needs_dynamic_recall = has_baseline_memory and self.dynamic_recall_enabled and allow_dynamic
 
+        # Шаги с инструментами внутри одного вопроса (allow_dynamic=False) берут готовый
+        # результат, пока не изменилось последнее сообщение пользователя.
+        baseline_key = (getattr(payload, "chat_id", None), user_id)
+        cached_query, cached_memory = self._baseline_recall_cache.get(baseline_key, (None, ""))
+        reuse_baseline = needs_baseline_recall and not allow_dynamic and cached_query == query
+
         should_retrieve = True
-        if needs_baseline_recall or needs_dynamic_recall:
+        if (needs_baseline_recall and not reuse_baseline) or needs_dynamic_recall:
             should_retrieve = await self._should_retrieve_memory(query, user_id=user_id)
 
-        if needs_baseline_recall and should_retrieve:
-            memory = await self._recall_memory_text(
-                user_id,
-                query,
-                max_tokens=int(self.config.get('hindsight_recall_max_tokens', 4096)),
-            )
+        if needs_baseline_recall:
+            if reuse_baseline:
+                memory = cached_memory
+            else:
+                memory = ""
+                if should_retrieve:
+                    memory = await self._recall_memory_text(
+                        user_id,
+                        query,
+                        max_tokens=int(self.config.get('hindsight_recall_max_tokens', 4096)),
+                    )
+                self._baseline_recall_cache[baseline_key] = (query, memory)
             if memory:
                 new_messages.insert(insert_at, {
                     "role": "system",

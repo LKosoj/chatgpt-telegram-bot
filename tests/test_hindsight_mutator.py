@@ -360,6 +360,66 @@ async def test_retrieval_gate_skip_blocks_baseline_recall():
     assert len(gate_openai.calls) == 1
 
 
+def _reentry_payload(user_id=123) -> BeforeChatRequestPayload:
+    return BeforeChatRequestPayload(
+        chat_id=1, user_id=user_id, request_id=None, allow_dynamic_recall=False,
+    )
+
+
+async def test_gate_skip_is_reused_on_tool_reentry_but_not_on_next_turn():
+    gate_openai = FakeGateOpenAI(content=json.dumps({"retrieve": False, "reason": "greeting"}))
+    plugin = _make_plugin(FakeHindsight(), openai=gate_openai)
+    messages = [{"role": "user", "content": "hi"}]
+
+    await plugin.on_before_chat_request(messages, _payload())
+    for _ in range(3):
+        assert await plugin.on_before_chat_request(messages, _reentry_payload()) is None
+    assert len(gate_openai.calls) == 1
+
+    # Тот же текст в новом вопросе проверяется заново.
+    await plugin.on_before_chat_request(messages, _payload())
+    assert len(gate_openai.calls) == 2
+
+
+async def test_empty_recall_is_not_repeated_on_tool_reentry():
+    gate_openai = FakeGateOpenAI(content=json.dumps({"retrieve": True}))
+    plugin = _make_plugin(FakeHindsight({"results": []}), openai=gate_openai)
+    messages = [{"role": "user", "content": "my project"}]
+
+    await plugin.on_before_chat_request(messages, _payload())
+    assert await plugin.on_before_chat_request(messages, _reentry_payload()) is None
+
+    assert len(gate_openai.calls) == 1
+    assert len(plugin.client.recall_calls) == 1
+
+
+async def test_steering_message_is_checked_once_and_keeps_memory_on_next_steps():
+    """Сообщение, дописанное по ходу ответа, проверяется, а найденная память остаётся на следующих шагах."""
+    gate_openai = FakeGateOpenAI(content=json.dumps({"retrieve": False}))
+    plugin = _make_plugin(FakeHindsight(), openai=gate_openai)
+    messages = [{"role": "user", "content": "hi"}]
+    await plugin.on_before_chat_request(messages, _payload())
+
+    gate_openai.content = json.dumps({"retrieve": True})
+    messages = [*messages, {"role": "user", "content": "use my preferences"}]
+    for _ in range(3):
+        new = await plugin.on_before_chat_request(messages, _reentry_payload())
+        assert any(plugin.is_hindsight_memory_message(m) for m in new)
+
+    assert len(gate_openai.calls) == 2
+    assert len(plugin.client.recall_calls) == 1
+
+
+async def test_reentry_does_not_reuse_memory_of_another_user():
+    plugin = _make_plugin(FakeHindsight())
+    messages = [{"role": "user", "content": "my project"}]
+
+    await plugin.on_before_chat_request(messages, _payload(user_id=1))
+    await plugin.on_before_chat_request(messages, _reentry_payload(user_id=2))
+
+    assert len(plugin.client.recall_calls) == 2
+
+
 async def test_retrieval_gate_exception_fails_open(caplog):
     gate_openai = FakeGateOpenAI(raise_exc=RuntimeError("boom"))
     plugin = _make_plugin(FakeHindsight(), openai=gate_openai, hindsight_retrieval_gate_enabled=True)

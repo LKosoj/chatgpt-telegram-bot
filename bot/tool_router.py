@@ -337,8 +337,10 @@ def _extract_true_probability(answer: Any) -> float | None:
                     return float(probs[key])
                 except (TypeError, ValueError):
                     pass
-    if isinstance(answer.get("noul"), bool):
-        return 1.0 if answer["noul"] else 0.0
+    # LLMGateway отдаёт в noul саму вероятность числом, другие провайдеры — true/false.
+    noul = answer.get("noul")
+    if isinstance(noul, (bool, int, float)):
+        return float(noul)
     return None
 
 

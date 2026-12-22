@@ -124,6 +124,64 @@ async def test_route_turn_tools_selects_domains_by_probability_and_keeps_unmappe
 
 
 @pytest.mark.asyncio
+async def test_route_turn_tools_reads_numeric_noul_probability():
+    """LLMGateway отдаёт вероятность числом в ``noul``, без ``probabilities``."""
+    answers = {domain_id: {"type": "noul", "noul": 0.03} for domain_id in TOOL_DOMAINS}
+    answers["web"] = {"type": "noul", "noul": 0.97}
+    answers["lifestyle"] = {"type": "noul", "noul": 1}
+    gateway = SimpleNamespace(
+        base_url="https://gateway.example/v1",
+        decisions=AsyncMock(return_value={"answers": answers}),
+    )
+
+    routing = await route_turn_tools(
+        gateway_client=gateway,
+        full_allowed_plugins=_all_mapped_plugins(),
+        messages=[{"role": "user", "content": "Find latest Python release"}],
+        threshold=0.35,
+    )
+
+    assert routing.enabled_domains == {"web", "lifestyle"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gateway_ok", [True, False])
+async def test_prepare_turn_tools_routes_mode_with_all_plugins(gateway_ok):
+    """Режим с ``tools: [All]`` маршрутизируется; при сбое шлюза доступны все плагины."""
+    from bot.openai_helper import OpenAIHelper
+
+    answers = {domain_id: {"type": "noul", "noul": 0.03} for domain_id in TOOL_DOMAINS}
+    answers["web"] = {"type": "noul", "noul": 0.97}
+    decisions = AsyncMock(return_value={"answers": answers})
+    if not gateway_ok:
+        decisions.side_effect = RuntimeError("gateway down")
+    helper = OpenAIHelper.__new__(OpenAIHelper)
+    helper.config = {}
+    helper.chat_modes_registry = SimpleNamespace(get_mode_by_system_prompt=lambda _p: None, get_mode=lambda _k: None)
+    helper.gateway_client = SimpleNamespace(base_url="https://gateway.example/v1", decisions=decisions)
+    helper.plugin_manager = SimpleNamespace(
+        plugins={name: object for name in _all_mapped_plugins()},
+        get_functions_specs=lambda _h, _m, active: [
+            {"type": "function", "function": {"name": f"{p}.run"}}
+            for p in (_all_mapped_plugins() if active == ["All"] else active)
+        ],
+    )
+    helper.resolve_allowed_plugins = AsyncMock(return_value=["All"])
+
+    tools = await helper._prepare_turn_tools(
+        42, "sess-1", 7, "gpt-test", [{"role": "user", "content": "Find latest Python release"}],
+    )
+
+    decisions.assert_awaited_once()
+    names = {tool["function"]["name"] for tool in tools}
+    if gateway_ok:
+        web = {f"{p}.run" for p in TOOL_DOMAINS["web"].plugins}
+        assert names == web | {ENABLE_DOMAIN_TOOL_NAME}
+    else:
+        assert names == {f"{p}.run" for p in _all_mapped_plugins()}
+
+
+@pytest.mark.asyncio
 async def test_route_turn_tools_pins_core_plugins_for_skills_agent():
     gateway = SimpleNamespace(
         base_url="https://gateway.example/v1",

@@ -852,9 +852,13 @@ class OpenAIHelper(
                         mode_key = key
                         break
 
+        # Маршрутизатору нужны имена плагинов: 'All' он считает одним плагином и не включается.
+        routable_plugins = (
+            list(self.plugin_manager.plugins) if full_allowed_plugins == ['All'] else full_allowed_plugins
+        )
         routing = await route_turn_tools(
             gateway_client=getattr(self, 'gateway_client', None),
-            full_allowed_plugins=full_allowed_plugins,
+            full_allowed_plugins=routable_plugins,
             messages=messages,
             mode_key=mode_key,
             enabled=bool(self.config.get('tool_router_enabled', True)),
@@ -862,6 +866,8 @@ class OpenAIHelper(
             threshold=float(self.config.get('tool_router_threshold', DEFAULT_TOOL_ROUTER_THRESHOLD)),
             min_plugins=int(self.config.get('tool_router_min_plugins', DEFAULT_TOOL_ROUTER_MIN_PLUGINS)),
         )
+        if not routing.routed:
+            routing.active_plugins = list(full_allowed_plugins)
         self._tool_routing_store()[self._chat_state_key(chat_id)] = routing
         tools = self.plugin_manager.get_functions_specs(self, model_to_use, routing.active_plugins)
         return append_enable_domain_tool(tools, routing)
