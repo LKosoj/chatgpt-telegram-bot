@@ -58,6 +58,7 @@ _install_module_if_missing("tenacity", _tenacity)
 
 from bot import telegram_bot  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
+from bot.telegram import media_controller  # noqa: E402
 
 for _module_name in _INSERTED_MODULES:
     sys.modules.pop(_module_name, None)
@@ -111,7 +112,7 @@ def _make_bot():
 
 @pytest.mark.asyncio
 async def test_image_generation_failure_hides_exception(monkeypatch):
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_indicator)
     bot = _make_bot()
     bot.openai = SimpleNamespace(generate_image=AsyncMock(side_effect=Exception("bad[chars]_here*")))
     update = FakeUpdate(FakeMessage("draw a cat"))
@@ -127,7 +128,7 @@ async def test_image_generation_failure_hides_exception(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_tts_generation_failure_hides_exception(monkeypatch):
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_indicator)
     bot = _make_bot()
     bot.openai = SimpleNamespace(
         get_user_tts_model_async=AsyncMock(return_value="tts-1"),
@@ -203,7 +204,7 @@ def _make_audio_update():
 @pytest.mark.asyncio
 async def test_transcribe_download_failure_hides_exception(monkeypatch):
     # T13 finding 2c: media_download_fail in transcribe() is sent with MARKDOWN.
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_indicator)
     monkeypatch.setattr(telegram_bot.asyncio, "sleep", AsyncMock())
     bot = _make_transcribe_bot()
     bot.application = SimpleNamespace(
@@ -225,14 +226,14 @@ async def test_transcribe_download_failure_hides_exception(monkeypatch):
 @pytest.mark.asyncio
 async def test_transcribe_response_failure_hides_exception(monkeypatch):
     # T13 finding 2d: transcribe_fail reply is sent with MARKDOWN.
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_indicator)
 
     class FakeAudioSegment:
         @staticmethod
         def from_file(_path):
             return SimpleNamespace(export=lambda *args, **kwargs: None, duration_seconds=3.0)
 
-    monkeypatch.setattr(telegram_bot, "_get_audio_segment_cls", lambda: FakeAudioSegment)
+    monkeypatch.setattr(media_controller, "_get_audio_segment_cls", lambda: FakeAudioSegment)
     bot = _make_transcribe_bot()
     bot.application = SimpleNamespace(
         bot=SimpleNamespace(

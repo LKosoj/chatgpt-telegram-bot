@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from bot.ai_providers.openai_compatible import OpenAICompatibleProvider, raw_chat_completion
-from bot.openai_helper import OpenAIHelper, _TURN_STATS
+from bot.llm.runtime_context import _TURN_STATS
+from bot.openai_helper import OpenAIHelper
 from bot.session_logger import SessionLogger, set_trace, clear_trace
 
 
@@ -105,7 +106,7 @@ async def test_timed_create_logs_metadata_and_keeps_session_payload(tmp_path, ca
     helper = _make_helper(tmp_path)
     secret_prompt = "secret prompt for session trace"
 
-    caplog.set_level(logging.INFO, logger="bot.openai_helper")
+    caplog.set_level(logging.INFO, logger="bot")
 
     trace_token = set_trace(42, "sess-redact", uuid.uuid4().hex)
     stats_token = _TURN_STATS.set({'round_trips': 0, 'llm_ms': 0.0, 'mutator_ms': 0.0, 'start': 0.0})
@@ -272,7 +273,7 @@ async def test_session_memory_injection_persist_failure_logs_shape_only(tmp_path
 
     helper._save_conversation_context = fail_save
 
-    caplog.set_level(logging.WARNING, logger="bot.openai_helper")
+    caplog.set_level(logging.WARNING, logger="bot")
     await helper._apply_before_chat_request_mutators(
         chat_id=1,
         user_id=5,
@@ -307,7 +308,7 @@ async def test_session_memory_removal_persist_failure_logs_values(tmp_path, capl
 
     helper._save_conversation_context = fail_save
 
-    caplog.set_level(logging.WARNING, logger="bot.openai_helper")
+    caplog.set_level(logging.WARNING, logger="bot")
     await helper._apply_before_chat_request_mutators(
         chat_id=1,
         user_id=5,

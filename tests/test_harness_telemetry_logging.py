@@ -9,11 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from bot.chat_modes_registry import ChatModesRegistry
-from bot.openai_helper import (
-    OpenAIHelper,
-    _log_summarization_trigger,
-    _tool_specs_footprint,
-)
+from bot.llm.compaction import _log_summarization_trigger
+from bot.llm.provider_calls import _tool_specs_footprint
+from bot.openai_helper import OpenAIHelper
 from bot.openai_tool_handler import (
     _call_function_bounded,
     _detect_tool_output_truncated,
@@ -315,7 +313,7 @@ def test_log_summarization_trigger_reasons_and_counts(
         {"role": "assistant", "content": "a2"},
     ]
 
-    with caplog.at_level(logging.INFO, logger="bot.openai_helper"):
+    with caplog.at_level(logging.INFO, logger="bot"):
         _log_summarization_trigger(
             chat_id=42,
             session_id="sess-1",
@@ -357,7 +355,7 @@ def test_log_summarization_trigger_does_not_double_count_mixed_assistant(caplog)
         {"role": "assistant", "content": "Done."},
     ]
 
-    with caplog.at_level(logging.INFO, logger="bot.openai_helper"):
+    with caplog.at_level(logging.INFO, logger="bot"):
         _log_summarization_trigger(
             chat_id=42,
             session_id="sess-2",
@@ -416,7 +414,7 @@ async def test_timed_provider_stream_logs_tool_spec_footprint(caplog):
     ]
     expected_count, expected_chars, expected_tokens = _tool_specs_footprint(tools)
 
-    with caplog.at_level(logging.INFO, logger="bot.openai_helper"):
+    with caplog.at_level(logging.INFO, logger="bot"):
         events = []
         async for ev in helper._timed_provider_stream(
             kind="main",

@@ -1087,11 +1087,11 @@ async def test_openai_helper_injects_subagent_split_hint_without_mutating_histor
     )
 
     helper._chat_state_key = lambda cid: cid
-    helper._OpenAIHelper__max_age_reached = lambda _cid: False
+    helper._max_age_reached = lambda _cid: False
     helper._restore_saved_response_images = AsyncMock()
     helper._add_to_history = AsyncMock()
     helper.get_current_model_async = AsyncMock(return_value="gpt-test")
-    helper._OpenAIHelper__count_tokens = lambda _msgs, _model: 100
+    helper._count_history_tokens = lambda _msgs, _model: 100
     helper._context_window = lambda _model: 128000
     helper.get_max_tokens = lambda _model, _pct, _cid: 1000
     helper.resolve_allowed_plugins = AsyncMock(return_value=_all_mapped_plugins())

@@ -3,6 +3,7 @@
 Local ``cron_db`` fixture mirrors ``agent_db`` in ``tests/conftest.py`` but is
 kept in this file since ``conftest.py`` is outside this task's ownership.
 """
+import asyncio
 import json
 import threading
 from datetime import datetime, timedelta
@@ -447,3 +448,48 @@ async def test_cron_pages_show_matching_jobs_and_safe_error(cron_db):
     assert "03:04" in text
     assert "timed out" in text.lower()
     assert ":2" in keyboard.inline_keyboard[0][0].callback_data
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [True, False])
+async def test_close_async_releases_interrupted_job(cron_db, started):
+    """Прерванное остановкой задание берётся сразу после старта, а не через 30 минут аренды."""
+    plugin = AgentCronPlugin()
+    plugin.db_handle = DbHandle(cron_db)
+    due = (datetime.now() - timedelta(minutes=1)).isoformat(timespec="seconds")
+    _insert_job(cron_db, next_run_at=due)
+    running = asyncio.Event()
+
+    class SlowHelper:
+        async def get_user_remaining_budget(self, _user_id):
+            running.set()
+            await asyncio.sleep(60)
+
+        async def get_chat_response(self, **_kwargs):
+            raise AssertionError("задание должно быть прервано раньше")
+
+    plugin.openai = SlowHelper()
+    await plugin._check_due_jobs(bot=None)
+    assert _row(cron_db, "job1")["status"] == "running"
+    if started:
+        await asyncio.wait_for(running.wait(), timeout=5)
+
+    await plugin.close_async()
+
+    row = _row(cron_db, "job1")
+    assert (row["status"], row["locked_at"], row["locked_by"], row["next_run_at"]) == ("active", None, None, due)
+    assert [job["id"] for job in plugin._claim_due_jobs_sync(cron_db, *plugin._lease_params())] == ["job1"]
+
+
+@pytest.mark.asyncio
+async def test_close_async_keeps_finished_job_and_foreign_lease(cron_db):
+    plugin = AgentCronPlugin()
+    plugin.db_handle = DbHandle(cron_db)
+    now = datetime.now().isoformat(timespec="seconds")
+    _insert_job(cron_db, id="done", status="active", last_finished_at=now)
+    _insert_job(cron_db, id="foreign", status="running", locked_at=now, locked_by="other")
+
+    await plugin.close_async()
+
+    assert _row(cron_db, "done")["last_finished_at"] == now
+    assert _row(cron_db, "foreign")["status"] == "running"

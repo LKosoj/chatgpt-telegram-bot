@@ -16,7 +16,7 @@ google-api-python-client==2.140.0
 plotly>=6.0,<7
 numpy>=2.0,<3
 sympy>=1.13,<2
-aiohttp>=3.8.0
+aiohttp>=3.14
 matplotlib>=3.9,<4
 PyYAML~=6.0
 pandas>=3.0,<4

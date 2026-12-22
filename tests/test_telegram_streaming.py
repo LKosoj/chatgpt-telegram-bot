@@ -69,6 +69,8 @@ from bot import telegram_bot  # noqa: E402
 from bot.request_context import RequestContext  # noqa: E402
 from bot.i18n import localized_text  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
+from bot.telegram import media_controller  # noqa: E402
+from bot.telegram import inline_controller  # noqa: E402
 from bot.utils import make_usage_tracker  # noqa: E402
 from bot.user_settings import (  # noqa: E402
     USER_DISABLED_PLUGINS_SETTING,
@@ -1602,7 +1604,7 @@ async def test_vision_uses_busy_status_and_passes_file_id(monkeypatch, tmp_path)
     async def immediate_wrap(update, context, coroutine, chat_action="", is_inline=False):
         return await coroutine()
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_wrap)
     monkeypatch.setattr(
         telegram_bot,
         "make_usage_tracker",
@@ -1663,7 +1665,7 @@ async def test_direct_vision_upload_uses_pinned_session(monkeypatch, tmp_path):
     async def immediate_wrap(update, context, coroutine, chat_action="", is_inline=False):
         return await coroutine()
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_wrap)
     monkeypatch.setattr(
         telegram_bot,
         "make_usage_tracker",
@@ -1833,7 +1835,7 @@ async def test_vision_media_download_failure_escapes_markdown_error(monkeypatch,
     async def immediate_wrap(update, context, coroutine, chat_action="", is_inline=False):
         return await coroutine()
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_wrap)
     monkeypatch.setattr(
         telegram_bot,
         "make_usage_tracker",
@@ -1879,7 +1881,7 @@ async def test_vision_media_conversion_failure_returns_without_model_call(monkey
     async def immediate_wrap(update, context, coroutine, chat_action="", is_inline=False):
         return await coroutine()
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_wrap)
     monkeypatch.setattr(
         telegram_bot,
         "make_usage_tracker",
@@ -2160,9 +2162,9 @@ def _make_inline_bot(chunks, cached_query="hello"):
 @pytest.mark.asyncio
 async def test_inline_streaming_delivers_final_answer_via_edit(monkeypatch):
     edit_message = AsyncMock()
-    monkeypatch.setattr(telegram_bot, "edit_message_with_retry", edit_message)
+    monkeypatch.setattr(inline_controller, "edit_message_with_retry", edit_message)
     recorded = AsyncMock(return_value=True)
-    monkeypatch.setattr(telegram_bot, "record_chat_tokens_async", recorded)
+    monkeypatch.setattr(inline_controller, "record_chat_tokens_async", recorded)
 
     bot = _make_inline_bot(chunks=[("Hi", "not_finished"), ("Hi there", "4")])
     update = FakeInlineUpdate(FakeCallbackQuery(data="gpt:cache-key"))
@@ -2177,9 +2179,9 @@ async def test_inline_streaming_delivers_final_answer_via_edit(monkeypatch):
 @pytest.mark.asyncio
 async def test_inline_streaming_empty_answer_shows_error(monkeypatch):
     edit_message = AsyncMock()
-    monkeypatch.setattr(telegram_bot, "edit_message_with_retry", edit_message)
+    monkeypatch.setattr(inline_controller, "edit_message_with_retry", edit_message)
     recorded = AsyncMock()
-    monkeypatch.setattr(telegram_bot, "record_chat_tokens_async", recorded)
+    monkeypatch.setattr(inline_controller, "record_chat_tokens_async", recorded)
     bot = _make_inline_bot(chunks=[])
     async def completion(**kwargs):
         async def generate():
@@ -2206,9 +2208,9 @@ async def test_inline_streaming_final_edit_failure_still_records_correct_tokens(
         if "final answer" in text:
             raise TimedOut()
 
-    monkeypatch.setattr(telegram_bot, "edit_message_with_retry", fake_edit)
+    monkeypatch.setattr(inline_controller, "edit_message_with_retry", fake_edit)
     recorded = AsyncMock(return_value=True)
-    monkeypatch.setattr(telegram_bot, "record_chat_tokens_async", recorded)
+    monkeypatch.setattr(inline_controller, "record_chat_tokens_async", recorded)
 
     bot = _make_inline_bot(chunks=[("Hello", "not_finished"), ("Hello final answer", "3")])
     update = FakeInlineUpdate(FakeCallbackQuery(data="gpt:cache-key"))
@@ -2243,7 +2245,7 @@ async def _immediate_wrap(update, context, coroutine, chat_action="", is_inline=
 
 
 def _make_streaming_vision_bot(stream_chunks, monkeypatch, tmp_path):
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _immediate_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", _immediate_wrap)
     monkeypatch.setattr(
         telegram_bot,
         "make_usage_tracker",
@@ -2275,7 +2277,7 @@ def _non_busy_reply_calls(message):
 @pytest.mark.asyncio
 async def test_vision_streaming_delivers_final_answer_via_edit(monkeypatch, tmp_path):
     edit_message = AsyncMock()
-    monkeypatch.setattr(telegram_bot, "edit_message_with_retry", edit_message)
+    monkeypatch.setattr(media_controller, "edit_message_with_retry", edit_message)
 
     bot = _make_streaming_vision_bot(
         [("Hi", "not_finished"), ("Hi there", "6")], monkeypatch, tmp_path,
@@ -2323,7 +2325,7 @@ async def test_vision_streaming_final_edit_failure_falls_back_to_new_message(mon
         attempts.append(text)
         raise RuntimeError("edit down")
 
-    monkeypatch.setattr(telegram_bot, "edit_message_with_retry", fake_edit)
+    monkeypatch.setattr(media_controller, "edit_message_with_retry", fake_edit)
 
     bot = _make_streaming_vision_bot(
         [("Hi", "not_finished"), ("Hi final answer", "3")], monkeypatch, tmp_path,
@@ -2496,9 +2498,9 @@ async def test_vision_failed_delivery_warns_and_records_once(monkeypatch, tmp_pa
     async def failed(stream, **kwargs):
         await stream.aclose()
         return SimpleNamespace(direct_result=None, final_text='answer', total_tokens=7, delivered=False)
-    monkeypatch.setattr(telegram_bot, 'stream_to_telegram', failed)
+    monkeypatch.setattr(media_controller, 'stream_to_telegram', failed)
     recorded = AsyncMock()
-    monkeypatch.setattr(telegram_bot, 'record_vision_tokens_async', recorded)
+    monkeypatch.setattr(media_controller, 'record_vision_tokens_async', recorded)
     bot = _make_streaming_vision_bot([], monkeypatch, tmp_path)
     update, message = _make_vision_update()
     await bot.vision(update, _make_context())

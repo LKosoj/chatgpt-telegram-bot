@@ -22,7 +22,7 @@ from .i18n import localized_text
 from .conversation_state import _UNSET
 from .response_images import ResponseImages, prepare_image_answer, render_image_answer
 from .session_logger import get_trace
-from .utils import is_direct_result
+from .utils import is_direct_result, log_exception_shape
 
 logger = logging.getLogger(__name__)
 
@@ -350,7 +350,7 @@ class ChatRun:
         mode_prepared: bool = False,
         **kwargs: Any,
     ):
-        from .openai_helper import _STREAM_USAGE_ACCUMULATOR
+        from .llm.runtime_context import _STREAM_USAGE_ACCUMULATOR
 
         helper = self.helper
         state_key = helper._chat_state_key(chat_id)
@@ -392,15 +392,11 @@ class ChatRun:
                     mode_prepared=mode_prepared,
                     **kwargs,
                 )
-            except Exception as e:
-                self._pop_extra_tokens(helper, state_key)
+            except Exception:
                 store_fn = getattr(helper, "_tool_routing_store", None)
                 if callable(store_fn):
                     store_fn().pop(state_key, None)
-                logger.error("Error getting chat response error=%s", type(e).__name__)
-                _record_run_end_once("error")
-                yield f"Error: {str(e)}", "0"
-                return
+                raise
 
             state = helper._get_chat_states().peek(state_key)
             if session_id is None and state is not None and state.session_id is not _UNSET:
@@ -413,46 +409,40 @@ class ChatRun:
             token_accumulator: list[int] = []
             usage_accumulator: list[dict[str, int] | None] = []
             if helper.config["enable_functions"]:
-                try:
-                    allowed_plugins = (
-                        list(tool_routing.active_plugins)
-                        if tool_routing is not None
-                        else await helper.resolve_allowed_plugins(chat_id, session_id, user_id)
-                    )
-                    response, plugins_used = await helper._handle_function_call(
-                        chat_id,
-                        response,
-                        stream=True,
-                        allowed_plugins=allowed_plugins,
-                        user_id=user_id,
-                        request_context=request_context,
+                allowed_plugins = (
+                    list(tool_routing.active_plugins)
+                    if tool_routing is not None
+                    else await helper.resolve_allowed_plugins(chat_id, session_id, user_id)
+                )
+                response, plugins_used = await helper._handle_function_call(
+                    chat_id,
+                    response,
+                    stream=True,
+                    allowed_plugins=allowed_plugins,
+                    user_id=user_id,
+                    request_context=request_context,
+                    model_to_use=model_to_use,
+                    token_accumulator=token_accumulator,
+                    usage_accumulator=usage_accumulator,
+                    tool_routing=tool_routing,
+                )
+                if is_direct_result(response):
+                    persist_fn = getattr(helper, "persist_conversation_for_direct_result", None)
+                    if callable(persist_fn):
+                        await persist_fn(chat_id, session_id=session_id)
+                    tokens_used = self._finalize_stream_usage(
+                        helper,
+                        state_key=state_key,
+                        chat_id=chat_id,
                         model_to_use=model_to_use,
-                        token_accumulator=token_accumulator,
-                        usage_accumulator=usage_accumulator,
-                        tool_routing=tool_routing,
+                        extra_tokens=extra_tokens,
+                        stream_usage_state=stream_usage_state,
+                        stream_usage_split=None,
+                        plugins_used=plugins_used,
+                        is_direct=True,
                     )
-                    if is_direct_result(response):
-                        persist_fn = getattr(helper, "persist_conversation_for_direct_result", None)
-                        if callable(persist_fn):
-                            await persist_fn(chat_id, session_id=session_id)
-                        tokens_used = self._finalize_stream_usage(
-                            helper,
-                            state_key=state_key,
-                            chat_id=chat_id,
-                            model_to_use=model_to_use,
-                            extra_tokens=extra_tokens,
-                            stream_usage_state=stream_usage_state,
-                            stream_usage_split=None,
-                            plugins_used=plugins_used,
-                            is_direct=True,
-                        )
-                        _record_run_end_once("direct_result")
-                        yield response, tokens_used
-                        return
-                except Exception as e:
-                    logger.error("Error in function call error=%s", type(e).__name__)
-                    _record_run_end_once("error")
-                    yield f"Error in function call: {str(e)}", "0"
+                    _record_run_end_once("direct_result")
+                    yield response, tokens_used
                     return
 
             answer = ""
@@ -497,15 +487,13 @@ class ChatRun:
             except Exception as e:
                 logger.error("Error processing response stream error=%s", type(e).__name__)
                 answer += images.feed(think_filter.flush()) + images.finish()
-                tokens_used = (
-                    extra_tokens + helper._estimate_stream_tokens(chat_id, answer, model_to_use)
-                    if answer
-                    else None
-                )
                 self._set_usage_split(helper, state_key, None)
+                if not answer:
+                    raise
+                tokens_used = extra_tokens + helper._estimate_stream_tokens(chat_id, answer, model_to_use)
                 _record_run_end_once("error")
                 notice = localized_text("stream_interrupted", helper.config.get("bot_language", "en"))
-                yield (answer + "\n\n" + notice if answer else notice), str(tokens_used or 0)
+                yield answer + "\n\n" + notice, str(tokens_used)
                 return
             finally:
                 close_stream = getattr(response, "aclose", None)
@@ -553,11 +541,12 @@ class ChatRun:
 
         except Exception as e:
             self._pop_extra_tokens(helper, helper._chat_state_key(chat_id))
-            logger.error("Error in chat response stream error=%s", type(e).__name__)
+            logger.error("Error in chat response stream error=%s", log_exception_shape(e))
             if run_end_recorded:
                 return
             _record_run_end_once("error")
-            yield f"Error generating response: {str(e)}", "0"
+            # Ошибку показывает вызывающий код: текст, отданный как ответ, попал бы в память
+            raise
         finally:
             if response is not None and not response_closed:
                 close_stream = getattr(response, "aclose", None)

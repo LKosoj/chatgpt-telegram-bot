@@ -5,12 +5,13 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from bot import openai_tool_handler, telegram_bot
+from bot import openai_tool_handler
 from bot.i18n import localized_text
 from bot.openai_helper import OpenAIHelper
 from bot.request_context import RequestContext
 from bot.steering import SteeringMessage, SteeringQueue
 from bot.telegram_bot import ChatGPTTelegramBot
+from bot.telegram import media_controller
 
 
 @pytest.fixture(autouse=True)
@@ -703,7 +704,7 @@ async def test_transcribe_flushes_steering_to_buffer_after_lock_release(monkeypa
             message_timestamp=2000.0,
         )
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", fake_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", fake_wrap)
 
     voice_msg = FakeMessage(
         chat_id=1234,
@@ -748,7 +749,7 @@ async def test_vision_flushes_steering_to_buffer_after_lock_release(monkeypatch)
             message_timestamp=2000.0,
         )
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", fake_wrap)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", fake_wrap)
 
     photo_msg = FakeMessage(
         chat_id=1234,
@@ -2148,7 +2149,7 @@ async def test_side_task_files_are_delivered_as_session_files_and_referenced_in_
         return []
 
     send = AsyncMock(side_effect=fake_send)
-    monkeypatch.setattr("bot.telegram_bot.send_agent_response", send)
+    monkeypatch.setattr("bot.telegram.side_controller.send_agent_response", send)
     bot._is_message_processing_locked = MagicMock(return_value=True)
     bot.message_buffer[1234] = {"messages": [], "processing": True, "timer": None}
     t_msg = FakeMessage(chat_id=1234, user_id=42, message_id=101, text="сделай отчёт сабагентом")

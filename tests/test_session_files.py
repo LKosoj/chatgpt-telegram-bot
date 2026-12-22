@@ -579,7 +579,7 @@ async def test_vision_request_path_injects_session_files_catalog(tmp_path, monke
     helper._create_chat_response_completion = _fake_chat_completion
     helper.check_chat_request_budget = lambda _m, _t, _model, max_t: max_t
 
-    await helper._OpenAIHelper__common_get_chat_response_vision(
+    await helper._common_get_chat_response_vision(
         chat_id=200,
         content=[{"type": "text", "text": "Compare with spec"}],
         user_id=200,

@@ -15,6 +15,7 @@ from bot.openai_helper import OpenAIHelper
 from bot.plugins.stable_diffusion import StableDiffusionPlugin
 from bot.session_files import session_file_path
 from bot.telegram_bot import ChatGPTTelegramBot
+from bot.telegram import media_controller
 from bot.utils import cleanup_intermediate_files
 
 
@@ -424,8 +425,8 @@ async def test_image_command_registers_session_file_and_records_history(isolated
     async def immediate_wrap(update, context, coroutine, chat_action="", is_inline=False):
         return await coroutine()
 
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_wrap)
-    monkeypatch.setattr(telegram_bot, "record_image_request_async", AsyncMock())
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_wrap)
+    monkeypatch.setattr(media_controller, "record_image_request_async", AsyncMock())
 
     gen_file = tmp_path / "cmd_gen.png"
     gen_file.write_bytes(b"\x89PNG\r\n\x1a\ncmd-image")

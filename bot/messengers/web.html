@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Бот</title>
+<style nonce="__NONCE__">
+:root { color-scheme: light dark; --bg: light-dark(#f4f5f2, #171a19); --card: light-dark(#fff, #222725);
+  --mine: light-dark(#d9ebe2, #274238); --text: light-dark(#1b211e, #e6ebe8); --muted: light-dark(#5d6963, #9aa8a1);
+  --line: light-dark(#d5dbd7, #38413d); --accent: light-dark(#17684a, #6cc7a0); --on-accent: light-dark(#fff, #10201a); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--text);
+  font: 16px/1.5 system-ui, sans-serif; }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--card); border-radius: 8px; padding: 8px 12px; }
+button:hover { border-color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+#login { margin: auto; width: min(320px, 90vw); display: grid; gap: 12px; }
+#login input { padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
+#chat { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#list { flex: 1; overflow-y: auto; padding: 16px max(16px, calc((100vw - 820px) / 2)); display: flex;
+  flex-direction: column; gap: 10px; }
+#empty { margin: auto; color: var(--muted); text-align: center; }
+.msg { max-width: 88%; padding: 10px 14px; border-radius: 12px; background: var(--card); align-self: flex-start;
+  overflow-wrap: anywhere; }
+.msg.user { background: var(--mine); align-self: flex-end; }
+.plain { white-space: pre-wrap; }
+.body > :first-child, .body > div > :first-child { margin-top: 0; }
+.body > :last-child, .body > div > :last-child { margin-bottom: 0; }
+.body pre { overflow-x: auto; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); }
+.body code { font: 14px/1.45 ui-monospace, monospace; }
+.body table { display: block; overflow-x: auto; border-collapse: collapse; }
+.body td, .body th { border: 1px solid var(--line); padding: 4px 8px; }
+.body blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--line); color: var(--muted); }
+a { color: var(--accent); }
+.msg img { display: block; max-width: 100%; max-height: 420px; border-radius: 8px; margin-bottom: 6px; }
+.row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.row > * { flex: 1 1 auto; text-align: center; }
+.row a { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; text-decoration: none; }
+#status { height: 24px; color: var(--muted); font-size: 14px; }
+#status, #commands, #composer { width: min(820px, 100%); margin: 0 auto; padding-inline: 16px; }
+#commands { max-height: 40vh; overflow-y: auto; display: grid; gap: 4px; padding-block: 8px; }
+#commands button { text-align: left; }
+#commands span { color: var(--muted); margin-left: 8px; }
+#composer { display: flex; gap: 8px; align-items: flex-end; padding-bottom: 14px; }
+#composer textarea { flex: 1; min-width: 0; resize: none; max-height: 200px; padding: 8px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--card); }
+@media (max-width: 520px) { #composer { flex-wrap: wrap; } #composer textarea { flex-basis: 100%; } }
+</style>
+</head>
+<body>
+<form id="login" hidden>
+  <label for="password">Пароль</label>
+  <input id="password" name="password" type="password" autocomplete="current-password" required>
+  <button class="primary">Войти</button>
+  <div id="login-error" role="alert"></div>
+</form>
+<main id="chat" hidden>
+  <div id="list" aria-live="polite"><div id="empty">Напишите сообщение или прикрепите файл.</div></div>
+  <div id="status" role="status"></div>
+  <div id="commands" hidden></div>
+  <form id="composer">
+    <textarea id="text" rows="1" placeholder="Сообщение" aria-label="Сообщение"></textarea>
+    <input id="file" type="file" hidden>
+    <button type="button" id="attach">Файл</button>
+    <button type="button" id="menu" aria-expanded="false" aria-controls="commands">Команды</button>
+    <button class="primary" id="submit">Отправить</button>
+  </form>
+</main>
+<script nonce="__NONCE__">
+const $ = id => document.getElementById(id);
+const nodes = new Map();
+let version = 0, typing = false, polling = false, notice = '', noticeTimer;
+
+function showLogin(on) { $('login').hidden = !on; $('chat').hidden = on; (on ? $('password') : $('text')).focus(); }
+
+async function post(url, fields) {
+  const body = new FormData();
+  for (const [key, value] of Object.entries(fields)) body.append(key, value);
+  const answer = await fetch(url, {method: 'POST', body, headers: {'X-Bot-Web': '1'}});
+  if (answer.status === 401 && url !== '/api/login') showLogin(true);
+  return answer;
+}
+
+function status() { $('status').textContent = notice || (typing ? 'Бот печатает…' : ''); }
+function showNotice(text) {
+  notice = text; status(); clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { notice = ''; status(); }, 6000);
+}
+
+function render(item) {
+  if (item.role === 'notice') { if (Date.now() / 1000 - item.time < 10) showNotice(item.text); return; }
+  const old = nodes.get(item.key);
+  if (item.deleted) { old?.remove(); nodes.delete(item.key); return; }
+  const node = document.createElement('div');
+  node.className = 'msg ' + item.role;
+  node.order = item.key === 'draft' ? Infinity : item.id;
+  if (item.file) {
+    const link = document.createElement('a');
+    link.href = item.file.url;
+    if (item.file.image) {
+      const image = document.createElement('img');
+      image.src = item.file.url; image.alt = item.file.name; link.target = '_blank'; link.append(image);
+    } else { link.download = item.file.name; link.textContent = '📎 ' + item.file.name; }
+    node.append(link);
+  }
+  const body = document.createElement('div');
+  // html уже очищен на сервере, а CSP запрещает чужие скрипты
+  if (item.html) { body.className = 'body'; body.innerHTML = item.html; } else { body.className = 'plain'; body.textContent = item.text; }
+  body.querySelectorAll('a').forEach(a => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  node.append(body);
+  for (const row of item.buttons || []) {
+    const line = document.createElement('div'); line.className = 'row';
+    for (const button of row) {
+      const el = document.createElement(button.url ? 'a' : 'button');
+      el.textContent = button.text;
+      if (button.url) { if (/^https?:/i.test(button.url)) el.href = button.url; el.target = '_blank'; el.rel = 'noopener noreferrer'; }
+      else el.onclick = () => post('/api/button', {message_id: item.id, data: button.data}).catch(() => showNotice('Нет связи с ботом'));
+      line.append(el);
+    }
+    node.append(line);
+  }
+  nodes.set(item.key, node);
+  if (old) { old.replaceWith(node); return; }
+  const next = [...$('list').querySelectorAll('.msg')].find(other => other.order > node.order);
+  $('list').insertBefore(node, next || null);
+}
+
+let shownCommands = '';
+function renderCommands(commands) {
+  if (shownCommands === JSON.stringify(commands)) return;
+  shownCommands = JSON.stringify(commands);
+  $('commands').replaceChildren(...commands.map(([name, description]) => {
+    const button = document.createElement('button'), hint = document.createElement('span');
+    button.type = 'button'; button.textContent = '/' + name; hint.textContent = description; button.append(hint);
+    button.onclick = () => { toggleMenu(false); send('/' + name); };
+    return button;
+  }));
+}
+function toggleMenu(open) { $('commands').hidden = !open; $('menu').setAttribute('aria-expanded', open); }
+
+async function poll() {
+  if (polling) return;
+  polling = true;
+  try {
+    for (;;) {
+      let answer;
+      try { answer = await fetch(`/api/feed?since=${version}&typing=${typing ? 1 : 0}`); if (answer.status >= 500) throw 0; }
+      catch { showNotice('Нет связи с ботом, пробую снова…'); await new Promise(done => setTimeout(done, 3000)); continue; }
+      if (answer.status === 401) { showLogin(true); return; }
+      const data = await answer.json(), list = $('list');
+      if (!version) { showLogin(false); }
+      const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+      data.items.forEach(render);
+      version = data.version; typing = data.typing;
+      renderCommands(data.commands);
+      $('empty').hidden = nodes.size > 0;
+      if (data.items.length && atBottom) list.scrollTop = list.scrollHeight;
+      status();
+    }
+  } finally { polling = false; }
+}
+
+async function send(text, file) {
+  let answer;
+  try { answer = await post('/api/message', file ? {text, file} : {text}); } catch { }
+  if (answer?.ok) { $('list').scrollTop = $('list').scrollHeight; return true; }
+  showNotice(answer?.status === 413 ? 'Файл больше 50 МБ' : 'Не отправлено, попробуйте ещё раз');
+  return false;
+}
+
+$('login').onsubmit = async event => {
+  event.preventDefault();
+  let ok = false;
+  try { ok = (await post('/api/login', {password: $('password').value})).ok; } catch { }
+  $('login-error').textContent = ok ? '' : 'Не удалось войти. Проверьте пароль.';
+  if (ok) { $('password').value = ''; version = 0; nodes.forEach(node => node.remove()); nodes.clear(); poll(); }
+};
+$('composer').onsubmit = async event => {
+  event.preventDefault();
+  const text = $('text').value.trim(), file = $('file').files[0];
+  if (!text && !file) return;
+  $('submit').disabled = true;
+  if (await send(text, file)) { $('text').value = ''; $('file').value = ''; $('file').onchange(); grow(); }
+  $('submit').disabled = false; $('text').focus();
+};
+function grow() { $('text').style.height = 'auto'; $('text').style.height = $('text').scrollHeight + 2 + 'px'; }
+$('text').oninput = grow;
+$('text').onkeydown = event => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); $('composer').requestSubmit(); }
+};
+$('attach').onclick = () => $('file').click();
+$('file').onchange = () => { $('attach').textContent = $('file').files[0]?.name.slice(0, 24) || 'Файл'; };
+$('menu').onclick = () => toggleMenu($('commands').hidden);
+poll();
+</script>
+</body>
+</html>

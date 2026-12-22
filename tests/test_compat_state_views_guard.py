@@ -1,5 +1,5 @@
 """T11 review Round 1 WARNING follow-up: pins the current count of accesses to the
-ten compat-view properties (bot/openai_helper.py:2932-3020 -- conversations,
+ten compat-view properties (bot/llm/history_state.py -- conversations,
 loaded_conversation_sessions, last_updated, _chat_request_models,
 _chat_request_usage_split, _chat_request_extra_tokens, _gate_fired,
 _last_summary_at, last_image_file_ids, _per_chat_locks; each a _FieldView over
@@ -35,7 +35,7 @@ from typing import Dict, Tuple
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The ten compat-view properties defined in bot/openai_helper.py:2932-3020.
+# The ten compat-view properties defined in bot/llm/history_state.py.
 COMPAT_VIEW_NAMES = {
     "conversations",
     "loaded_conversation_sessions",
@@ -93,6 +93,10 @@ def _count_accesses(path: Path, receiver: str) -> Counter:
 
 def _check(rel_path: str, receiver: str) -> list[str]:
     counts = _count_accesses(REPO_ROOT / rel_path, receiver)
+    if rel_path == "bot/openai_helper.py":
+        # Части OpenAIHelper, вынесенные в bot/llm/, считаются вместе с ним.
+        for part in sorted((REPO_ROOT / "bot" / "llm").glob("*.py")):
+            counts += _count_accesses(part, receiver)
     failures = []
     for attr, actual in counts.items():
         allowed = ALLOWED.get((rel_path, attr), 0)

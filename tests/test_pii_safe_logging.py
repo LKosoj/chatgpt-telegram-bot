@@ -107,6 +107,8 @@ def test_touched_runtime_logs_do_not_use_raw_exception_logging_patterns():
         root / "bot" / "openai_tool_handler.py",
         root / "bot" / "tool_loop_policies.py",
         root / "bot" / "telegram_bot.py",
+        *(root / "bot" / "telegram" / f"{name}_controller.py" for name in ("inline", "media", "side", "turns")),
+        *sorted((root / "bot" / "llm").glob("*.py")),
     ]
 
     for path in sources:

@@ -8,9 +8,11 @@ import json
 import os
 import sys
 import threading
+import httpx
 import pytest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from telegram.error import TimedOut
 
 # Гарантируем, что корень проекта в sys.path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -839,3 +841,30 @@ async def test_reminder_utc_ignores_current_seconds(tmp_path, reminders_db, freq
     assert "error" not in result
     rows = await plugin.db_handle.fetch_all("SELECT fire_at_utc FROM reminders WHERE owner_id = ?", ("42",))
     assert rows[0]["fire_at_utc"] == "2030-01-01T10:00:00"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cause, expected_sends", [
+    (httpx.ReadTimeout("no answer"), 1),
+    (httpx.ConnectTimeout("no connection"), 3),
+    (httpx.PoolTimeout("no free connection"), 3),
+])
+async def test_send_timeout_retries_only_when_request_was_not_sent(tmp_path, reminders_db, cause, expected_sends):
+    """ReadTimeout: запрос ушёл, Telegram не успел ответить — повтор продублировал бы сообщение."""
+    plugin = _make_plugin(tmp_path, reminders_db)
+    helper = FakeHelper()
+
+    async def send_message(chat_id, text, reply_to_message_id=None):
+        helper.sent.append((chat_id, text, reply_to_message_id))
+        raise TimedOut from cause
+
+    helper.send_message = send_message
+    past_utc = (datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=1)).isoformat()
+    await _insert_reminder(plugin.db_handle, id="r1", owner_id="1", target_chat_id="1", fire_at_utc=past_utc)
+
+    with patch.object(plugin, "t", return_value="notification"):
+        for _ in range(4):
+            await plugin.check_reminders(helper)
+
+    assert len(helper.sent) == expected_sends
+    assert await plugin.db_handle.fetch_all("SELECT id FROM reminders") == []

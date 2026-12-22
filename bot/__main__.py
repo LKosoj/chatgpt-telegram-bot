@@ -9,6 +9,7 @@ from .config import (
     _parse_numeric_list_env,  # noqa: F401
     first_model_env,  # noqa: F401
     load_runtime_config,
+    missing_required_env,
     parse_bool_env,  # noqa: F401
     parse_model_context_windows_env,  # noqa: F401
     parse_model_list_env,  # noqa: F401
@@ -36,8 +37,7 @@ def main():
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     # Check if the required environment variables are set
-    required_values = ['TELEGRAM_BOT_TOKEN', 'OPENAI_API_KEY']
-    missing_values = [value for value in required_values if os.environ.get(value) is None]
+    missing_values = missing_required_env(os.environ)
     if len(missing_values) > 0:
         logging.error(f'The following environment values are missing in your .env: {", ".join(missing_values)}')
         exit(1)

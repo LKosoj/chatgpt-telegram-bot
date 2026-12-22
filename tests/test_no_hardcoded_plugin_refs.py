@@ -32,6 +32,12 @@ CORE_FILES = (
     REPO_ROOT / "bot" / "tool_loop_policies.py",
     REPO_ROOT / "bot" / "database.py",
     REPO_ROOT / "bot" / "skill_script_routing.py",
+    # Части telegram_bot.py и openai_helper.py, вынесенные в отдельные модули.
+    REPO_ROOT / "bot" / "telegram" / "inline_controller.py",
+    REPO_ROOT / "bot" / "telegram" / "media_controller.py",
+    REPO_ROOT / "bot" / "telegram" / "side_controller.py",
+    REPO_ROOT / "bot" / "telegram" / "turns_controller.py",
+    *sorted((REPO_ROOT / "bot" / "llm").glob("*.py")),
 )
 PLUGIN_IDS = (
     "reminders",
@@ -44,9 +50,12 @@ PLUGIN_IDS = (
 # plugin id ("name" or 'name'). Bump or lower deliberately.
 ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
     ("bot/telegram_bot.py", "agent_tools"): (
-        5,
-        "UI: live busy-status plan reader via generic get_plugin('agent_tools') and related log/doc text (3) "
-        "+ settings menu reader (has_plugin + get_plugin) for skills submenu (2).",
+        2,
+        "UI: settings menu reader (has_plugin + get_plugin) for skills submenu.",
+    ),
+    ("bot/telegram/turns_controller.py", "agent_tools"): (
+        3,
+        "UI: live busy-status plan reader via generic get_plugin('agent_tools') and related log/doc text.",
     ),
     ("bot/tool_loop_policies.py", "agent_tools"): (
         5,

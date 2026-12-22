@@ -24,10 +24,13 @@ from .session_files import (
 )
 from .tool_result import direct_result_payload, json_dict
 from .utils import (
+    artifact_caption_kwargs,
     cleanup_intermediate_files,
     compute_scope_key,
     is_direct_result,
+    is_unreachable_optional_photo,
     render_markdown_message_entities,
+    send_artifact,
     split_into_chunks,
 )
 
@@ -212,7 +215,10 @@ async def _send_direct_payload(
                     sent.extend(artifact_sent)
                     if delivery_outcomes is not None:
                         delivery_outcomes.append(bool(artifact_sent))
-                except Exception:
+                except Exception as exc:
+                    if is_unreachable_optional_photo(artifact, exc):
+                        logger.warning("Telegram could not fetch optional photo, skipping it")
+                        continue
                     if delivery_outcomes is None:
                         raise
                     logger.exception("Failed to deliver artifact")
@@ -260,9 +266,7 @@ async def _send_direct_payload(
         common["allow_sending_without_reply"] = True
     if message_thread_id:
         common["message_thread_id"] = message_thread_id
-    caption = payload.get("caption")
-    if caption:
-        common["caption"] = str(caption)
+    common.update(artifact_caption_kwargs(payload))
 
     value = (
         payload.get("value")
@@ -306,24 +310,14 @@ async def _send_direct_payload(
                 parse_mode=None,
             )
             return sent
-        with open(path, "rb") as fh:
-            if kind == "photo":
-                sent.append(await bot.send_photo(**common, photo=fh))
-            elif kind == "gif":
-                sent.append(await bot.send_animation(**common, animation=fh))
-            else:
-                sent.append(await bot.send_document(**common, document=fh))
+        sent.append(await send_artifact(kind, path, from_path=True, target=bot, prefix="send", **common))
         cleanup_payload = dict(payload)
         cleanup_payload["value"] = path
         cleanup_intermediate_files({"direct_result": cleanup_payload}, storage_root=storage_root)
         return sent
 
-    if kind == "photo":
-        sent.append(await bot.send_photo(**common, photo=value))
-    elif kind == "gif":
-        sent.append(await bot.send_animation(**common, animation=value))
-    elif kind == "file":
-        sent.append(await bot.send_document(**common, document=value))
+    if kind in {"file", "photo", "gif"}:
+        sent.append(await send_artifact(kind, value, from_path=False, target=bot, prefix="send", **common))
     else:
         sent.extend(await send_text_chunks(
             bot,

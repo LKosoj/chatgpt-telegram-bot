@@ -107,8 +107,9 @@ async def test_all_three_call_sites_agree_via_shared_builder(monkeypatch):
     import inspect
 
     from bot import telegram_bot
+    from bot.telegram import media_controller, turns_controller
 
-    source = inspect.getsource(telegram_bot)
+    source = "".join(inspect.getsource(module) for module in (telegram_bot, media_controller, turns_controller))
     assert source.count("BusyStatusMessage(") == 1
     assert source.count("self._build_busy_status(") == 3
 

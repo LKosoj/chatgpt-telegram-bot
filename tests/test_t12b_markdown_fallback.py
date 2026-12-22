@@ -186,6 +186,8 @@ def test_no_duplicate_markdown_or_plain_inline_send_remains():
     through it rather than re-duplicating the inline send/retry logic."""
     import inspect
 
-    source = inspect.getsource(telegram_bot)
+    from bot.telegram import media_controller
+
+    source = inspect.getsource(telegram_bot) + inspect.getsource(media_controller)
     assert source.count("def _send_markdown_or_plain(") == 1
     assert source.count("self._send_markdown_or_plain(") == 1

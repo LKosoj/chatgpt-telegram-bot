@@ -4,6 +4,7 @@ import logging
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import types
 import uuid
@@ -518,6 +519,26 @@ async def test_get_background_tasks_and_ttl_cleanup(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_cleanup_stale_files_keeps_bot_files_in_data_root(tmp_path, monkeypatch):
+    """BOT_DATA_DIR общий: в Docker там же лежат база и JSON других плагинов."""
+    monkeypatch.setenv("BOT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("BOT_OUTPUT_DIR", str(tmp_path / "output"))
+    monkeypatch.setenv("BOT_PLOTS_DIR", str(tmp_path / "plots"))
+    plugin = CodeInterpreterPlugin()
+    old_mtime = time.time() - plugin.artifact_ttl_seconds - 3600
+
+    bot_files = [tmp_path / "user_data.db", tmp_path / "mcp_servers.json"]
+    own_file = plugin._data_dir() / "upload_session.csv"
+    for path in (*bot_files, own_file):
+        path.write_text("x", encoding="utf-8")
+        os.utime(path, (old_mtime, old_mtime))
+
+    assert await plugin._cleanup_stale_files() == 1
+    assert all(path.exists() for path in bot_files)
+    assert not own_file.exists()
+
+
+@pytest.mark.asyncio
 async def test_execute_code_moves_generated_png_plots_to_plots_dir(tmp_path):
     plugin = _plugin(tmp_path)
     png_bytes = b"\x89PNG\r\n\x1a\nfake-png-content"
@@ -709,10 +730,13 @@ async def test_sandbox_hides_host_files_and_limits_writes(tmp_path):
         "}))\n"
     )
     out, _ = await _run_json(_plugin(tmp_path), code)
+    # Если .venv лежит под /srv, bwrap создаёт внутри песочницы свой /srv (tmpfs) как точку монтирования
+    venv_in_srv = sys.prefix.startswith("/srv/")
     assert out == {
-        "secret": False, "agents": False, "usr": False, "srv": False,
-        "root_has_srv": False, "plots": True, "cwd": True,
+        "secret": False, "agents": False, "usr": False, "srv": venv_in_srv,
+        "root_has_srv": venv_in_srv, "plots": True, "cwd": True,
     }
+    assert not os.path.exists("/srv/x")
 
 
 @requires_bwrap

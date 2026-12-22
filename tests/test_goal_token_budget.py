@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot.context_compaction import encoding_for_model_or_default
-from bot.openai_helper import OpenAIHelper, _TURN_STATS, _USAGE_CONTEXT
+from bot.llm.runtime_context import _TURN_STATS, _USAGE_CONTEXT
+from bot.openai_helper import OpenAIHelper
 from bot.request_context import GoalTokenBudgetExceeded
 
 

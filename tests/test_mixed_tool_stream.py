@@ -179,7 +179,7 @@ async def test_stream_strips_think_tags_and_emits_completed_run_end():
     assert _run_end_reasons(slog) == ["completed"]
 
 
-async def test_stream_think_only_response_yields_error_and_emits_single_error_run_end():
+async def test_stream_think_only_response_raises_and_emits_single_error_run_end():
     from bot.chat_response_utils import EMPTY_MODEL_RESPONSE_ERROR
     from bot.session_logger import clear_trace, set_trace
 
@@ -193,13 +193,11 @@ async def test_stream_think_only_response_yields_error_and_emits_single_error_ru
 
     token = set_trace(1, "s-stream-think-only", "t-stream-think-only")
     try:
-        output = [item async for item in helper.get_chat_response_stream(1, "hi", user_id=1)]
+        with pytest.raises(ValueError, match=EMPTY_MODEL_RESPONSE_ERROR):
+            _ = [item async for item in helper.get_chat_response_stream(1, "hi", user_id=1)]
     finally:
         clear_trace(token)
 
-    assert len(output) == 1
-    assert EMPTY_MODEL_RESPONSE_ERROR in output[0][0]
-    assert output[0][1] == "0"
     assert _run_end_reasons(slog) == ["error"]
 
 
@@ -228,7 +226,7 @@ async def test_stream_direct_result_emits_direct_result_run_end():
 
 async def test_interpret_images_emits_run_end_for_completed_direct_and_error(monkeypatch):
     from types import SimpleNamespace
-    import bot.openai_helper as oh_mod
+    import bot.llm.media_vision as oh_mod
     from bot.session_logger import clear_trace, set_trace
 
     monkeypatch.setattr(
@@ -286,7 +284,7 @@ async def test_interpret_images_emits_run_end_for_completed_direct_and_error(mon
 
 
 async def test_interpret_image_stream_strips_think_and_emits_run_end(monkeypatch):
-    import bot.openai_helper as oh_mod
+    import bot.llm.media_vision as oh_mod
     from bot.chat_response_utils import EMPTY_MODEL_RESPONSE_ERROR
     from bot.session_logger import clear_trace, set_trace
 
@@ -436,7 +434,7 @@ async def test_stream_aclose_raising_after_direct_result_does_not_double_emit_ru
 
 @pytest.mark.parametrize('partial', ['', 'visible'])
 async def test_vision_stream_interruption_reports_notice(monkeypatch, partial):
-    import bot.openai_helper as oh_mod
+    import bot.llm.media_vision as oh_mod
     from bot.i18n import localized_text
 
     monkeypatch.setattr(oh_mod, 'encode_image', lambda _: 'data:image/png;base64,AA==')
@@ -451,7 +449,7 @@ async def test_vision_stream_interruption_reports_notice(monkeypatch, partial):
     async def response(*args, **kwargs):
         return broken()
 
-    monkeypatch.setattr(helper, '_OpenAIHelper__common_get_chat_response_vision', response)
+    monkeypatch.setattr(helper, '_common_get_chat_response_vision', response)
     chunks = [item async for item in helper.interpret_image_stream(1, b'img', prompt='describe', user_id=1)]
     assert chunks[-1][0] == (partial + '\n\n' if partial else '') + localized_text('stream_interrupted', helper.config.get('bot_language', 'en'))
     assert chunks[-1][1] != 'not_finished'

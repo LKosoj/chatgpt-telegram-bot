@@ -43,7 +43,7 @@ _tenacity.wait_fixed = lambda *args, **kwargs: None
 _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
-from bot import telegram_bot  # noqa: E402
+from bot.telegram import media_controller  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
 from tests.fakes import FakeEncoding  # noqa: E402
 
@@ -154,11 +154,11 @@ async def test_transcribe_records_audio_duration_after_conversion(tmp_path, monk
         await coroutine()
 
     monkeypatch.chdir(tmp_path)
-    fake_module = tmp_path / "fake_bot" / "telegram_bot.py"
-    fake_module.parent.mkdir()
-    monkeypatch.setattr(telegram_bot, "__file__", str(fake_module))
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
-    monkeypatch.setattr(telegram_bot, "AudioSegment", FakeAudioSegment)
+    fake_module = tmp_path / "fake_bot" / "telegram" / "media_controller.py"
+    fake_module.parent.mkdir(parents=True)
+    monkeypatch.setattr(media_controller, "__file__", str(fake_module))
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_indicator)
+    monkeypatch.setattr(media_controller, "AudioSegment", FakeAudioSegment)
 
     bot = _make_bot(tmp_path)
     update = FakeUpdate()
@@ -168,7 +168,7 @@ async def test_transcribe_records_audio_duration_after_conversion(tmp_path, monk
     assert bot.usage[42].transcription_seconds == [61]
     bot.openai.transcribe.assert_awaited_once()
     update.message.reply_text.assert_awaited_once()
-    assert list((fake_module.parent / "temp").iterdir()) == []
+    assert list((fake_module.parent.parent / "temp").iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -177,17 +177,17 @@ async def test_transcribe_model_failure_logs_provider_text(tmp_path, monkeypatch
         await coroutine()
 
     monkeypatch.chdir(tmp_path)
-    fake_module = tmp_path / "fake_bot" / "telegram_bot.py"
-    fake_module.parent.mkdir()
-    monkeypatch.setattr(telegram_bot, "__file__", str(fake_module))
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", immediate_indicator)
-    monkeypatch.setattr(telegram_bot, "AudioSegment", FakeAudioSegment)
+    fake_module = tmp_path / "fake_bot" / "telegram" / "media_controller.py"
+    fake_module.parent.mkdir(parents=True)
+    monkeypatch.setattr(media_controller, "__file__", str(fake_module))
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", immediate_indicator)
+    monkeypatch.setattr(media_controller, "AudioSegment", FakeAudioSegment)
 
     bot = _make_bot(tmp_path)
     bot.openai.transcribe = AsyncMock(side_effect=RuntimeError("secret provider transcript text"))
     update = FakeUpdate()
 
-    caplog.set_level(logging.INFO, logger="bot.telegram_bot")
+    caplog.set_level(logging.INFO, logger="bot.telegram.media_controller")
     await bot.transcribe(update, SimpleNamespace())
 
     update.message.reply_text.assert_awaited_once()

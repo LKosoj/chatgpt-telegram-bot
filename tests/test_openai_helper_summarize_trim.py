@@ -861,7 +861,7 @@ async def test_vision_history_ignores_tool_messages_for_max_history_size():
     assert len(history) == 23
     helper = _make_chat_response_helper(history, max_history_size=15)
 
-    await helper._OpenAIHelper__common_get_chat_response_vision(
+    await helper._common_get_chat_response_vision(
         chat_id=1,
         content=[{"type": "text", "text": "describe this"}],
         user_id=1,

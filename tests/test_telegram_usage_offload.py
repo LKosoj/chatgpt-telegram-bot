@@ -53,9 +53,9 @@ _tenacity.wait_fixed = lambda *args, **kwargs: None
 _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
-from bot import telegram_bot  # noqa: E402
 from bot import usage_tracker  # noqa: E402
 from bot.telegram_bot import ChatGPTTelegramBot  # noqa: E402
+from bot.telegram import media_controller  # noqa: E402
 from bot.usage_tracker import UsageTracker  # noqa: E402
 
 for _module_name in _INSERTED_MODULES:
@@ -177,7 +177,7 @@ async def test_check_allowed_and_within_budget_routes_get_current_cost_through_t
 async def test_image_generation_routes_add_image_request_through_to_thread(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(usage_tracker.asyncio, "to_thread", _fake_to_thread_factory(calls))
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", _immediate_indicator)
 
     bot = _make_bot(tmp_path)
     bot.openai = SimpleNamespace(
@@ -196,7 +196,7 @@ async def test_image_generation_routes_add_image_request_through_to_thread(tmp_p
 async def test_tts_generation_routes_add_tts_request_through_to_thread(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(usage_tracker.asyncio, "to_thread", _fake_to_thread_factory(calls))
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", _immediate_indicator)
 
     bot = _make_bot(tmp_path)
     speech_file = SimpleNamespace(close=lambda: None)
@@ -238,12 +238,12 @@ class _FakeAudioSegment:
 async def test_transcribe_routes_add_transcription_seconds_through_to_thread(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(usage_tracker.asyncio, "to_thread", _fake_to_thread_factory(calls))
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _immediate_indicator)
-    monkeypatch.setattr(telegram_bot, "AudioSegment", _FakeAudioSegment)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", _immediate_indicator)
+    monkeypatch.setattr(media_controller, "AudioSegment", _FakeAudioSegment)
     monkeypatch.chdir(tmp_path)
-    fake_module = tmp_path / "fake_bot" / "telegram_bot.py"
-    fake_module.parent.mkdir()
-    monkeypatch.setattr(telegram_bot, "__file__", str(fake_module))
+    fake_module = tmp_path / "fake_bot" / "telegram" / "media_controller.py"
+    fake_module.parent.mkdir(parents=True)
+    monkeypatch.setattr(media_controller, "__file__", str(fake_module))
 
     bot = _make_bot(tmp_path)
     message = FakeMessage()
@@ -264,7 +264,7 @@ async def test_transcribe_routes_add_transcription_seconds_through_to_thread(tmp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["image", "tts"])
 async def test_media_cost_recorded_when_delivery_fails(tmp_path, monkeypatch, kind):
-    monkeypatch.setattr(telegram_bot, "wrap_with_indicator", _immediate_indicator)
+    monkeypatch.setattr(media_controller, "wrap_with_indicator", _immediate_indicator)
     bot = _make_bot(tmp_path)
     message = FakeMessage(text="test")
     if kind == "image":

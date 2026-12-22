@@ -9,8 +9,9 @@ from typing import Dict, Any, List
 from .plugin import Plugin
 from .background import BackgroundTask
 from .hooks import DashboardTaskItem
+import httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
-from telegram.error import TelegramError
+from telegram.error import TelegramError, TimedOut
 from telegram.ext import ContextTypes
 
 # Lease window for a claimed-but-not-yet-delivered reminder. Short on purpose:
@@ -584,7 +585,16 @@ class RemindersPlugin(Plugin):
             try:
                 reminder_for_send = dict(reminder)
                 reminder_for_send["user_id"] = reminder["owner_id"]
-                await self.send_reminder(reminder_for_send, helper)
+                try:
+                    await self.send_reminder(reminder_for_send, helper)
+                except TimedOut as exc:
+                    # Запрос ушёл, не дождались только ответа: сообщение почти наверняка
+                    # доставлено, и повтор прислал бы его ещё раз
+                    if not isinstance(exc.__cause__, httpx.ReadTimeout):
+                        raise
+                    logging.warning(
+                        "Reminders: no reply from Telegram for reminder %s, treating it as delivered", reminder_id,
+                    )
             except Exception as exc:
                 attempts = int(reminder.get("send_attempts") or 0) + 1
                 if attempts >= self._MAX_SEND_ATTEMPTS:

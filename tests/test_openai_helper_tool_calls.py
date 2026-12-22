@@ -45,12 +45,9 @@ _tenacity.wait_fixed = lambda *args, **kwargs: None
 _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
-from bot.openai_helper import (  # noqa: E402
-    EMPTY_MODEL_RESPONSE_ERROR,
-    INTERRUPTED_TOOL_RESULT_NOTICE,
-    OpenAIHelper,
-    default_max_tokens,
-)
+from bot.chat_response_utils import EMPTY_MODEL_RESPONSE_ERROR  # noqa: E402
+from bot.llm.history_state import INTERRUPTED_TOOL_RESULT_NOTICE  # noqa: E402
+from bot.openai_helper import OpenAIHelper, default_max_tokens  # noqa: E402
 from bot.ai_events import AIMessage, AIToolCall, AIUsage  # noqa: E402
 from bot.ai_provider import (  # noqa: E402
     AIProviderChoice,
@@ -519,7 +516,7 @@ def test_configured_model_context_window_overrides_default():
 
 def test_common_chat_response_methods_are_not_wrapped_in_method_level_retry():
     chat_source = inspect.getsource(OpenAIHelper._common_get_chat_response)
-    vision_source = inspect.getsource(OpenAIHelper._OpenAIHelper__common_get_chat_response_vision)
+    vision_source = inspect.getsource(OpenAIHelper._common_get_chat_response_vision)
 
     assert "@retry" not in chat_source
     assert "@retry" not in vision_source
@@ -825,7 +822,7 @@ async def test_vision_chat_response_rate_limit_wraps_user_facing_message():
     helper = _make_helper(DummyPluginManager({}), client=AlwaysRateLimitedClient())
 
     with pytest.raises(Exception) as exc_info:
-        await helper._OpenAIHelper__common_get_chat_response_vision(
+        await helper._common_get_chat_response_vision(
             chat_id=1,
             content=[{"type": "text", "text": "what is shown?"}],
             user_id=1,
@@ -846,7 +843,7 @@ async def test_vision_chat_response_bad_request_wraps_user_facing_message():
     helper = _make_helper(DummyPluginManager({}), client=AlwaysBadRequestClient())
 
     with pytest.raises(Exception) as exc_info:
-        await helper._OpenAIHelper__common_get_chat_response_vision(
+        await helper._common_get_chat_response_vision(
             chat_id=1,
             content=[{"type": "text", "text": "what is shown?"}],
             user_id=1,
@@ -866,7 +863,7 @@ async def test_get_chat_response_provider_failure_logs_debug_values(caplog):
 
     helper = _make_helper(DummyPluginManager({}), client=FailingClient())
 
-    caplog.set_level(logging.INFO, logger="bot.openai_helper")
+    caplog.set_level(logging.INFO, logger="bot")
     with pytest.raises(Exception, match="."):
         await helper.get_chat_response(
             chat_id=1,
@@ -1941,7 +1938,7 @@ async def test_tts_option_api_failures_log_provider_text(caplog):
     helper.client.models = types.SimpleNamespace(list=helper.client._list_models)
     helper.gateway_client = FailingVoiceGateway()
 
-    caplog.set_level(logging.WARNING, logger="bot.openai_helper")
+    caplog.set_level(logging.WARNING, logger="bot")
     assert await helper.get_available_tts_models() == []
     assert await helper.get_available_tts_voices("llmgateway/silero-tts") == []
 
@@ -2299,14 +2296,15 @@ async def test_streaming_empty_response_is_not_saved_as_assistant_turn():
     )
 
     chunks = []
-    async for content, _tokens in helper.get_chat_response_stream(
-        chat_id=1,
-        query="hello",
-        user_id=1,
-    ):
-        chunks.append(content)
+    with pytest.raises(ValueError, match=EMPTY_MODEL_RESPONSE_ERROR):
+        async for content, _tokens in helper.get_chat_response_stream(
+            chat_id=1,
+            query="hello",
+            user_id=1,
+        ):
+            chunks.append(content)
 
-    assert chunks == [f"Error generating response: {EMPTY_MODEL_RESPONSE_ERROR}"]
+    assert chunks == []
     assert not any(
         message.get("role") == "assistant" and message.get("content") == ""
         for message in helper.conversations[1]
@@ -2682,7 +2680,7 @@ async def test_invalid_tool_arguments_logs_debug_values_and_keeps_sanitized_sess
     ])
 
     caplog.set_level(logging.INFO, logger="bot.openai_tool_handler")
-    caplog.set_level(logging.INFO, logger="bot.openai_helper")
+    caplog.set_level(logging.INFO, logger="bot")
 
     token = set_trace(1, "session-debug", "turn-debug")
     try:
@@ -2746,7 +2744,7 @@ async def test_tool_arguments_and_response_are_visible_in_normal_logs(caplog):
     ])
 
     caplog.set_level(logging.INFO, logger="bot.openai_tool_handler")
-    caplog.set_level(logging.INFO, logger="bot.openai_helper")
+    caplog.set_level(logging.INFO, logger="bot")
 
     out, tools_used = await helper._handle_function_call(
         chat_id=1,

@@ -17,7 +17,8 @@ import pytest
 
 pytest.importorskip("tiktoken")
 
-from bot.openai_helper import INTERRUPTED_TOOL_RESULT_NOTICE, OpenAIHelper
+from bot.llm.history_state import INTERRUPTED_TOOL_RESULT_NOTICE
+from bot.openai_helper import OpenAIHelper
 
 
 def _make_helper() -> OpenAIHelper:

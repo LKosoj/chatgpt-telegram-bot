@@ -397,6 +397,7 @@ class TelegramConfig:
     """ChatGPTTelegramBot-specific configuration (merged with SharedConfig)."""
 
     token: str = ''
+    messenger: str = 'telegram'
     credits_api_url: str = DEFAULT_CREDITS_API_URL
     telegram_local_mode: bool = True
     telegram_base_url: str = DEFAULT_TELEGRAM_BASE_URL
@@ -450,6 +451,16 @@ class BotRuntimeConfig:
         return openai_dict, telegram_dict
 
 
+def messenger_name(env: Mapping[str, str]) -> str:
+    return (env.get('MESSENGER') or '').strip().lower() or 'telegram'
+
+
+def missing_required_env(env: Mapping[str, str]) -> list[str]:
+    # Токен Telegram не нужен, если вместо него подключён другой интерфейс
+    required = ['TELEGRAM_BOT_TOKEN'] if messenger_name(env) == 'telegram' else []
+    return [key for key in (*required, 'OPENAI_API_KEY') if env.get(key) is None]
+
+
 def load_runtime_config(
     env: Mapping[str, str] | None = None,
     *,
@@ -459,7 +470,7 @@ def load_runtime_config(
     """Parse and validate all runtime configuration from ``env`` (default ``os.environ``)."""
     source = _resolve_env(env)
 
-    missing = [key for key in ('TELEGRAM_BOT_TOKEN', 'OPENAI_API_KEY') if source.get(key) is None]
+    missing = missing_required_env(source)
     if missing:
         raise ValueError(f'Missing required environment variables: {", ".join(missing)}')
 
@@ -595,7 +606,8 @@ def load_runtime_config(
     telegram_base_url = validate_telegram_base_url(telegram_base_url)
 
     telegram_cfg = TelegramConfig(
-        token=source['TELEGRAM_BOT_TOKEN'],
+        token=source.get('TELEGRAM_BOT_TOKEN', ''),
+        messenger=messenger_name(source),
         credits_api_url=env_str('CREDITS_API_URL', '', env=source).strip() or DEFAULT_CREDITS_API_URL,
         telegram_local_mode=telegram_local_mode,
         telegram_base_url=telegram_base_url,

@@ -8,7 +8,7 @@ test scans for regressions: any future `self.openai._foo` / `helper._foo` / the
 explicit shared-state dict names, direct or via getattr(). If a new access is
 legitimate, add it to ALLOWED with a reason -- do not silently raise the threshold.
 
-Scanned: bot/telegram_bot.py, bot/plugins/**/*.py, bot/skill_script_routing.py, and (since
+Scanned: bot/telegram_bot.py, bot/telegram/*.py, bot/plugins/**/*.py, bot/skill_script_routing.py, and (since
 T11) bot/openai_tool_handler.py -- it is not a consumer of the helper but a piece of the
 helper's own request machinery that was split into its own module, and it reaches into
 the helper's internals on purpose (`_add_function_call_to_history`,
@@ -29,7 +29,10 @@ from typing import Dict, Tuple
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-TELEGRAM_BOT_FILE = REPO_ROOT / "bot" / "telegram_bot.py"
+TELEGRAM_FILES = (
+    REPO_ROOT / "bot" / "telegram_bot.py",
+    *sorted((REPO_ROOT / "bot" / "telegram").glob("*.py")),
+)
 PLUGINS_DIR = REPO_ROOT / "bot" / "plugins"
 SKILL_ROUTING_FILE = REPO_ROOT / "bot" / "skill_script_routing.py"
 OPENAI_TOOL_HANDLER_FILE = REPO_ROOT / "bot" / "openai_tool_handler.py"
@@ -140,11 +143,13 @@ def _assert_against_allowlist(rel: str, violations: list[tuple[int, str]]) -> li
     return failures
 
 
-def test_telegram_bot_does_not_touch_openai_privates() -> None:
-    violations = _check_file(TELEGRAM_BOT_FILE, {"self.openai"})
-    failures = _assert_against_allowlist("bot/telegram_bot.py", violations)
+@pytest.mark.parametrize("path", TELEGRAM_FILES, ids=lambda p: p.relative_to(REPO_ROOT).as_posix())
+def test_telegram_bot_does_not_touch_openai_privates(path: Path) -> None:
+    rel = path.relative_to(REPO_ROOT).as_posix()
+    violations = _check_file(path, {"self.openai"})
+    failures = _assert_against_allowlist(rel, violations)
     assert not failures, (
-        "bot/telegram_bot.py reaches into OpenAIHelper privates:\n" + "\n".join(failures)
+        f"{rel} reaches into OpenAIHelper privates:\n" + "\n".join(failures)
         + "\n\nUse the public session API (history_snapshot/load_session/"
         "replace_system_message/evict/chat_state_scope) instead, or add a "
         "documented ALLOWED entry."

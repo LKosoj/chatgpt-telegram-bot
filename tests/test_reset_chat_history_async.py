@@ -364,7 +364,7 @@ def _make_helper_ask():
 @pytest.mark.asyncio
 async def test_ask_inside_active_turn_does_not_write_history():
     """ask() called with _CHAT_STATE_KEY set must not touch conversations."""
-    from bot.openai_helper import _CHAT_STATE_KEY
+    from bot.llm.runtime_context import _CHAT_STATE_KEY
     helper = _make_helper_ask()
 
     token = _CHAT_STATE_KEY.set("some-active-state-key")
@@ -381,7 +381,7 @@ async def test_ask_inside_active_turn_does_not_write_history():
 @pytest.mark.asyncio
 async def test_ask_outside_active_turn_writes_history_twice():
     """ask() with no active turn (_CHAT_STATE_KEY=None) writes user+assistant."""
-    from bot.openai_helper import _CHAT_STATE_KEY
+    from bot.llm.runtime_context import _CHAT_STATE_KEY
     helper = _make_helper_ask()
 
     # Ensure contextvar is clear

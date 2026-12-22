@@ -1122,7 +1122,7 @@ async def test_inline_expired_keeps_original_message(monkeypatch):
     bot.check_allowed_and_within_budget = AsyncMock(return_value=True)
     update = FakeInlineCallbackUpdate('gpt:missing')
     edit = AsyncMock()
-    monkeypatch.setattr('bot.telegram_bot.edit_message_with_retry', edit)
+    monkeypatch.setattr('bot.telegram.inline_controller.edit_message_with_retry', edit)
     await bot.handle_callback_inline_query(update, _make_context())
     assert update.callback_query.answer.await_args.kwargs['show_alert'] is True
     edit.assert_not_awaited()
@@ -1142,8 +1142,8 @@ async def test_inline_is_isolated_and_fits_emoji_answer(monkeypatch, has_usage):
     bot.openai.chat_completion = AsyncMock(return_value=completion)
     edit = AsyncMock()
     record = AsyncMock()
-    monkeypatch.setattr('bot.telegram_bot.edit_message_with_retry', edit)
-    monkeypatch.setattr('bot.telegram_bot.record_chat_tokens_async', record)
+    monkeypatch.setattr('bot.telegram.inline_controller.edit_message_with_retry', edit)
+    monkeypatch.setattr('bot.telegram.inline_controller.record_chat_tokens_async', record)
     update = FakeInlineCallbackUpdate('gpt:abc')
     await bot.handle_callback_inline_query(update, _make_context())
     assert bot.openai.chat_completion.await_args.kwargs['messages'] == [{'role': 'user', 'content': 'Question?'}]
@@ -1196,9 +1196,9 @@ async def test_inline_stream_without_usage_estimates_and_records_once(monkeypatc
 
     bot.openai.chat_completion = AsyncMock(return_value=stream())
     edit, record = AsyncMock(), AsyncMock()
-    monkeypatch.setattr('bot.telegram_bot.edit_message_with_retry', edit)
-    monkeypatch.setattr('bot.telegram_bot.record_chat_tokens_async', record)
-    monkeypatch.setattr('bot.telegram_bot.get_stream_cutoff_values', lambda update, content: 0)
+    monkeypatch.setattr('bot.telegram.inline_controller.edit_message_with_retry', edit)
+    monkeypatch.setattr('bot.telegram.inline_controller.record_chat_tokens_async', record)
+    monkeypatch.setattr('bot.telegram.inline_controller.get_stream_cutoff_values', lambda update, content: 0)
     await bot.handle_callback_inline_query(FakeInlineCallbackUpdate('gpt:abc'), _make_context())
     assert bot.openai.chat_completion.await_args.kwargs['stream'] is True
     assert 'Hello world' in edit.await_args.kwargs['text']

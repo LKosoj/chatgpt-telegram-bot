@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 
 import pytest
 
@@ -16,8 +17,10 @@ from bot.ai_events import (
 )
 from bot.ai_provider import ProviderRateLimitError
 from bot.ai_providers.fake import FakeAIProvider
+from bot.chat_response_utils import EMPTY_MODEL_RESPONSE_ERROR
 from bot.chat_run import ChatRun
-from bot.openai_helper import OpenAIHelper, _STREAM_USAGE_ACCUMULATOR
+from bot.llm.runtime_context import _STREAM_USAGE_ACCUMULATOR
+from bot.openai_helper import OpenAIHelper
 from bot.session_logger import clear_trace, set_trace
 from tests.test_openai_helper_tool_calls import (
     CaptureSessionLogger,
@@ -233,16 +236,11 @@ async def test_streaming_error_handling_connection_midstream_and_empty():
     helper_fail = _make_helper_with_fake_provider(_FailingStartProvider())
     token = set_trace(401, "sess-fail", "turn-fail")
     try:
-        chunks = [
-            chunk
-            async for chunk in helper_fail.get_chat_response_stream(chat_id=401, query="hi", user_id=401)
-        ]
+        with pytest.raises(Exception, match="rate limited"):
+            async for _chunk in helper_fail.get_chat_response_stream(chat_id=401, query="hi", user_id=401):
+                pytest.fail("ошибка модели не должна приходить текстом ответа")
     finally:
         clear_trace(token)
-    assert len(chunks) == 1
-    assert chunks[0][0].startswith("Error:")
-    assert "rate limited" in chunks[0][0]
-    assert chunks[0][1] == "0"
     assert [e for e in helper_fail.session_logger.events if e.get("type") == "run_end"] == [
         {"type": "run_end", "reason": "error"}
     ]
@@ -277,15 +275,11 @@ async def test_streaming_error_handling_connection_midstream_and_empty():
     helper_empty = _make_helper_with_fake_provider(provider_empty)
     token = set_trace(403, "sess-empty", "turn-empty")
     try:
-        chunks_empty = [
-            chunk
-            async for chunk in helper_empty.get_chat_response_stream(chat_id=403, query="hi", user_id=403)
-        ]
+        with pytest.raises(ValueError, match=EMPTY_MODEL_RESPONSE_ERROR):
+            async for _chunk in helper_empty.get_chat_response_stream(chat_id=403, query="hi", user_id=403):
+                pytest.fail("пустой ответ не должен приходить текстом ошибки")
     finally:
         clear_trace(token)
-    assert len(chunks_empty) == 1
-    assert chunks_empty[0][0].startswith("Error generating response:")
-    assert chunks_empty[0][1] == "0"
     assert [e for e in helper_empty.session_logger.events if e.get("type") == "run_end"] == [
         {"type": "run_end", "reason": "error"}
     ]
@@ -475,12 +469,15 @@ async def test_interrupted_stream_reports_error_without_saving_partial_answer(pa
     events = ([AITextDelta(partial)] if partial else []) + [AIProviderError(message='dropped', recoverable=False)]
     provider.queue_events(tuple(events))
     helper = _make_helper_with_fake_provider(provider)
-    chunks = [item async for item in helper.get_chat_response_stream(chat_id=910, query='question', user_id=910)]
+    chunks = []
+    with nullcontext() if partial else pytest.raises(Exception):
+        async for item in helper.get_chat_response_stream(chat_id=910, query='question', user_id=910):
+            chunks.append(item)
     if partial:
         assert chunks[-1][0].endswith('Response interrupted. Please try again.')
+        assert int(chunks[-1][1]) >= 0
     else:
-        assert chunks[-1][0].startswith('Error generating response:')
-    assert int(chunks[-1][1]) >= 0
+        assert chunks == []
     history = helper.history_snapshot(910) or []
     assert not any(m.get('role') == 'assistant' and partial in (m.get('content') or '') for m in history)
     assert helper.get_last_chat_usage_split(910) is None

@@ -9,13 +9,13 @@ from types import SimpleNamespace
 import pytest
 
 from bot.conversation_state import ChatStateRegistry
-from bot.openai_helper import (
+from bot.llm.tool_results import (
     TOOL_RESULT_MAX_CHARS,
     TOOL_RESULT_OVERFLOW_MAX_AGE_SECONDS,
     TOOL_RESULT_OVERFLOW_MAX_FILES,
     TOOL_RESULTS_KEEP_FULL,
-    OpenAIHelper,
 )
+from bot.openai_helper import OpenAIHelper
 from bot.plugins.agent_tools import AgentToolsPlugin
 
 
@@ -336,7 +336,7 @@ def test_all_three_history_role_paths_and_compaction_preserves_overflow_path(tmp
 
 
 def test_overflow_max_bytes_utf8_multibyte_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    import bot.openai_helper as oh
+    import bot.llm.tool_results as oh
 
     # Choose byte limits that slice right inside 2-byte (Cyrillic) and 4-byte (emoji) UTF-8 chars.
     monkeypatch.setattr(oh, "TOOL_RESULT_OVERFLOW_MAX_BYTES", 17)
@@ -488,7 +488,7 @@ def test_tool_output_cap_and_overflow_error_logging(
     import logging
 
     helper = _make_helper(tmp_path, max_chars=400)
-    with caplog.at_level(logging.INFO, logger="bot.openai_helper"):
+    with caplog.at_level(logging.INFO, logger="bot"):
         helper._add_function_call_to_history(1, "terminal.run", "A" * 2000, tool_call_id="tc1")
 
     assert any(
@@ -506,7 +506,7 @@ def test_tool_output_cap_and_overflow_error_logging(
 
     monkeypatch.setattr(Path, "write_bytes", _boom)
 
-    with caplog.at_level(logging.INFO, logger="bot.openai_helper"):
+    with caplog.at_level(logging.INFO, logger="bot"):
         helper._add_function_call_to_history(1, "terminal.fail", "B" * 2000, tool_call_id="tc2")
 
     assert any(

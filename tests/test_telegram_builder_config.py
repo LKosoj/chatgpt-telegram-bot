@@ -1069,6 +1069,9 @@ async def test_cleanup_cancels_only_owned_tasks_and_shuts_db_last():
         assert events[-1] == ("db_shutdown", None)
         assert ("openai_close", None) in events
         assert ("close_all_async", None) in events
+        # Плагины прерывают свои задания, пока клиент модели ещё жив: иначе они
+        # записали бы обрыв соединения как настоящую ошибку задания
+        assert events.index(("close_all_async", None)) < events.index(("openai_close", None))
         assert ("close_all", None) in events
     finally:
         unrelated.cancel()

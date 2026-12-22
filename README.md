@@ -280,8 +280,32 @@ rows are required.
 
 | Variable | Type | Purpose |
 |---|---|---|
-| **`TELEGRAM_BOT_TOKEN`** | string | Telegram Bot API token from @BotFather. The process exits at startup if missing. |
+| **`TELEGRAM_BOT_TOKEN`** | string | Telegram Bot API token from @BotFather. The process exits at startup if missing. Not needed when `MESSENGER` is not `telegram`. |
 | **`OPENAI_API_KEY`** | string | LLMGateway / OpenAI-compatible API key. The process exits at startup if missing. |
+
+### Interface (Telegram, Web, Other Messengers)
+
+| Variable | Default | Type | Purpose |
+|---|---|---|---|
+| `MESSENGER` | `telegram` | string | `telegram`, `web`, or the name of your own module in `bot/messengers/`. |
+| `WEB_USERS` | `` | csv | Required for `web`: `<numeric user id>:<password>` pairs. Passwords must be unique, at least 16 characters, without commas. |
+| `WEB_HOST` | `127.0.0.1` | string | Address the web chat listens on. |
+| `WEB_PORT` | `8080` | int | Port of the web chat. |
+
+One process serves one interface. The history, settings, budgets and access lists are keyed by the numeric
+user ID, so a person who logs in to the web chat with their Telegram ID continues the same dialogs.
+
+In the web chat, group chats and inline mode are not available. The page shows messages since the last bot
+restart (at most 500 per user); the bot itself still remembers the dialog. Sent and received files stay in
+`BOT_DATA_DIR/messenger_files` and are not cleaned up automatically.
+
+The web server speaks plain HTTP: expose it only behind an HTTPS reverse proxy. In Docker set
+`WEB_HOST=0.0.0.0` and publish the port, e.g. `ports: ["127.0.0.1:8080:8080"]`.
+
+**Adding a messenger** (eXpress, Slack, ...): create `bot/messengers/<name>.py` with a `Messenger` subclass
+(`bot/messengers/base.py`) and a `create_messenger()` function, then set `MESSENGER=<name>`. Only `start`,
+`stop`, `send` and `edit` are mandatory. The adapter must give every person a stable integer ID and
+remember it across restarts. Core code and plugins do not change; `bot/messengers/web.py` is a working example.
 
 ### Telegram Core
 
@@ -370,7 +394,7 @@ rows are required.
 | `SESSION_LOG_OTEL_ENDPOINT` | `` | url | OTLP/gRPC collector endpoint for exporting the same session traces on top of the JSONL files, e.g. `http://localhost:4317`. Empty (the default) means the `opentelemetry-*` packages are never imported. Requires `SESSION_LOG_ENABLED=true` and the `opentelemetry-*` packages, which `requirements.txt` deliberately leaves uninstalled (see the install line there). |
 | `SESSION_LOG_OTEL_SERVICE_NAME` | `chatgpt-telegram-bot` | string | `service.name` resource attribute on exported spans. |
 | `SESSION_LOG_OTEL_INSECURE` | `true` | bool | Use a plaintext gRPC channel to the collector. Set `false` for a TLS endpoint. |
-| `BOT_DATA_DIR` | `<repo>/data` | path | Runtime data root used by HTML/file delivery and code-interpreter data files. Relative values are resolved from the repository root. |
+| `BOT_DATA_DIR` | `<repo>/data` | path | Runtime data root used by HTML/file delivery and code-interpreter data files (kept in the `codeinterpreter/` subfolder, cleaned up by age). Relative values are resolved from the repository root. |
 | `BOT_OUTPUT_DIR` | `<repo>/output` | path | Runtime output root for generated HTML reports. Relative values are resolved from the repository root. |
 | `BOT_PLOTS_DIR` | `<BOT_OUTPUT_DIR>/plots` | path | Runtime plot/artifact root scanned by HTML report generation. Relative values are resolved from the repository root. |
 

@@ -6,7 +6,8 @@ import pytest
 
 from bot import openai_tool_handler
 from bot.config import load_runtime_config
-from bot.openai_helper import OpenAIHelper, SIDE_QUESTION_SYSTEM_PROMPT
+from bot.llm.history_state import SIDE_QUESTION_SYSTEM_PROMPT
+from bot.openai_helper import OpenAIHelper
 from bot.request_context import RequestContext
 from bot.steering import SideExchange, SideExchangeBuffer, SteeringMessage, SteeringQueue
 from bot.steering_router import (

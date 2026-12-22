@@ -101,6 +101,13 @@ class AgentCronPlugin(Plugin):
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
         self._running_tasks.clear()
+        if self.db_handle is not None:
+            # Прерванные задания возвращаем в очередь, иначе после старта они ждут конца аренды
+            await self.db_handle.execute(
+                """UPDATE agent_cron_jobs SET status = 'active', locked_at = NULL, locked_by = NULL
+                   WHERE status = 'running' AND locked_by = ?""",
+                (str(os.getpid()),),
+            )
 
     def register_schema(self) -> List[str]:
         return [

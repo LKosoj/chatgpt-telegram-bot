@@ -51,9 +51,9 @@ _tenacity.wait_fixed = lambda *args, **kwargs: None
 _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
+from bot.telegram.media_controller import _warn_vision_document_without_mime_type  # noqa: E402
 from bot.telegram_bot import (  # noqa: E402
     ChatGPTTelegramBot,
-    _warn_vision_document_without_mime_type,
     require_accessible_message,
     require_message,
     require_query,

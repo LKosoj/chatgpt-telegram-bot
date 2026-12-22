@@ -565,7 +565,8 @@ class CodeInterpreterPlugin(Plugin):
             os.getenv("CODEINTERPRETER_ARTIFACT_TTL_SECONDS", DEFAULT_ARTIFACT_TTL_SECONDS)
         )
         self.python_alias_dir = DEFAULT_PYTHON_ALIAS_DIR
-        self.data_dir = runtime_data_dir()
+        # Своя подпапка: очистка удаляет старые файлы, а в корне лежат база и JSON бота
+        self.data_dir = runtime_data_dir() / "codeinterpreter"
         self.output_dir = runtime_output_dir()
         self.plots_dir = runtime_plots_dir()
 
@@ -608,7 +609,7 @@ class CodeInterpreterPlugin(Plugin):
         return removed
 
     def _data_dir(self) -> Path:
-        return ensure_runtime_dir(Path(getattr(self, "data_dir", runtime_data_dir())))
+        return ensure_runtime_dir(Path(self.data_dir))
 
     def _output_dir(self) -> Path:
         return ensure_runtime_dir(Path(getattr(self, "output_dir", runtime_output_dir())))

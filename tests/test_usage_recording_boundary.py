@@ -21,7 +21,8 @@ if importlib.util.find_spec("markdown2") is None:
 
 from bot.ai_events import AIResponseEnd, AITextDelta, AIUsage
 from bot.ai_provider import AIProviderRequest
-from bot.openai_helper import OpenAIHelper, _SUPPRESS_AUTO_USAGE_RECORDING, _USAGE_CONTEXT
+from bot.llm.runtime_context import _SUPPRESS_AUTO_USAGE_RECORDING, _USAGE_CONTEXT
+from bot.openai_helper import OpenAIHelper
 from bot.openai_tool_handler import _call_function_bounded
 from bot.request_context import RequestContext
 from bot.session_logger import clear_trace
@@ -162,7 +163,7 @@ async def test_auto_recording_on_ask_and_chat_completion():
     # ask() sets kind='ask' -> inferred source='plugin' and usage_user_id=user_id
     with helper.usage_recording_scope(user_id=None, source=None):
         # Skip history writes by setting chat state scope
-        from bot.openai_helper import _CHAT_STATE_SCOPE_KEY
+        from bot.llm.runtime_context import _CHAT_STATE_SCOPE_KEY
         tok = _CHAT_STATE_SCOPE_KEY.set("scope-1")
         try:
             answer, total = await helper.ask("ping", user_id=55)
@@ -295,7 +296,7 @@ async def test_autonomous_cron_context_and_lazy_usage_tracker(tmp_path, monkeypa
     finally:
         _USAGE_CONTEXT.reset(usage_ctx_token)
         clear_trace(trace_token)
-        from bot.openai_helper import _CHAT_STATE_KEY, _TURN_STATS
+        from bot.llm.runtime_context import _CHAT_STATE_KEY, _TURN_STATS
         _TURN_STATS.reset(stats_token)
         _CHAT_STATE_KEY.reset(token)
 
@@ -378,7 +379,7 @@ async def test_background_llm_telemetry_logs_without_session_logger(caplog):
     provider = _FakeProvider(text="bg", prompt_tokens=11, completion_tokens=9, total_tokens=20)
     helper = _make_bare_helper(provider)
 
-    with caplog.at_level(logging.INFO, logger="bot.openai_helper"):
+    with caplog.at_level(logging.INFO, logger="bot"):
         await helper.chat_completion(
             model="gpt-test",
             messages=[{"role": "user", "content": "background"}],
@@ -398,7 +399,7 @@ async def test_background_llm_telemetry_logs_without_session_logger(caplog):
     failing_provider = _FakeProvider(fail=True)
     failing_helper = _make_bare_helper(failing_provider)
     caplog.clear()
-    with caplog.at_level(logging.ERROR, logger="bot.openai_helper"):
+    with caplog.at_level(logging.ERROR, logger="bot"):
         with pytest.raises(RuntimeError, match="provider stream down"):
             await failing_helper.chat_completion(
                 model="gpt-test",

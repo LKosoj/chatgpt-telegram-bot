@@ -1400,6 +1400,57 @@ def resize_image_if_needed(image_path: str, max_dimension: int = 10000) -> tuple
         
         return output, format
 
+def artifact_caption_kwargs(payload: dict) -> dict[str, Any]:
+    caption = payload.get("caption")
+    text = strip_pua_citation_markers(str(caption)).strip() if caption else ""
+    return {"caption": text} if text else {}
+
+
+def is_unreachable_optional_photo(artifact: dict, exc: Exception) -> bool:
+    """Telegram не смог скачать необязательное фото по ссылке: его можно пропустить."""
+    return bool(
+        isinstance(exc, telegram.error.BadRequest)
+        and artifact.get("optional")
+        and artifact.get("kind") == "photo"
+        and artifact.get("format") == "url"
+        and str(exc).lower() == "failed to get http url content"
+    )
+
+
+async def send_artifact(kind: str, value: str, *, from_path: bool, target: Any, prefix: str, **kwargs):
+    """Отправляет photo/gif/file через target.<prefix>_photo/_animation/_document;
+    общая для обычных ответов (message.reply_*) и фоновой доставки (bot.send_*)."""
+    async def send(media: str, content: Any):
+        return await getattr(target, f"{prefix}_{media}")(**kwargs, **{media: content})
+
+    media = {"photo": "photo", "gif": "animation", "file": "document"}[kind]
+    if not from_path:
+        return await send(media, value)
+
+    if media == "photo":
+        try:
+            if max(get_image_size(value)) <= 10000:
+                return await send("photo", value)
+            # Пробуем отправить как документ
+            with open(value, "rb") as fh:
+                return await send("document", fh)
+        except telegram.error.TimedOut:
+            # Фото могло дойти: повтор прислал бы его второй раз
+            raise
+        except Exception as e:
+            logging.error(
+                "Error handling photo direct result error=%s value_shape=%s",
+                log_exception_shape(e),
+                log_value_shape(value, key="value"),
+            )
+            # Проверяем и изменяем размеры изображения при необходимости
+            photo_file, _photo_format = resize_image_if_needed(value)
+            return await send("photo", photo_file)
+
+    with open(value, "rb") as fh:
+        return await send(media, fh)
+
+
 async def handle_direct_result(config, update: Update, response: Any, *, bot=None, session_id: str | None = None):
     """
     Handles a direct result from a plugin
@@ -1475,12 +1526,7 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                     config, update, {"direct_result": artifact_payload}, bot=bot, session_id=session_id
                 )
             except telegram.error.BadRequest as exc:
-                if (
-                    artifact.get("optional")
-                    and artifact.get("kind") == "photo"
-                    and artifact.get("format") == "url"
-                    and str(exc).lower() == "failed to get http url content"
-                ):
+                if is_unreachable_optional_photo(artifact, exc):
                     logging.warning("Telegram could not fetch optional photo, skipping it")
                     continue
                 raise
@@ -1508,91 +1554,34 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                 sent_messages.extend(text_messages)
         return sent_messages
 
-    caption = result.get('caption')
-    caption_text = strip_pua_citation_markers(str(caption)).strip() if caption else ""
-    caption_kwargs: dict[str, Any] = {'caption': caption_text} if caption_text else {}
-
-    if kind == 'photo':
-        if result_format == 'url':
-            assert value is not None, "direct_result photo/url requires 'value'"
-            sent_messages.append(await message.reply_photo(**common_args, **caption_kwargs, photo=value))
-        elif result_format == 'path':
+    if kind in {'photo', 'gif', 'file'}:
+        if result_format == 'path':
             allowed, reason = is_deliverable(
                 str(value),
                 scope=_artifact_scope_for_update(update),
                 storage_root=storage_root,
                 session_id=session_id,
             )
-            if not allowed:
-                logging.warning("Rejected direct_result photo path=%s reason=%s", value, reason)
-                sent_messages.append(await message.reply_text(
-                    **common_args,
-                    text=f"Artifact path is unavailable: {os.path.basename(str(value))}",
-                    parse_mode=None,
-                ))
-            else:
-                assert value is not None, "is_deliverable only allows a real 'value' path"
-                try:
-                    if get_image_size(value)[0] > 10000 or get_image_size(value)[1] > 10000:
-                        # Пробуем отправить как документ
-                        with open(value, 'rb') as fh:
-                            sent_messages.append(await message.reply_document(**common_args, **caption_kwargs, document=fh))
-                    else:
-                        # Пробуем отправить как фото
-                        sent_messages.append(await message.reply_photo(**common_args, **caption_kwargs, photo=value))
-                except Exception as e:
-                    logging.error(
-                        "Error handling photo direct result error=%s value_shape=%s",
-                        log_exception_shape(e),
-                        log_value_shape(value, key="value"),
-                    )
-                    # Проверяем и изменяем размеры изображения при необходимости
-                    photo_file, photo_format = resize_image_if_needed(value)
-                    sent_messages.append(await message.reply_photo(**common_args, **caption_kwargs, photo=photo_file))
-    elif kind == 'gif':
-        if result_format == 'url':
-            assert value is not None, "direct_result gif/url requires 'value'"
-            sent_messages.append(await message.reply_animation(**common_args, **caption_kwargs, animation=value))
-        elif result_format == 'path':
-            allowed, reason = is_deliverable(
-                str(value),
-                scope=_artifact_scope_for_update(update),
-                storage_root=storage_root,
-                session_id=session_id,
-            )
-            if not allowed:
-                logging.warning("Rejected direct_result gif path=%s reason=%s", value, reason)
-                sent_messages.append(await message.reply_text(
-                    **common_args,
-                    text=f"Artifact path is unavailable: {os.path.basename(str(value))}",
-                    parse_mode=None,
-                ))
-            else:
-                assert value is not None, "is_deliverable only allows a real 'value' path"
-                with open(value, 'rb') as fh:
-                    sent_messages.append(await message.reply_animation(**common_args, **caption_kwargs, animation=fh))
-    elif kind == 'file':
-        if result_format == 'url':
-            assert value is not None, "direct_result file/url requires 'value'"
-            sent_messages.append(await message.reply_document(**common_args, **caption_kwargs, document=value))
-        elif result_format == 'path':
-            allowed, reason = is_deliverable(
-                str(value),
-                scope=_artifact_scope_for_update(update),
-                storage_root=storage_root,
-                session_id=session_id,
-            )
-            if not allowed:
-                logging.warning("Rejected direct_result file path=%s reason=%s", value, reason)
-                sent_messages.append(await message.reply_text(
-                    **common_args,
-                    text=f"Artifact path is unavailable: {os.path.basename(str(value))}",
-                    parse_mode=None,
-                ))
-            else:
-                assert value is not None, "is_deliverable only allows a real 'value' path"
-                with open(value, 'rb') as fh:
-                    sent_messages.append(await message.reply_document(**common_args, **caption_kwargs, document=fh))
+        else:
+            allowed, reason = True, None
+        if not allowed:
+            logging.warning("Rejected direct_result %s path=%s reason=%s", kind, value, reason)
+            sent_messages.append(await message.reply_text(
+                **common_args,
+                text=f"Artifact path is unavailable: {os.path.basename(str(value))}",
+                parse_mode=None,
+            ))
+        elif result_format in {'url', 'path'}:
+            assert value is not None, f"direct_result {kind}/{result_format} requires 'value'"
+            sent_messages.append(await send_artifact(
+                kind,
+                value,
+                from_path=result_format == 'path',
+                target=message,
+                prefix="reply",
+                **common_args,
+                **artifact_caption_kwargs(result),
+            ))
     elif kind == 'reaction':
         target_message = getattr(message, 'reply_to_message', None)
         set_reaction = getattr(target_message, 'set_reaction', None) if target_message else None
