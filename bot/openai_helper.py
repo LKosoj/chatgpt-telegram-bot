@@ -52,7 +52,9 @@ from .plugins.hooks import (
 from .chat_modes_registry import ChatModesRegistry
 from .conversation_state import ChatStateRegistry, _FieldView
 from .chat_response_utils import (
+    dynamic_insert_index,
     first_choice_or_raise as _first_choice_or_raise,
+    late_system_message,
     required_choice_message_text as _required_choice_message_text,
     response_total_tokens as _response_total_tokens,
 )
@@ -85,6 +87,7 @@ from .tool_router import (
     DEFAULT_TOOL_ROUTER_THRESHOLD,
     append_enable_domain_tool,
     inject_subagent_split_hint,
+    keep_previous_tools,
     route_chat_mode_via_decisions,
     route_turn_tools,
     truncate_auto_chat_mode_query,
@@ -109,7 +112,6 @@ INFORMATION_ONLY_TOOLS: frozenset[str] = frozenset({
     "agent_tools.get_skill_resource",
     "agent_tools.get_skill_status",
     "agent_tools.list_active_skills",
-    "agent_tools.find_installable_skills",
     "agent_tools.ask_telegram_user",
     "agent_tools.cancel_pending_question",
     "agent_tools.manage_plan_tasks",
@@ -866,7 +868,11 @@ class OpenAIHelper(
             threshold=float(self.config.get('tool_router_threshold', DEFAULT_TOOL_ROUTER_THRESHOLD)),
             min_plugins=int(self.config.get('tool_router_min_plugins', DEFAULT_TOOL_ROUTER_MIN_PLUGINS)),
         )
-        if not routing.routed:
+        if routing.routed:
+            state = self._get_chat_states().get_or_create(self._chat_state_key(chat_id))
+            keep_previous_tools(routing, state.last_tool_routing)
+            state.last_tool_routing = routing
+        else:
             routing.active_plugins = list(full_allowed_plugins)
         self._tool_routing_store()[self._chat_state_key(chat_id)] = routing
         tools = self.plugin_manager.get_functions_specs(self, model_to_use, routing.active_plugins)
@@ -1615,10 +1621,10 @@ class OpenAIHelper(
         catalog_text = format_session_files_catalog(files, max_items=15)
         if not catalog_text:
             return messages
-        catalog_message = {"role": "system", "content": catalog_text}
-        if messages and messages[0].get("role") == "system":
-            return [messages[0], catalog_message, *messages[1:]]
-        return [catalog_message, *messages]
+        # Список меняется с каждым файлом: в начале запроса он сбрасывал бы кэш переписки
+        result = list(messages)
+        result.insert(dynamic_insert_index(result), late_system_message(catalog_text))
+        return result
 
     def _resolve_mode_allowed_plugins_from_messages(
         self,
@@ -1707,6 +1713,8 @@ class OpenAIHelper(
                                 log_exception_shape(exc),
                             )
         base = self._messages_with_language_instruction(self.conversations[state_key])
+        # Сюда память встанет на следующих запросах: после режима и языка
+        memory_index = 1 + len(base) - len(self.conversations[state_key])
         base = await self._messages_with_session_files_catalog(base, session_id)
         payload = BeforeChatRequestPayload(
             chat_id=chat_id, user_id=user_id, request_id=request_id,
@@ -1763,6 +1771,8 @@ class OpenAIHelper(
         conv = self.conversations[state_key]
         if conv and conv[0].get("role") == "system":
             conv.insert(1, injected)
+            mutated = [msg for msg in mutated if msg is not injected]
+            mutated.insert(memory_index, injected)
         else:
             conv.insert(0, injected)
         try:

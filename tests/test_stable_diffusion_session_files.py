@@ -595,3 +595,83 @@ async def test_generation_usage_recorded_once_and_only_on_success(isolated_db, t
     plugin._generate_image.side_effect = RuntimeError("failed")
     assert "error" in await plugin.execute("stable_diffusion", helper, prompt="cat", chat_id=100, user_id=42)
     helper.record_media_usage.assert_not_awaited()
+
+
+async def _inspect(helper, session_id, file_id):
+    return await StableDiffusionPlugin().execute(
+        "inspect_image", helper, file_id=file_id, question="what is shown?",
+        chat_id=100, user_id=42, session_id=session_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_inspect_image_sent_as_document(isolated_db):
+    db, storage_root = isolated_db
+    session_id = db.create_session(user_id=42)
+    path = session_file_path(session_id, "F1", "scheme.png", storage_root=storage_root)
+    path.write_bytes(b"\x89PNG\r\n\x1a\nscheme")
+    await db.register_session_file_async(
+        session_id=session_id, chat_id=100, user_id=42, kind="document", origin="tool_output",
+        local_path=str(path), file_name="scheme.png", mime_type="image/png",
+    )
+    helper = _make_helper(db, storage_root)
+    helper.inspect_image_bytes.return_value = "схема"
+
+    assert await _inspect(helper, session_id, "F1") == {"result": "схема", "file_id": "F1"}
+
+
+@pytest.mark.asyncio
+async def test_inspect_image_by_local_path(isolated_db):
+    db, storage_root = isolated_db
+    session_id = db.create_session(user_id=42)
+    image = storage_root / "slide.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\nslide")
+    text = storage_root / "notes.png"
+    text.write_text("не картинка")
+    helper = _make_helper(db, storage_root)
+    helper.inspect_image_bytes.return_value = "слайд"
+
+    assert (await _inspect(helper, session_id, str(image)))["result"] == "слайд"
+    assert "is not a PNG" in (await _inspect(helper, session_id, str(text)))["error"]
+    assert "does not exist" in (await _inspect(helper, session_id, str(storage_root / "no.png")))["error"]
+    # База данных лежит в той же папке, но читать её нельзя
+    assert "not allowed" in (await _inspect(helper, session_id, str(storage_root / "stage3.db")))["error"]
+    assert helper.inspect_image_bytes.await_count == 1
+    helper.download_file_as_bytes.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unknown_image_number_lists_available_images(isolated_db):
+    db, storage_root = isolated_db
+    session_id = db.create_session(user_id=42)
+    await db.register_session_file_async(
+        session_id=session_id, chat_id=100, user_id=42, kind="image", origin="user_upload", file_name="cat.png",
+    )
+
+    result = await _inspect(_make_helper(db, storage_root), session_id, "F9")
+
+    assert "F9 not found" in result["error"]
+    assert "F1 (cat.png)" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_generated_image_url_is_saved_for_later_steps(isolated_db, monkeypatch):
+    db, storage_root = isolated_db
+    session_id = db.create_session(user_id=42)
+    plugin = StableDiffusionPlugin()
+    plugin._generate_image = AsyncMock(return_value=("https://gateway.test/files/1.png", "url"))
+    helper = _make_helper(db, storage_root)
+    helper.gateway_client.base_url = "https://gateway.test/v1"
+    data = b"\x89PNG\r\n\x1a\nremote"
+    safe_get = AsyncMock(return_value=SimpleNamespace(content=data, raise_for_status=lambda: None))
+    monkeypatch.setattr("bot.plugins.stable_diffusion.net_safety.safe_get", safe_get)
+
+    result = await plugin.execute(
+        "stable_diffusion", helper, prompt="a cat", chat_id=100, user_id=42, session_id=session_id,
+    )
+
+    assert result["direct_result"]["format"] == "path"
+    assert Path(result["direct_result"]["value"]).read_bytes() == data
+    assert safe_get.await_args.kwargs["allow_private"] is True
+    row = await db.get_session_file_by_short_id_async(session_id, "F1")
+    assert Path(row["local_path"]).read_bytes() == data

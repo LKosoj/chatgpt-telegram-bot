@@ -103,6 +103,30 @@ Open the matching file before working in an area:
 | [docs/agents/messengers.md](docs/agents/messengers.md) | touch a messenger adapter, update routing or Telegram handlers |
 | [docs/agents/security.md](docs/agents/security.md) | touch the terminal plugin, the code interpreter sandbox or outbound HTTP |
 
+## Check after the next deploy
+
+Temporary section: delete it once every item is confirmed on the production server.
+Pending since 2026-12-22: tool routing now works for modes with `tools: [All]` and reads the numeric
+`noul` from LLMGateway (`bot/tool_router.py::route_turn_tools`); the memory check runs once per
+question (`bot/plugins/hindsight_memory/__init__.py::HindsightMemoryPlugin`). Tests use a mocked
+gateway, so the real one is unverified.
+
+- [ ] Ask the bot a simple question, one that needs web search and a multi-step task. The service log
+  has `Tool router routed` for each, with non-empty `domains` where tools are needed.
+- [ ] Reply "продолжай" in the middle of a long task: the model still has the tools it needs or loads
+  them through `enable_tool_domain`.
+- [ ] In the session log (`SESSION_LOG_ENABLED=true`) a question with several tool steps has one
+  `recall_gate` event, plus one per message added while the bot was answering.
+- [ ] Ask several questions in one session: from the second one on, the `LLM request completed` log line has
+  `cached_tokens` well above 4000 (the gateway caches its own ~3.8k tokens anyway).
+- [ ] After the memory review runs (`HINDSIGHT_DREAM_ENABLED=true`), `hindsight_memory_documents` has no rows with
+  `status = 'candidate'` and the log has no `Failed to save memory document`.
+- [ ] When a skill lesson is applied, the chat gets a message with its text.
+- [ ] After a few days compare with the 30 days before the change: median question time 72 s, first
+  request about 17k prompt tokens, 185 of 253 memory checks repeated.
+
+If routing misbehaves, set `TOOL_ROUTER_ENABLED=false` in `.env` and restart: all tools are sent again.
+
 ## Testing
 
 - All tests live under `tests/`, are deterministic and fully mocked. `asyncio_mode = auto` is set in

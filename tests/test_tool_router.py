@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from bot.chat_response_utils import late_system_message
 from bot.llm_gateway_client import LLMGatewayClient
 from bot.model_constants import LLMGATEWAY_DECISIONS_MODEL
 from bot.openai_tool_handler import handle_function_call
@@ -1067,7 +1068,7 @@ def test_inject_subagent_split_hint_is_idempotent_and_non_mutating():
     assert len(original) == 2  # original list not mutated
     assert len(injected) == 3
     assert injected[0] == original[0]
-    assert injected[1] == {"role": "system", "content": SUBAGENT_SPLIT_HINT}
+    assert injected[1] == late_system_message(SUBAGENT_SPLIT_HINT)
     assert injected[2] == original[1]
 
     # Idempotent when applied again to already-injected messages.
@@ -1077,7 +1078,7 @@ def test_inject_subagent_split_hint_is_idempotent_and_non_mutating():
     # Works when there is no leading system message.
     no_system = [{"role": "user", "content": "Compare A and B"}]
     injected_no_sys = inject_subagent_split_hint(no_system, routing_on)
-    assert injected_no_sys[0] == {"role": "system", "content": SUBAGENT_SPLIT_HINT}
+    assert injected_no_sys[0] == late_system_message(SUBAGENT_SPLIT_HINT)
     assert injected_no_sys[1] == no_system[0]
 
 
@@ -1183,7 +1184,7 @@ async def test_openai_helper_injects_subagent_split_hint_without_mutating_histor
 
     assert len(seen_budget_messages) == 1
     assert len(seen_completion_messages) == 1
-    hint_msg = {"role": "system", "content": SUBAGENT_SPLIT_HINT}
+    hint_msg = late_system_message(SUBAGENT_SPLIT_HINT)
     assert hint_msg in seen_budget_messages[0]
     assert hint_msg in seen_completion_messages[0]
     # Persisted conversation history must remain untouched.

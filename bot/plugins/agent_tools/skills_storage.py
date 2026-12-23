@@ -22,6 +22,12 @@ REFLECTION_MAX_CLARIFICATION_CHARS = 500
 REFLECTION_MAX_CLARIFICATIONS = 10
 REFLECTION_REVIEW_SKILL_MAX_CHARS = 8000
 SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS = 3600.0
+SKILLS_REFLECTION_RETRY_INTERVAL_SECONDS = 24 * 3600.0
+# Ответ рецензента не удалось применить: такие уроки разбираются повторно
+_REFLECTION_RETRY_REASONS = (
+    "", "invalid_reviewer_decision", "invalid_reviewer_action", "empty_reviewer_clarification",
+)
+_REFLECTION_APPLY_FAILED_PREFIX = "apply_failed: "
 SCOPE_DIR_NAME_RE = re.compile(r"^(?:global(?:_session_.+)?|(?:chat|user)_-?\d+(?:_session_.+)?)$")
 
 _REFLECTION_SAFETY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -313,6 +319,9 @@ class _SkillsStorageMixin:
             })
             if entry.get("status") != "applied":
                 entry["proposal"] = proposal_text
+            if entry.get("status") == "pending":
+                # Появились новые данные: прежнее «отложить» больше не действует
+                entry["review_reason"] = ""
             entry["signature"] = group_key
             entry["count"] = int(entry.get("count", 0)) + 1
             entry["updated_at"] = now
@@ -396,8 +405,49 @@ class _SkillsStorageMixin:
         if not result.get("success"):
             return result
 
-        skill_id = result["skill"]
-        proposal_id = result["proposal_id"]
+        chat_id = kwargs.get("chat_id")
+        result.update(await self._review_pending_reflection(
+            helper, result["skill"], result["proposal_id"], user_id=kwargs.get("user_id"), chat_id=chat_id,
+        ))
+        return result
+
+    async def _reflection_retry_tick(self, *, application=None) -> None:
+        """Вернуться к урокам, по которым рецензент так и не вынес решения."""
+        helper = getattr(self, "openai", None)
+        if helper is None:
+            return
+        await self._ensure_reflections_loaded_async()
+        with self._reflection_lock:
+            stuck = [
+                (skill_id, proposal_id, self._snapshot_reflection_entry(entry))
+                for skill_id, entries in self.skill_reflections.items()
+                for proposal_id, entry in entries.items()
+                if entry.get("status") == "pending"
+                and (
+                    (reason := str(entry.get("review_reason") or "")) in _REFLECTION_RETRY_REASONS
+                    or reason.startswith(_REFLECTION_APPLY_FAILED_PREFIX)
+                )
+            ]
+        for skill_id, proposal_id, entry in stuck:
+            if skill_id not in self.available_skills:
+                logger.info("Skipping pending reflection %s: skill '%s' is not installed", proposal_id, skill_id)
+                continue
+            examples = entry.get("examples") or [{}]
+            match = re.match(r"(?:chat|user)_(-?\d+)", str(examples[-1].get("scope") or ""))
+            await self._review_pending_reflection(
+                helper, skill_id, proposal_id, chat_id=int(match.group(1)) if match else None,
+            )
+
+    async def _review_pending_reflection(
+        self,
+        helper: Any,
+        skill_id: str,
+        proposal_id: str,
+        *,
+        user_id: Any = None,
+        chat_id: Any = None,
+    ) -> Dict[str, Any]:
+        result: Dict[str, Any] = {}
         review_key = (skill_id, proposal_id)
         should_review = False
         entry_copy: Optional[Dict[str, Any]] = None
@@ -419,7 +469,7 @@ class _SkillsStorageMixin:
         if should_review and entry_copy is not None:
             try:
                 review_outcome = await self._review_and_apply_reflection(
-                    helper, skill_id, proposal_id, entry_copy, user_id=kwargs.get("user_id"),
+                    helper, skill_id, proposal_id, entry_copy, user_id=user_id,
                 )
                 result.update(review_outcome)
             finally:
@@ -433,7 +483,22 @@ class _SkillsStorageMixin:
         if latest_copy is not None:
             await self._persist_reflection_row_async(skill_id, proposal_id, latest_copy)
 
+        if result.get("applied"):
+            await self._notify_skill_fix(chat_id, skill_id, result["clarification"])
         return result
+
+    async def _notify_skill_fix(self, chat_id: Any, skill_id: str, clarification: str) -> None:
+        bot = getattr(self, "bot", None) or getattr(getattr(self, "openai", None), "bot", None)
+        if bot is None or chat_id is None:
+            return
+        try:
+            await bot.send_message(
+                chat_id=chat_id,
+                text=self.t("agent_tools_skill_fix_applied", skill=skill_id, text=clarification),
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Правка уже сохранена, сбой уведомления не должен ломать ответ
+            logger.warning("Failed to notify about skill fix skill=%s: %s", skill_id, exc)
 
     async def _review_and_apply_reflection(
         self,
@@ -620,7 +685,7 @@ class _SkillsStorageMixin:
                 stored = self.skill_reflections.setdefault(skill_id, {}).get(proposal_id)
                 if stored is not None:
                     stored["last_apply_error"] = edit_result["error"]
-                    stored["review_reason"] = reason
+                    stored["review_reason"] = f"{_REFLECTION_APPLY_FAILED_PREFIX}{edit_result['error']}"
                     stored["updated_at"] = now
                     if getattr(self, "db_handle", None) is None:
                         self._save_reflections()
@@ -848,6 +913,8 @@ class _SkillsStorageMixin:
                 return {"applied": False, "error": "YAML frontmatter changed; refusing to update SKILL.md"}
 
             backup_path = self._backup_skill_md(skill_id, content)
+            if not backup_path:
+                return {"applied": False, "error": "Cannot write SKILL.md backup; refusing to update"}
             tmp_path = md_path.with_name(f"{md_path.name}.{os.getpid()}.{time.time_ns()}.tmp")
             try:
                 tmp_path.write_text(updated, encoding="utf-8")

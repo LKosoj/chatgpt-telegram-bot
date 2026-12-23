@@ -193,6 +193,11 @@ DEFAULT_RULES: "tuple[CommandRule, ...]" = (
         decision="deny",
         reason=_PIP_BREAK_SYSTEM_PACKAGES_REASON,
     ),
+    CommandRule(
+        pattern=_CMD_PREFIX + r"(?:npx|bunx|pnpm\s+dlx|yarn\s+dlx|npm\s+(?:exec|x))\s+(?:-\S+\s+)*skills(?:@\S+)?(?=\s|$)",
+        decision="deny",
+        reason="skills are added manually by the administrator",
+    ),
 )
 
 DEFAULT_POLICY = CommandPolicy(mode="denylist", rules=DEFAULT_RULES)
@@ -479,7 +484,8 @@ def evaluate_command(command: str, policy: CommandPolicy) -> CommandDecision:
         decision = "deny" if policy.mode == "allowlist" else "require_approval"
         return CommandDecision(
             decision=decision,
-            reason=f"command longer than {MAX_NORMALIZE_LENGTH} characters is not analyzed",
+            reason=f"command longer than {MAX_NORMALIZE_LENGTH} characters is not analyzed; "
+            "split it into several shorter commands",
             matched=None,
         )
     scannable = normalize_command(command)

@@ -107,14 +107,6 @@ class HindsightUIMixin:
         if action == "report":
             await self._send_memory_report(update, user_id)
             return
-        if action == "candidates":
-            rows = await self._candidate_documents(user_id)
-            await message.reply_text(
-                self._memory_candidates_text(rows),
-                reply_markup=self._memory_candidates_menu(rows),
-                parse_mode=None,
-            )
-            return
         if action == "clear":
             await message.reply_text(
                 self._ui_text("memory_clear_confirm_prompt"),
@@ -159,51 +151,6 @@ class HindsightUIMixin:
                 return
             if action == "report":
                 await self._send_memory_report(update, user_id)
-                return
-            if action == "candidates":
-                rows = await self._candidate_documents(user_id)
-                await self._safe_edit_message_text(
-                    query,
-                    self._memory_candidates_text(rows),
-                    reply_markup=self._memory_candidates_menu(rows),
-                    parse_mode=None,
-                )
-                return
-            if action.startswith("candidate:"):
-                document_id = self._callback_id(action)
-                row = await self._candidate_document(user_id, document_id)
-                await self._safe_edit_message_text(
-                    query,
-                    self._memory_candidate_detail_text(row),
-                    reply_markup=(
-                        self._memory_candidate_detail_menu(document_id)
-                        if row
-                        else self._memory_candidates_menu([])
-                    ),
-                    parse_mode=None,
-                )
-                return
-            if action.startswith("approve:"):
-                document_id = self._callback_id(action)
-                text = await self._approve_candidate_document(user_id, document_id)
-                rows = await self._candidate_documents(user_id)
-                await self._safe_edit_message_text(
-                    query,
-                    text,
-                    reply_markup=self._memory_candidates_menu(rows),
-                    parse_mode=None,
-                )
-                return
-            if action.startswith("discard:"):
-                document_id = self._callback_id(action)
-                text = await self._discard_candidate_document(user_id, document_id)
-                rows = await self._candidate_documents(user_id)
-                await self._safe_edit_message_text(
-                    query,
-                    text,
-                    reply_markup=self._memory_candidates_menu(rows),
-                    parse_mode=None,
-                )
                 return
             if action == "clear":
                 await self._safe_edit_message_text(
@@ -262,7 +209,6 @@ class HindsightUIMixin:
                 Button(self._ui_text("memory_btn_export", lang), callback_data="memory:export"),
             ],
             [Button(self._ui_text("memory_btn_report", lang), callback_data="memory:report")],
-            [Button(self._ui_text("memory_btn_candidates", lang), callback_data="memory:candidates")],
             [Button(self._ui_text("memory_btn_clear", lang), callback_data="memory:clear")],
             [Button(self._ui_text("memory_btn_close", lang), callback_data="memory:close")],
         ])
@@ -270,112 +216,16 @@ class HindsightUIMixin:
     async def _memory_status_text(self, helper, user_id: int, lang: str | None = None) -> str:
         bank_id = self.bank_id_for(user_id)
         count_text = await self._memory_count_text(bank_id)
-        candidate_count = await self._candidate_count(user_id)
         return (
             f"{self._ui_text('memory_menu_title', lang)}\n"
             f"{self._ui_text('memory_status_bank', lang, bank_id=bank_id)}\n"
-            f"{self._ui_text('memory_status_memories', lang, count=count_text)}\n"
-            f"{self._ui_text('memory_status_pending_candidates', lang, count=candidate_count)}\n\n"
+            f"{self._ui_text('memory_status_memories', lang, count=count_text)}\n\n"
             f"{self._ui_text('memory_status_commands_header', lang)}\n"
             "`/memory search <query>`\n"
-            "`/memory candidates`\n"
             "`/memory export`\n"
             "`/memory report`\n"
             "`/memory clear`"
         )
-
-    @staticmethod
-    def _callback_id(action: str) -> int | None:
-        raw = action.split(":", 1)[1] if ":" in action else ""
-        try:
-            return int(raw)
-        except (TypeError, ValueError):
-            return None
-
-    def _memory_candidates_text(self, rows: list[dict[str, Any]], lang: str | None = None) -> str:
-        if not rows:
-            return self._ui_text("memory_candidates_empty", lang)
-        lines = [self._ui_text("memory_candidates_header", lang)]
-        for row in rows:
-            preview = str(row.get("content") or "").replace("\n", " ")
-            if len(preview) > 120:
-                preview = preview[:120] + "..."
-            lines.append(
-                f"{row['id']}. {row.get('path')} v{row.get('version')} "
-                f"({row.get('kind')}): {preview}"
-            )
-        return "\n".join(lines)
-
-    def _memory_candidate_detail_text(self, row: dict[str, Any] | None, lang: str | None = None) -> str:
-        if not row:
-            return self._ui_text("memory_candidate_not_found", lang)
-        content = str(row.get("content") or "")
-        if len(content) > 3000:
-            content = content[:3000] + f"\n...[truncated {len(content) - 3000} chars]"
-        return (
-            f"Memory candidate {row['id']}\n"
-            f"Path: {row.get('path')}\n"
-            f"Kind: {row.get('kind')}\n"
-            f"Version: {row.get('version')}\n\n"
-            f"{content}"
-        )
-
-    def _memory_candidates_menu(self, rows: list[dict[str, Any]], lang: str | None = None) -> Keyboard:
-        buttons = [
-            [Button(str(row["path"])[:48], callback_data=f"memory:candidate:{row['id']}")]
-            for row in rows[:10]
-        ]
-        buttons.append([Button(self._ui_text("memory_btn_refresh", lang), callback_data="memory:candidates")])
-        buttons.append([Button(self._ui_text("memory_btn_back", lang), callback_data="memory:status")])
-        return Keyboard(buttons)
-
-    def _memory_candidate_detail_menu(self, document_id: int | None, lang: str | None = None) -> Keyboard:
-        if document_id is None:
-            return Keyboard([[Button(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")]])
-        return Keyboard([
-            [
-                Button(self._ui_text("memory_btn_approve", lang), callback_data=f"memory:approve:{document_id}"),
-                Button(self._ui_text("memory_btn_discard", lang), callback_data=f"memory:discard:{document_id}"),
-            ],
-            [Button(self._ui_text("memory_btn_back", lang), callback_data="memory:candidates")],
-        ])
-
-    async def _approve_candidate_document(self, user_id: int, document_id: int | None) -> str:
-        if self.db_handle is None or document_id is None:
-            return self._ui_text("memory_candidate_not_found")
-
-        async with self._memory_user_lock(user_id):
-            row = await self._db_run_sync(
-                self._load_candidate_for_approval_sync, user_id, document_id,
-            )
-            if not row:
-                return self._ui_text("memory_candidate_not_found")
-            try:
-                retained = await self._retain_memory_document(user_id, row)
-            except Exception as exc:
-                return f"Approve failed: {exc}"
-            if retained != 1:
-                return "Approve failed: memory document was not retained."
-            changed = await self._db_run_sync(
-                self._finalize_candidate_approval_sync,
-                user_id,
-                int(row["id"]),
-                str(row["path"]),
-            )
-            if not changed:
-                return self._ui_text("memory_candidate_not_found")
-            return self._ui_text("memory_candidate_approved", id=row["id"])
-
-    async def _discard_candidate_document(self, user_id: int, document_id: int | None) -> str:
-        if self.db_handle is None or document_id is None:
-            return self._ui_text("memory_candidate_not_found")
-        async with self._memory_user_lock(user_id):
-            changed = await self._db_run_sync(
-                self._discard_candidate_sync, user_id, document_id,
-            )
-        if not changed:
-            return self._ui_text("memory_candidate_not_found")
-        return self._ui_text("memory_candidate_discarded", id=document_id)
 
     async def _send_memory_search(self, message, helper, user_id: int, query: str) -> None:
         bank_id = self.bank_id_for(user_id)
@@ -469,14 +319,9 @@ class HindsightUIMixin:
             "",
         ]
 
-        candidate_count = await self._candidate_count(user_id)
-        if candidate_count > 0:
-            lines.append(f"Pending review candidates: `{candidate_count}`")
-            lines.append("")
-
         documents = await self._fetch_export_documents(user_id)
         if not documents:
-            lines.append("No approved memory documents yet.")
+            lines.append("No memory documents yet.")
             lines.append("")
         else:
             grouped: dict[str, list[dict[str, Any]]] = {}

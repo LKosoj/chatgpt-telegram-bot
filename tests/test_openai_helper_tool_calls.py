@@ -45,6 +45,7 @@ _tenacity.wait_fixed = lambda *args, **kwargs: None
 _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
+from bot.tool_router import ToolRoutingState
 from bot.chat_response_utils import EMPTY_MODEL_RESPONSE_ERROR  # noqa: E402
 from bot.llm.history_state import INTERRUPTED_TOOL_RESULT_NOTICE  # noqa: E402
 from bot.openai_helper import OpenAIHelper, default_max_tokens  # noqa: E402
@@ -3861,6 +3862,64 @@ async def test_agent_mode_defers_direct_result_and_continues_tool_loop():
     tool_messages = [message for message in helper.conversations[1] if message.get("role") == "tool"]
     assert tool_messages
     assert "/tmp/image.png" in tool_messages[0]["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plugins,expected_calls", [
+    (["stable_diffusion", "agent_tools"], 2),
+    (["stable_diffusion"], 0),
+])
+async def test_routed_multistep_task_continues_after_intermediate_image(plugins, expected_calls):
+    responses = {
+        "stable_diffusion.stable_diffusion": {
+            "direct_result": {"kind": "photo", "format": "path", "value": "/tmp/slide.png"},
+        },
+        "agent_tools.deliver_to_user": {
+            "direct_result": {
+                "kind": "final",
+                "format": "mixed",
+                "text": "presentation ready",
+                "artifacts": [{"kind": "file", "format": "path", "value": "/tmp/deck.pptx"}],
+            },
+        },
+    }
+    manager = DummyPluginManager(
+        responses,
+        specs=[{"type": "function", "function": {"name": "agent_tools.deliver_to_user"}}],
+    )
+    manager.is_function_allowed = lambda name, allowed: name.split(".")[0] in allowed
+    helper = _make_helper(
+        manager,
+        client=DummyClient([
+            # Обычный режим: ответ одним текстом потерял бы отложенную картинку
+            FakeResponse(content="presentation ready"),
+            FakeResponse(tool_calls=[
+                FakeToolCall("agent_tools.deliver_to_user", json.dumps({"text": "presentation ready"})),
+            ]),
+        ]),
+    )
+    helper.conversations[1] = [{"role": "system", "content": "assistant prompt"}]
+    helper.chat_modes_registry = types.SimpleNamespace(
+        get_mode_by_key=lambda _key: None,
+        get_mode_by_system_prompt=lambda _content: None,
+    )
+    routing = ToolRoutingState(
+        routed=True, active_plugins=list(plugins), full_allowed_plugins=list(plugins)
+    )
+
+    out, _tools_used = await helper._handle_function_call(
+        chat_id=1,
+        response=FakeResponse(tool_calls=[
+            FakeToolCall("stable_diffusion.stable_diffusion", "{}", id="call-image"),
+        ]),
+        stream=False,
+        allowed_plugins=list(plugins),
+        user_id=1,
+        tool_routing=routing,
+    )
+
+    assert helper.client.calls == expected_calls
+    assert out["direct_result"]["kind"] == ("final" if expected_calls else "photo")
 
 
 @pytest.mark.asyncio

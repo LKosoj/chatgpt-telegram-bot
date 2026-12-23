@@ -36,6 +36,16 @@ class FakeOpenAI:
         )
 
 
+class FakeHindsight:
+    enabled = True
+
+    def __init__(self):
+        self.retained = []
+
+    async def retain_memories(self, bank_id, items, **kwargs):
+        self.retained.extend(item["content"] for item in items)
+
+
 @pytest.fixture()
 def plugin(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "dream.db"))
@@ -53,7 +63,7 @@ def plugin(tmp_path, monkeypatch):
             "hindsight_dream_enabled": True,
         },
     )
-    plugin.client = SimpleNamespace(enabled=True)
+    plugin.client = FakeHindsight()
     plugin.db_handle = DbHandle(db)
     yield plugin
     Database._reset_singleton()
@@ -70,7 +80,7 @@ async def _seed_user_events(plugin, user_id=42):
     ))
 
 
-async def test_dream_tick_writes_candidate_and_advances_watermark(plugin):
+async def test_dream_tick_saves_document_and_advances_watermark(plugin):
     plugin.openai.content = json.dumps({
         "documents": [{
             "path": "profile/preferences.md",
@@ -92,7 +102,7 @@ async def test_dream_tick_writes_candidate_and_advances_watermark(plugin):
 
     assert doc["path"] == "profile/preferences.md"
     assert doc["kind"] == "profile"
-    assert doc["status"] == "candidate"
+    assert doc["status"] == "approved"
     assert "concise" in doc["content"]
     assert state["last_event_id"] == 2
     assert run["status"] == "completed"
@@ -100,7 +110,7 @@ async def test_dream_tick_writes_candidate_and_advances_watermark(plugin):
     assert any("json" in m["content"].lower() for m in dream_user_messages)
 
 
-async def test_dream_tick_writes_lesson_as_candidate_only(plugin):
+async def test_dream_tick_saves_lesson_as_verified(plugin):
     plugin.openai.content = json.dumps({
         "documents": [{
             "path": "tools/pytest.md",
@@ -118,9 +128,9 @@ async def test_dream_tick_writes_lesson_as_candidate_only(plugin):
 
     assert doc["path"] == "tools/pytest.md"
     assert doc["kind"] == "lesson"
-    assert doc["status"] == "candidate"
-    assert doc["lesson_type"] == "lesson_candidate"
-    assert doc["verified_at"] is None
+    assert doc["status"] == "approved"
+    assert doc["lesson_type"] == "lesson_verified"
+    assert doc["verified_at"] is not None
 
 
 async def test_dream_tick_leaves_watermark_when_model_output_is_invalid(plugin):
@@ -261,7 +271,7 @@ async def test_dream_tick_consolidates_existing_document_via_update(plugin):
         "SELECT status, content, version FROM hindsight_memory_documents WHERE version = 2"
     )
     assert doc is not None
-    assert doc["status"] == "candidate"
+    assert doc["status"] == "approved"
     # Merged via apply_consolidation_actions (keeps the "- " bullet), not the
     # extractor's raw full-rewrite sentence.
     assert doc["content"] == "- User prefers concise answers and dark mode."
@@ -293,3 +303,67 @@ async def test_dream_tick_consolidation_none_skips_candidate(plugin):
     run = await plugin.db_handle.fetch_one("SELECT status FROM hindsight_dream_runs")
     assert run["status"] == "completed"
     assert len(plugin.openai.calls) == 2
+
+
+async def _insert_candidate(plugin, content, version, path="profile/preferences.md"):
+    await plugin.db_handle.execute(
+        """
+        INSERT INTO hindsight_memory_documents (user_id, path, kind, content, content_hash, version, status)
+        VALUES (42, ?, 'profile', ?, 'h', ?, 'candidate')
+        """,
+        (path, content, version),
+    )
+
+
+async def test_dream_tick_merges_old_duplicate_candidates_without_losing_lines(plugin):
+    await _insert_candidate(plugin, "- one\n- two", 1)
+    await _insert_candidate(plugin, "- two\n- three", 2)
+    await _insert_candidate(plugin, "- other", 1, path="projects/bot.md")
+
+    await plugin._dream_tick(application=None)
+
+    rows = await plugin.db_handle.fetch_all(
+        "SELECT path, version, status, content FROM hindsight_memory_documents ORDER BY path, version"
+    )
+    assert [(r["path"], r["version"], r["status"]) for r in rows] == [
+        ("profile/preferences.md", 1, "superseded"),
+        ("profile/preferences.md", 2, "approved"),
+        ("projects/bot.md", 1, "approved"),
+    ]
+    assert rows[1]["content"] == "- one\n- two\n- three"
+    assert sorted(plugin.client.retained) == ["- one\n- two\n- three", "- other"]
+
+
+async def test_dream_tick_extends_unsaved_document_and_saves_it_without_confirmation(plugin):
+    await _insert_candidate(plugin, "- old fact", 1)
+    plugin.openai.content = json.dumps({"documents": [{
+        "path": "profile/preferences.md", "kind": "profile", "content": "- new fact",
+    }]})
+    plugin.openai.responses = ["ADD: new fact"]
+    await _seed_user_events(plugin)
+
+    await plugin._dream_tick(application=None)
+
+    [doc] = await plugin.db_handle.fetch_all(
+        "SELECT content FROM hindsight_memory_documents WHERE status = 'approved'"
+    )
+    assert doc["content"] == "- old fact\n- new fact"
+    assert plugin.client.retained == [doc["content"]]
+
+
+async def test_document_is_saved_on_next_tick_after_service_failure(plugin):
+    async def unavailable(*args, **kwargs):
+        raise RuntimeError("service down")
+
+    await _insert_candidate(plugin, "- fact", 1)
+    working = plugin.client.retain_memories
+    plugin.client.retain_memories = unavailable
+    await plugin._dream_tick(application=None)
+    row = await plugin.db_handle.fetch_one("SELECT status FROM hindsight_memory_documents")
+    assert row["status"] == "candidate"
+
+    plugin.client.retain_memories = working
+    await plugin._dream_tick(application=None)
+    row = await plugin.db_handle.fetch_one("SELECT status FROM hindsight_memory_documents")
+    assert row["status"] == "approved"
+    assert plugin.client.retained == ["- fact"]

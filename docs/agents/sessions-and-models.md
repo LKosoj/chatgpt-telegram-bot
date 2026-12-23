@@ -44,6 +44,18 @@ Public methods of `bot/llm/history_state.py::HistoryStateMixin`:
 `_fallback_trim_with_summary()` (`bot/llm/compaction.py`) keeps the head and replaces the cut part with a
 bounded excerpt built without a model call. History must be compacted, never silently dropped.
 
+## Prompt cache
+
+- LLMGateway caches the unchanged beginning of a request, but moves every `system` message to the front. A
+  `system` insertion that differs between requests therefore resets the cache of the whole history, even when it
+  is the last message.
+- Build such insertions with `bot/chat_response_utils.py::late_system_message`. `late_system_messages_as_user`
+  sends them as marked `user` messages right before the provider call. Text that stays fixed for the session
+  (mode, language, baseline memory) remains a plain `system` message.
+- Tool specs are part of the beginning too, so the routed tool set only grows within a session
+  (`bot/tool_router.py::keep_previous_tools`).
+- `cached_tokens` is written to the `LLM request completed` log line and to `llm_call` session-log events.
+
 ## Utility model calls
 
 Use `bot/model_utilities.py::ModelUtilities` for cheap one-off calls: `one_shot`, `classify_json`,

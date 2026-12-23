@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from ...utils import compute_session_scope_key
 from ..hooks import BeforeChatRequestPayload
+from ...chat_response_utils import late_system_message
 from .skills_mixin import _dynamic_insert_index
 
 
@@ -221,26 +222,19 @@ class _PlansMixin:
 
         dyn_idx = _dynamic_insert_index(new_messages)
         if checkpoint:
-            new_messages.insert(dyn_idx, {
-                "role": "system",
-                "content": _WORKING_CHECKPOINT_MARKER + self._format_working_checkpoint(checkpoint),
-            })
+            new_messages.insert(dyn_idx, late_system_message(
+                _WORKING_CHECKPOINT_MARKER + self._format_working_checkpoint(checkpoint),
+            ))
             dyn_idx += 1
         if pending:
             reason = str(pending.get("reason") or "errors")
             task_id = str(pending.get("task_id") or "")
             body = self._replan_message_body(reason, task_id)
-            new_messages.insert(dyn_idx, {
-                "role": "system",
-                "content": body,
-            })
+            new_messages.insert(dyn_idx, late_system_message(body))
             dyn_idx += 1
         if pending_verify:
             task_id = str(pending_verify.get("task_id") or "")
-            new_messages.insert(dyn_idx, {
-                "role": "system",
-                "content": self._verify_message_body(task_id),
-            })
+            new_messages.insert(dyn_idx, late_system_message(self._verify_message_body(task_id)))
         return new_messages
 
 

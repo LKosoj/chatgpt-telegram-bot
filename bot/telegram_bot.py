@@ -20,7 +20,7 @@ from .utils import is_group_chat, get_thread_id, message_text, wrap_with_indicat
     edit_message_with_retry, get_stream_cutoff_values, is_allowed as is_allowed, is_admin, \
     get_remaining_budget_async, get_remaining_budget_for_user_async, is_within_budget_async as is_within_budget_async, \
     get_reply_to_message_id, record_chat_tokens_async, record_image_request_async, \
-    record_vision_tokens_async, record_tts_request_async, make_usage_tracker, error_handler, \
+    record_vision_tokens_async, record_tts_request_async, record_transcription_seconds_async, make_usage_tracker, error_handler, \
     is_direct_result, handle_direct_result, send_long_response_as_file, should_send_text_as_file, render_markdown_message_entities, \
     log_exception_shape, log_json_shape, log_value_shape, try_send_rich_markdown_response
 from .telegram_rich import (
@@ -747,10 +747,12 @@ class ChatGPTTelegramBot(
                 except ValueError:
                     pass
         await self._ensure_usage_tracker(user_id, str(user_id))
-        if kind in {"image", "tts"}:
+        if kind in {"image", "tts", "transcription"}:
             await get_remaining_budget_for_user_async(self.config, self.usage, user_id)
             if kind == "image":
                 return await record_image_request_async(self.usage, self.config, user_id, model)
+            if kind == "transcription":
+                return await record_transcription_seconds_async(self.usage, self.config, user_id, total_tokens)
             return await record_tts_request_async(self.usage, self.config, user_id, total_tokens, model)
         if source == "vision" or kind == "vision":
             return await record_vision_tokens_async(self.usage, self.config, user_id, total_tokens)
@@ -2505,6 +2507,7 @@ class ChatGPTTelegramBot(
             )
             if replied_file_context:
                 prompt = self._prompt_with_replied_file_context(prompt, replied_file_context)
+            prompt = self._prompt_with_replied_text(prompt, message)
 
             turn.model = await self.openai.get_current_model_async(conversation_key, session_id=session_id)
             await self._dispatch_session_reset(chat_id, user_id, reason="request_start", session_id=session_id)

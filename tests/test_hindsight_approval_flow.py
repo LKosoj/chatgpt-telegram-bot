@@ -94,16 +94,16 @@ async def _insert_candidate(
     return int(row["id"])
 
 
-async def test_approve_candidate_promotes_local_doc_and_retains_to_hindsight(plugin):
+async def test_save_candidate_promotes_local_doc_and_retains_to_hindsight(plugin):
     document_id = await _insert_candidate(plugin)
 
-    message = await plugin._approve_candidate_document(42, document_id)
+    saved = await plugin._save_candidate_document(42, document_id)
 
     row = await plugin.db_handle.fetch_one(
         "SELECT status, approved_at FROM hindsight_memory_documents WHERE id = ?",
         (document_id,),
     )
-    assert message == f"Approved memory candidate {document_id}."
+    assert saved is True
     assert row["status"] == "approved"
     assert row["approved_at"] is not None
     assert plugin.client.retained[0][0] == "telegram-42"
@@ -115,66 +115,51 @@ async def test_approve_candidate_promotes_local_doc_and_retains_to_hindsight(plu
     assert plugin.client.retained[0][2]["async_store"] is False
 
 
-async def test_discard_candidate_does_not_retain(plugin):
-    document_id = await _insert_candidate(plugin)
-
-    message = await plugin._discard_candidate_document(42, document_id)
-
-    row = await plugin.db_handle.fetch_one(
-        "SELECT status, discarded_at FROM hindsight_memory_documents WHERE id = ?",
-        (document_id,),
-    )
-    assert message == f"Discarded memory candidate {document_id}."
-    assert row["status"] == "discarded"
-    assert row["discarded_at"] is not None
-    assert plugin.client.retained == []
-
-
-async def test_approval_rejects_candidate_for_other_user(plugin):
+async def test_save_rejects_candidate_for_other_user(plugin):
     document_id = await _insert_candidate(plugin, user_id=99)
 
-    message = await plugin._approve_candidate_document(42, document_id)
+    saved = await plugin._save_candidate_document(42, document_id)
 
     row = await plugin.db_handle.fetch_one(
         "SELECT status FROM hindsight_memory_documents WHERE id = ?",
         (document_id,),
     )
-    assert message == "Memory candidate not found."
+    assert saved is False
     assert row["status"] == "candidate"
     assert plugin.client.retained == []
 
 
-async def test_approval_does_not_finalize_when_retention_drops_document(plugin):
+async def test_document_dropped_by_sensitive_filter_is_discarded(plugin):
     document_id = await _insert_candidate(
         plugin,
         content="password=super-secret",
     )
 
-    message = await plugin._approve_candidate_document(42, document_id)
+    saved = await plugin._save_candidate_document(42, document_id)
 
     row = await plugin.db_handle.fetch_one(
         "SELECT status FROM hindsight_memory_documents WHERE id = ?",
         (document_id,),
     )
-    assert message == "Approve failed: memory document was not retained."
-    assert row["status"] == "candidate"
+    assert saved is False
+    assert row["status"] == "discarded"
     assert plugin.client.retained == []
 
 
-async def test_approval_allows_safe_content_when_path_contains_sensitive_word(plugin):
+async def test_save_allows_safe_content_when_path_contains_sensitive_word(plugin):
     document_id = await _insert_candidate(
         plugin,
         path="tools/token-budget.md",
         content="Use a small budget for lightweight review tasks.",
     )
 
-    message = await plugin._approve_candidate_document(42, document_id)
+    saved = await plugin._save_candidate_document(42, document_id)
 
     row = await plugin.db_handle.fetch_one(
         "SELECT status FROM hindsight_memory_documents WHERE id = ?",
         (document_id,),
     )
-    assert message == f"Approved memory candidate {document_id}."
+    assert saved is True
     assert row["status"] == "approved"
     assert plugin.client.retained[0][1][0]["context"] == "Approved dream memory document."
 
@@ -248,7 +233,7 @@ async def test_clear_waits_for_inflight_approval_and_removes_local_doc(plugin):
     document_id = await _insert_candidate(plugin)
     plugin.client = BlockingHindsight()
 
-    approve_task = asyncio.create_task(plugin._approve_candidate_document(42, document_id))
+    save_task = asyncio.create_task(plugin._save_candidate_document(42, document_id))
     await plugin.client.retain_started.wait()
     clear_task = asyncio.create_task(plugin._clear_memory(SimpleNamespace(), 42))
     await asyncio.sleep(0)
@@ -256,12 +241,12 @@ async def test_clear_waits_for_inflight_approval_and_removes_local_doc(plugin):
     assert plugin.client.calls == ["retain-start"]
 
     plugin.client.release_retain.set()
-    approve_message, _ = await asyncio.gather(approve_task, clear_task)
+    saved, _ = await asyncio.gather(save_task, clear_task)
 
     docs = await plugin.db_handle.fetch_all(
         "SELECT * FROM hindsight_memory_documents WHERE user_id = 42"
     )
-    assert approve_message == f"Approved memory candidate {document_id}."
+    assert saved is True
     assert plugin.client.calls == ["retain-start", "retain-end", "clear"]
     assert docs == []
 

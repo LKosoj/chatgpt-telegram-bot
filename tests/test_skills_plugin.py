@@ -1,13 +1,11 @@
+import asyncio
 import importlib.machinery
 import importlib.util
 import json
 import logging
 import shutil
-import socket
 import sys
-import tarfile
 import types
-import zipfile
 from types import SimpleNamespace
 from pathlib import Path
 
@@ -19,7 +17,6 @@ if importlib.util.find_spec("markdown2") is None:
     _markdown2.markdown = lambda text, *args, **kwargs: text
     sys.modules["markdown2"] = _markdown2
 
-import bot.plugins.agent_tools as skills
 from bot.plugin_manager import PluginManager
 from bot.plugins.agent_tools import AgentToolsPlugin as SkillsPlugin
 
@@ -155,7 +152,8 @@ def test_skills_plugin_registers_specs(tmp_path, monkeypatch):
     monkeypatch.setenv("SKILLS_DIR", str(skills_dir))
     monkeypatch.setenv("PLUGIN_STORAGE_ROOT", str(storage_dir))
     monkeypatch.delenv("SKILLS_ALLOW_SCRIPTS", raising=False)
-    monkeypatch.delenv("SKILLS_ALLOW_INSTALLS", raising=False)
+    # Старая настройка больше ничего не включает.
+    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "true")
 
     pm = PluginManager(config={"plugins": ["agent_tools"]})
     specs = pm.get_functions_specs(helper=None, model_to_use="llmgateway/high", allowed_plugins=["agent_tools"])
@@ -175,8 +173,6 @@ def test_skills_plugin_registers_specs(tmp_path, monkeypatch):
         "agent_tools_get_skill",
         "agent_tools_get_skill_reference",
         "agent_tools_get_skill_resource",
-        "agent_tools_find_installable_skills",
-        "agent_tools_install_skill",
         "agent_tools_create_skill",
         "agent_tools_activate_skill",
         "agent_tools_get_skill_status",
@@ -469,6 +465,20 @@ async def test_skill_reference_rejects_unlisted_paths(tmp_path, monkeypatch):
 
     assert result["success"] is False
     assert "not listed" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_skill_reference_reads_own_file_not_mentioned_in_skill_md(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    skill_path = Path(plugin.available_skills["demo"]["path"])
+    (skill_path / "extra.md").write_text("# Extra\n", encoding="utf-8")
+
+    result = await plugin.execute(
+        "get_skill_reference", helper=None, skill_name="demo", reference_path="extra.md", chat_id=10, user_id=42,
+    )
+
+    assert result["success"] is True
+    assert result["content"] == "# Extra\n"
 
 
 @pytest.mark.asyncio
@@ -1141,7 +1151,7 @@ async def test_skill_reflection_blocks_prompt_injection_and_supports_update(tmp_
 
 
 @pytest.mark.asyncio
-async def test_subagent_timeout_returns_partial_artifacts(tmp_path, monkeypatch):
+async def test_subagent_inner_timeout_returns_partial_artifacts(tmp_path, monkeypatch):
     plugin = _make_plugin(tmp_path, monkeypatch)
     own_workdir = plugin._ensure_skill_workdir("demo", "chat:1")
     foreign_chat_workdir = plugin._ensure_skill_workdir("demo", "chat:999")
@@ -1170,1094 +1180,11 @@ async def test_subagent_timeout_returns_partial_artifacts(tmp_path, monkeypatch)
         request_context=None,
         parent_allowed_plugins=None,
     )
-    assert res["status"] == "timeout"
+    assert res["status"] == "error"
     assert "partial_artifacts" in res
     assert str(draft_file.resolve()) in res["partial_artifacts"]
     assert str(foreign_file.resolve()) not in res["partial_artifacts"]
     assert str(other_session_file.resolve()) not in res["partial_artifacts"]
-
-
-@pytest.mark.asyncio
-async def test_find_installable_skills_parses_cli_results(tmp_path, monkeypatch):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    async def fake_run(args, *, timeout):
-        assert args == ["find", "testing"]
-        return {
-            "success": True,
-            "returncode": 0,
-            "stdout": (
-                "Install with npx skills add <owner/repo@skill>\n\n"
-                "anthropics/skills@webapp-testing 63K installs\n"
-                "└ https://skills.sh/anthropics/skills/webapp-testing\n"
-            ),
-            "stderr": "",
-        }
-
-    plugin._run_skills_cli = fake_run
-
-    result = await plugin.execute("find_installable_skills", helper=None, query="testing")
-
-    assert result["success"] is True
-    assert result["results"] == [{
-        "package": "anthropics/skills@webapp-testing",
-        "skill_name": "webapp-testing",
-        "summary": "63K installs",
-        "url": "https://skills.sh/anthropics/skills/webapp-testing",
-    }]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_can_be_disabled_by_env(tmp_path, monkeypatch):
-    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "false")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="anthropics/skills@webapp-testing",
-        confirmed=True,
-        chat_id=10,
-        user_id=42,
-    )
-
-    assert result["success"] is False
-    assert "disabled" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_allows_all_users_by_default(tmp_path, monkeypatch):
-    installed_dir = tmp_path / "global" / "webapp-testing"
-    installed_dir.mkdir(parents=True)
-    (installed_dir / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: webapp-testing\n"
-            "description: Browser testing skill\n"
-            "---\n"
-            "# Webapp Testing\n"
-        ),
-        encoding="utf-8",
-    )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    async def fake_run(args, *, timeout):
-        if args[:2] == ["add", "anthropics/skills@webapp-testing"]:
-            return {"success": True, "returncode": 0, "stdout": "installed\n", "stderr": ""}
-        if args == ["ls", "-g", "--json"]:
-            return {
-                "success": True,
-                "returncode": 0,
-                "stdout": json.dumps([{"name": "webapp-testing", "path": str(installed_dir)}]),
-                "stderr": "",
-            }
-        raise AssertionError(f"Unexpected skills CLI args: {args}")
-
-    plugin._run_skills_cli = fake_run
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="anthropics/skills@webapp-testing",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["skill"] == "webapp-testing"
-    assert result["sync"] == "copied_to_skills_dir"
-    assert "webapp-testing" in plugin.available_skills
-    assert (tmp_path / "skills" / "webapp-testing" / "SKILL.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_install_skill_restricts_to_configured_users(tmp_path, monkeypatch):
-    monkeypatch.setenv("SKILLS_INSTALL_ADMIN_USER_IDS", "42")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="owner/repo@restricted-skill",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "allow-list" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_syncs_existing_cli_install_when_add_fails(tmp_path, monkeypatch):
-    installed_dir = tmp_path / "global" / "existing-skill"
-    installed_dir.mkdir(parents=True)
-    (installed_dir / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: existing-skill\n"
-            "description: Already installed globally\n"
-            "---\n"
-            "# Existing Skill\n"
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "true")
-    monkeypatch.setenv("SKILLS_INSTALL_ADMIN_USER_IDS", "42")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    async def fake_run(args, *, timeout):
-        if args[:2] == ["add", "owner/repo@existing-skill"]:
-            return {"success": False, "returncode": 1, "stdout": "", "stderr": "already installed\n"}
-        if args == ["ls", "-g", "--json"]:
-            return {
-                "success": True,
-                "returncode": 0,
-                "stdout": json.dumps([{"name": "existing-skill", "path": str(installed_dir)}]),
-                "stderr": "",
-            }
-        raise AssertionError(f"Unexpected skills CLI args: {args}")
-
-    plugin._run_skills_cli = fake_run
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="owner/repo@existing-skill",
-        confirmed=True,
-        chat_id=10,
-        user_id=42,
-    )
-
-    assert result["success"] is True
-    assert result["sync"] == "copied_to_skills_dir"
-    assert "warning" in result
-    assert "existing-skill" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_nested_target_path(tmp_path, monkeypatch):
-    installed_dir = tmp_path / "global" / "existing-skill"
-    installed_dir.mkdir(parents=True)
-    (installed_dir / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: existing-skill\n"
-            "description: Existing skill installed into nested target\n"
-            "---\n"
-            "# Existing Skill\n"
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "true")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    async def fake_run(args, *, timeout):
-        if args[:2] == ["add", "owner/repo@existing-skill"]:
-            return {"success": True, "returncode": 0, "stdout": "installed\n", "stderr": ""}
-        if args == ["ls", "-g", "--json"]:
-            return {
-                "success": True,
-                "returncode": 0,
-                "stdout": json.dumps([{"name": "existing-skill", "path": str(installed_dir)}]),
-                "stderr": "",
-            }
-        raise AssertionError(f"Unexpected skills CLI args: {args}")
-
-    plugin._run_skills_cli = fake_run
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="owner/repo@existing-skill",
-        skill_name="META-SKILLS/existing-skill",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["skill"] == "META-SKILLS/existing-skill"
-    assert result["source_skill"] == "existing-skill"
-    assert "META-SKILLS/existing-skill" in plugin.available_skills
-    assert (tmp_path / "skills" / "META-SKILLS" / "existing-skill" / "SKILL.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_local_directory_source(tmp_path, monkeypatch):
-    source_dir = tmp_path / "source skills" / "local-skill"
-    source_dir.mkdir(parents=True)
-    (source_dir / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: local-skill\n"
-            "description: Local directory skill\n"
-            "---\n"
-            "# Local Skill\n"
-        ),
-        encoding="utf-8",
-    )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package=str(source_dir),
-        skill_name="META-SKILLS/local-skill",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "local"
-    assert result["skill"] == "META-SKILLS/local-skill"
-    assert "META-SKILLS/local-skill" in plugin.available_skills
-    assert (tmp_path / "skills" / "META-SKILLS" / "local-skill" / "SKILL.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_zip_archive_source(tmp_path, monkeypatch):
-    archive_path = tmp_path / "archived-skill.zip"
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr(
-            "repo-main/archived-skill/SKILL.md",
-            (
-                "---\n"
-                "name: archived-skill\n"
-                "description: Archived skill\n"
-                "---\n"
-                "# Archived Skill\n"
-            ),
-        )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package=str(archive_path),
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "local"
-    assert result["skill"] == "archived-skill"
-    assert "archived-skill" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_tar_archive_source(tmp_path, monkeypatch):
-    source_dir = tmp_path / "tar-src" / "tar-skill"
-    source_dir.mkdir(parents=True)
-    (source_dir / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: tar-skill\n"
-            "description: Tar skill\n"
-            "---\n"
-            "# Tar Skill\n"
-        ),
-        encoding="utf-8",
-    )
-    archive_path = tmp_path / "tar-skill.tar.gz"
-    with tarfile.open(archive_path, "w:gz") as archive:
-        archive.add(source_dir, arcname="bundle/tar-skill")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package=str(archive_path),
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "local"
-    assert result["skill"] == "tar-skill"
-    assert "tar-skill" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_markdown_file_source(tmp_path, monkeypatch):
-    source_file = tmp_path / "single-skill.md"
-    source_file.write_text(
-        (
-            "---\n"
-            "name: single-skill\n"
-            "description: Single file skill\n"
-            "---\n"
-            "# Single Skill\n"
-        ),
-        encoding="utf-8",
-    )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package=str(source_file),
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "local"
-    assert result["skill"] == "single-skill"
-    assert (tmp_path / "skills" / "single-skill" / "SKILL.md").exists()
-
-
-def test_download_url_to_path_delegates_to_net_safety(tmp_path, monkeypatch):
-    """_download_url_to_path must go through net_safety.safe_urlopen, not some
-    accidentally-unwired copy of the old urllib logic."""
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    calls = []
-
-    class FakeResponse:
-        def __init__(self, data: bytes):
-            self._data = data
-            self._pos = 0
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *exc_info):
-            return False
-
-        def read(self, amt=None):
-            if amt is None:
-                chunk = self._data[self._pos:]
-                self._pos = len(self._data)
-                return chunk
-            chunk = self._data[self._pos:self._pos + amt]
-            self._pos += len(chunk)
-            return chunk
-
-    def fake_safe_urlopen(url, *, timeout, max_bytes):
-        calls.append({"url": url, "timeout": timeout, "max_bytes": max_bytes})
-        return FakeResponse(b"zip-bytes")
-
-    monkeypatch.setattr(skills.net_safety, "safe_urlopen", fake_safe_urlopen)
-
-    # 93.184.216.34 is a public IP literal, so validate_public_url's getaddrinfo()
-    # resolves it locally without a real DNS query or network reachability check.
-    target_path, error = plugin._download_url_to_path(
-        "https://93.184.216.34/remote-skill.zip", tmp_path
-    )
-
-    assert error is None
-    assert calls == [{
-        "url": "https://93.184.216.34/remote-skill.zip",
-        "timeout": plugin.install_timeout,
-        "max_bytes": plugin.install_max_bytes,
-    }]
-    assert target_path.read_bytes() == b"zip-bytes"
-
-
-def test_validate_external_url_wrapper_matches_net_safety(tmp_path, monkeypatch):
-    """_validate_external_url/_resolve_safe_ip must delegate to net_safety, not a
-    stale local copy of the same logic."""
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    monkeypatch.setattr(skills.net_safety, "validate_public_url", lambda url: f"refused:{url}")
-    assert plugin._validate_external_url("http://example.test/x") == "refused:http://example.test/x"
-
-    monkeypatch.setattr(skills.net_safety, "resolve_public_ip", lambda host: f"resolved:{host}")
-    assert plugin._resolve_safe_ip("example.test") == "resolved:example.test"
-
-
-def test_download_url_to_path_handles_unicode_error_like_other_validation_errors(tmp_path, monkeypatch):
-    """A hostname label > 63 octets makes socket.getaddrinfo raise UnicodeError (IDNA
-    encoding fails before any DNS lookup) instead of socket.gaierror. Before T03-review.md
-    round 1 WARNING 2 was fixed, this UnicodeError escaped net_safety.validate_public_url
-    unhandled and propagated out of _download_url_to_path raw, instead of the graceful
-    (None, "Refused to download skill source URL: ...") every other rejection reason
-    returns. No monkeypatching of getaddrinfo: the failure is a pure IDNA-encoding error,
-    not a network call."""
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    target_path, error = plugin._download_url_to_path(
-        "http://" + "a" * 300 + ".example/skill.zip", tmp_path
-    )
-
-    assert target_path is None
-    assert error is not None
-    assert error.startswith("Refused to download skill source URL:")
-
-
-@pytest.mark.asyncio
-async def test_install_skill_rejects_url_resolving_to_private_ip(tmp_path, monkeypatch):
-    """End-to-end: install_skill with a URL resolving to a private/link-local IP
-    (the cloud metadata endpoint) is refused without ever reaching _safe_open."""
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    def fake_getaddrinfo(host, *_args, **_kwargs):
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0))]
-
-    monkeypatch.setattr(skills.net_safety.socket, "getaddrinfo", fake_getaddrinfo)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="http://169.254.169.254/x.zip",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "169.254.169.254" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_url_archive_source(tmp_path, monkeypatch):
-    archive_path = tmp_path / "remote-skill.zip"
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr(
-            "remote-skill/SKILL.md",
-            (
-                "---\n"
-                "name: remote-skill\n"
-                "description: Remote archive skill\n"
-                "---\n"
-                "# Remote Skill\n"
-            ),
-        )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    def fake_download(url, temp_dir):
-        assert url == "https://example.test/remote-skill.zip"
-        target = temp_dir / "remote-skill.zip"
-        shutil.copy2(archive_path, target)
-        return target, None
-
-    plugin._download_url_to_path = fake_download
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://example.test/remote-skill.zip",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "url"
-    assert result["skill"] == "remote-skill"
-    assert "remote-skill" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_github_repo_url_install_all(tmp_path, monkeypatch):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "research").mkdir(parents=True)
-    (repo_dir / "META-SKILLS" / "belief-check").mkdir(parents=True)
-    (repo_dir / "research" / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: research\n"
-            "description: Research skill\n"
-            "---\n"
-            "# Research\n"
-        ),
-        encoding="utf-8",
-    )
-    (repo_dir / "META-SKILLS" / "belief-check" / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: belief-check\n"
-            "description: Belief check skill\n"
-            "---\n"
-            "# Belief Check\n"
-        ),
-        encoding="utf-8",
-    )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: "/usr/bin/git" if name == "git" else real_which(name),
-    )
-
-    def fake_clone(source, temp_dir, branch=None):
-        assert source == "https://github.com/LKosoj/skills"
-        target = temp_dir / "git-source"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    plugin._clone_git_source = fake_clone
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/LKosoj/skills",
-        install_all=True,
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "git"
-    assert result["count"] == 2
-    assert {entry["skill"] for entry in result["installed"]} == {
-        "META-SKILLS/belief-check",
-        "research",
-    }
-    assert "META-SKILLS/belief-check" in plugin.available_skills
-    assert "research" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_github_repo_url_falls_back_to_archive_without_git(tmp_path, monkeypatch):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "fallback").mkdir(parents=True)
-    (repo_dir / "fallback" / "SKILL.md").write_text(
-        (
-            "---\n"
-            "name: fallback\n"
-            "description: Fallback skill\n"
-            "---\n"
-            "# Fallback\n"
-        ),
-        encoding="utf-8",
-    )
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: None if name == "git" else real_which(name),
-    )
-
-    def fail_clone(source, temp_dir):
-        raise AssertionError("git clone should not be used when git is unavailable")
-
-    def fake_download_github(source, temp_dir):
-        assert source == "https://github.com/LKosoj/skills"
-        target = temp_dir / "github-archive"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    plugin._clone_git_source = fail_clone
-    plugin._download_github_repo_source = fake_download_github
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/LKosoj/skills",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["source_kind"] == "git"
-    assert result["skill"] == "fallback"
-    assert "fallback" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_lists_candidates_for_multi_skill_repo_without_install_all(tmp_path, monkeypatch):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "one").mkdir(parents=True)
-    (repo_dir / "two").mkdir(parents=True)
-    (repo_dir / "one" / "SKILL.md").write_text("# One\n", encoding="utf-8")
-    (repo_dir / "two" / "SKILL.md").write_text("# Two\n", encoding="utf-8")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: "/usr/bin/git" if name == "git" else real_which(name),
-    )
-
-    def fake_clone(source, temp_dir, branch=None):
-        target = temp_dir / "git-source"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    plugin._clone_git_source = fake_clone
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/LKosoj/skills",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert result["source_kind"] == "git"
-    assert "multiple skills" in result["error"]
-    assert result["available_skills"] == [
-        {"skill_name": "one", "path": "one"},
-        {"skill_name": "two", "path": "two"},
-    ]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_selects_nested_candidate_with_duplicate_basename(tmp_path, monkeypatch):
-    repo = tmp_path / "source"
-    for branch in ("a", "b"):
-        skill = _write_skill(repo / branch)
-        (skill / "SKILL.md").write_text(f"---\nname: demo\n---\n# {branch}\n", encoding="utf-8")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    listed = await _approved_skill_execute(plugin, "install_skill", package=str(repo), chat_id=10, user_id=999)
-    assert [item["skill_name"] for item in listed["available_skills"]] == ["a/demo", "b/demo"]
-    result = await _approved_skill_execute(
-        plugin, "install_skill", package=str(repo), skill_name="b/demo", chat_id=10, user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["skill"] == "b/demo"
-    assert (tmp_path / "skills/b/demo/SKILL.md").read_text(encoding="utf-8").endswith("# b\n")
-    assert not (tmp_path / "skills/a/demo").exists()
-
-
-def test_github_repo_info_parses_tree_url_with_subpath():
-    plugin = SkillsPlugin()
-    info = plugin._github_repo_info(
-        "https://github.com/wgwtest/novel-writing/tree/main/novel-writing"
-    )
-    assert info == ("wgwtest", "novel-writing", "main", "novel-writing")
-
-
-def test_github_repo_info_parses_tree_url_with_nested_subpath():
-    plugin = SkillsPlugin()
-    info = plugin._github_repo_info(
-        "https://github.com/owner/repo/tree/main/path/to/skill"
-    )
-    assert info == ("owner", "repo", "main", "path/to/skill")
-
-
-def test_is_git_repo_url_accepts_tree_subpath_url():
-    plugin = SkillsPlugin()
-    assert plugin._is_git_repo_url(
-        "https://github.com/wgwtest/novel-writing/tree/main/novel-writing"
-    ) is True
-    # blob/raw/archive/releases should still be rejected
-    assert plugin._is_git_repo_url(
-        "https://github.com/owner/repo/blob/main/README.md"
-    ) is False
-
-
-def test_github_blob_info_parses_skill_md_url():
-    plugin = SkillsPlugin()
-    info = plugin._github_blob_info(
-        "https://github.com/wgwtest/novel-writing/blob/main/novel-writing/SKILL.md"
-    )
-    assert info == ("wgwtest", "novel-writing", "main", ["novel-writing", "SKILL.md"])
-
-
-def test_github_blob_info_returns_none_for_non_blob_url():
-    plugin = SkillsPlugin()
-    assert plugin._github_blob_info("https://github.com/owner/repo") is None
-    assert (
-        plugin._github_blob_info("https://github.com/owner/repo/tree/main/dir") is None
-    )
-
-
-def test_source_kind_for_blob_skill_md_is_git():
-    plugin = SkillsPlugin()
-    assert (
-        plugin._skill_install_source_kind(
-            "https://github.com/wgwtest/novel-writing/blob/main/novel-writing/SKILL.md"
-        )
-        == "git"
-    )
-    assert (
-        plugin._skill_install_source_kind(
-            "https://github.com/wgwtest/novel-writing/blob/main/CONTRIBUTING.md"
-        )
-        == "url"
-    )
-
-
-def test_rewrite_github_blob_to_raw_for_markdown():
-    plugin = SkillsPlugin()
-    info = plugin._github_blob_info(
-        "https://github.com/owner/repo/blob/main/docs/skill.md"
-    )
-    rewritten, err = plugin._rewrite_github_blob_to_raw(info)
-    assert err is None
-    assert rewritten == "https://raw.githubusercontent.com/owner/repo/main/docs/skill.md"
-
-
-def test_rewrite_github_blob_to_raw_rejects_non_markdown():
-    plugin = SkillsPlugin()
-    info = plugin._github_blob_info("https://github.com/owner/repo/blob/main/LICENSE")
-    rewritten, err = plugin._rewrite_github_blob_to_raw(info)
-    assert rewritten is None
-    assert "SKILL.md" in err
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_github_blob_url_pointing_at_skill_md(
-    tmp_path, monkeypatch
-):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "novel-writing" / "agents").mkdir(parents=True)
-    (repo_dir / "novel-writing" / "SKILL.md").write_text(
-        "---\nname: novel-writing\ndescription: Fiction\n---\n# Novel\n",
-        encoding="utf-8",
-    )
-    (repo_dir / "novel-writing" / "agents" / "openai.yaml").write_text(
-        "interface:\n  display_name: Novel\n", encoding="utf-8"
-    )
-    (repo_dir / "README.md").write_text("# Repo README\n", encoding="utf-8")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: "/usr/bin/git" if name == "git" else real_which(name),
-    )
-
-    captured = {}
-
-    def fake_clone_branch(source, temp_dir, branch):
-        captured["source"] = source
-        captured["branch"] = branch
-        target = temp_dir / "git-source"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    plugin._clone_git_source = fake_clone_branch
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/wgwtest/novel-writing/blob/main/novel-writing/SKILL.md",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True, result
-    assert result["source_kind"] == "git"
-    assert result["skill"] == "novel-writing"
-    assert captured["branch"] == "main"
-    assert captured["source"] == "https://github.com/wgwtest/novel-writing"
-    installed = tmp_path / "skills" / "novel-writing"
-    assert (installed / "SKILL.md").is_file()
-    assert (installed / "agents" / "openai.yaml").is_file()
-    assert not (installed / "README.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_github_blob_url_pointing_at_markdown_file(
-    tmp_path, monkeypatch
-):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    captured = {}
-
-    def fake_download(url, temp_dir):
-        captured["url"] = url
-        target = temp_dir / "helper.md"
-        target.write_text(
-            "---\nname: helper\ndescription: One-off helper\n---\n# Helper\n",
-            encoding="utf-8",
-        )
-        return target, None
-
-    plugin._download_url_to_path = fake_download
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/owner/repo/blob/main/docs/helper.md",
-        skill_name="helper",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True, result
-    assert result["source_kind"] == "url"
-    assert captured["url"] == (
-        "https://raw.githubusercontent.com/owner/repo/main/docs/helper.md"
-    )
-    assert (tmp_path / "skills" / "helper" / "SKILL.md").is_file()
-
-
-@pytest.mark.asyncio
-async def test_install_skill_rejects_github_blob_url_for_non_markdown(
-    tmp_path, monkeypatch
-):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    def fail_download(url, temp_dir):
-        raise AssertionError("must reject before download")
-
-    plugin._download_url_to_path = fail_download
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/owner/repo/blob/main/LICENSE",
-        skill_name="bad",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "SKILL.md" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_rejects_html_disguised_as_markdown(
-    tmp_path, monkeypatch
-):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    def fake_download(url, temp_dir):
-        target = temp_dir / "page.md"
-        target.write_text(
-            "<!DOCTYPE html>\n<html><body>not markdown</body></html>",
-            encoding="utf-8",
-        )
-        return target, None
-
-    plugin._download_url_to_path = fake_download
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://example.com/page.md",
-        skill_name="page",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "HTML" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_supports_github_tree_url_with_subpath(tmp_path, monkeypatch):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "novel-writing" / "agents").mkdir(parents=True)
-    (repo_dir / "novel-writing" / "SKILL.md").write_text(
-        "---\nname: novel-writing\ndescription: Fiction\n---\n# Novel\n",
-        encoding="utf-8",
-    )
-    (repo_dir / "novel-writing" / "agents" / "openai.yaml").write_text(
-        "interface:\n  display_name: Novel\n", encoding="utf-8"
-    )
-    (repo_dir / "README.md").write_text("# Repo README\n", encoding="utf-8")
-    (repo_dir / "other" / "stuff.txt").parent.mkdir(parents=True)
-    (repo_dir / "other" / "stuff.txt").write_text("noise", encoding="utf-8")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: "/usr/bin/git" if name == "git" else real_which(name),
-    )
-
-    captured = {}
-
-    def fake_clone_branch(source, temp_dir, branch):
-        captured["source"] = source
-        captured["branch"] = branch
-        target = temp_dir / "git-source"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    plugin._clone_git_source = fake_clone_branch
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/wgwtest/novel-writing/tree/main/novel-writing",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True, result
-    assert result["source_kind"] == "git"
-    assert result["skill"] == "novel-writing"
-    assert captured["branch"] == "main"
-    assert captured["source"] == "https://github.com/wgwtest/novel-writing"
-    installed = tmp_path / "skills" / "novel-writing"
-    assert (installed / "SKILL.md").is_file()
-    assert (installed / "agents" / "openai.yaml").is_file()
-    # subpath isolation: files outside novel-writing/ must not leak in
-    assert not (installed / "README.md").exists()
-    assert not (installed / "other").exists()
-    assert "novel-writing" in plugin.available_skills
-
-
-@pytest.mark.asyncio
-async def test_install_skill_github_tree_url_rejects_missing_subpath(tmp_path, monkeypatch):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "novel-writing").mkdir(parents=True)
-    (repo_dir / "novel-writing" / "SKILL.md").write_text("# X\n", encoding="utf-8")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: "/usr/bin/git" if name == "git" else real_which(name),
-    )
-
-    def fake_clone_branch(source, temp_dir, branch):
-        target = temp_dir / "git-source"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    plugin._clone_git_source = fake_clone_branch
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/wgwtest/novel-writing/tree/main/does-not-exist",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "does-not-exist" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_install_skill_github_tree_url_falls_back_to_archive_without_git(
-    tmp_path, monkeypatch
-):
-    repo_dir = tmp_path / "repo"
-    (repo_dir / "novel-writing").mkdir(parents=True)
-    (repo_dir / "novel-writing" / "SKILL.md").write_text(
-        "---\nname: novel-writing\ndescription: Fiction\n---\n# Novel\n",
-        encoding="utf-8",
-    )
-    (repo_dir / "other.md").write_text("noise", encoding="utf-8")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    real_which = shutil.which
-    monkeypatch.setattr(
-        "bot.plugins.agent_tools.shutil.which",
-        lambda name: None if name == "git" else real_which(name),
-    )
-
-    captured = {}
-
-    def fake_download(source, temp_dir):
-        captured["source"] = source
-        target = temp_dir / "archive-root"
-        shutil.copytree(repo_dir, target)
-        return target, None
-
-    # Patch _materialize_local_skill_source indirectly via _download_github_repo_source:
-    # we still want the subpath logic inside _download_github_repo_source to run.
-    plugin._download_url_to_path = lambda url, temp_dir: (None, "skip-real-download")
-
-    def fake_download_github(source, temp_dir):
-        # mimic full pipeline: materialize archive then enter subpath
-        captured["source"] = source
-        info = plugin._github_repo_info(source)
-        assert info is not None
-        _, _, _, subpath = info
-        target = temp_dir / "archive-root"
-        shutil.copytree(repo_dir, target)
-        if subpath:
-            return plugin._enter_repo_subpath(target, subpath)
-        return target, None
-
-    plugin._download_github_repo_source = fake_download_github
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package="https://github.com/wgwtest/novel-writing/tree/main/novel-writing",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True, result
-    assert result["skill"] == "novel-writing"
-    installed = tmp_path / "skills" / "novel-writing"
-    assert (installed / "SKILL.md").is_file()
-    assert not (installed / "other.md").exists()
-
-
-@pytest.mark.asyncio
-async def test_install_skill_rejects_archive_path_traversal(tmp_path, monkeypatch):
-    archive_path = tmp_path / "bad.zip"
-    with zipfile.ZipFile(archive_path, "w") as archive:
-        archive.writestr("../escape/SKILL.md", "# Escape\n")
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "install_skill",
-        helper=None,
-        package=str(archive_path),
-        skill_name="bad",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "escapes target directory" in result["error"]
-
-
-@pytest.mark.asyncio
-async def test_create_skill_creates_skill_markdown_and_refreshes_registry(tmp_path, monkeypatch):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await _approved_skill_execute(plugin,
-        "create_skill",
-        helper=None,
-        skill_name="custom/reviewer",
-        name="Reviewer",
-        description="Review generated text",
-        instructions="# Reviewer\n\nCheck factual claims.\n",
-        confirmed=True,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is True
-    assert result["skill"] == "custom/reviewer"
-    assert "custom/reviewer" in plugin.available_skills
-    skill_md = tmp_path / "skills" / "custom" / "reviewer" / "SKILL.md"
-    assert skill_md.exists()
-    details = await _approved_skill_execute(plugin,
-        "get_skill",
-        helper=None,
-        skill_name="custom/reviewer",
-        chat_id=10,
-        user_id=999,
-    )
-    assert details["skill"]["name"] == "Reviewer"
-    assert "Check factual claims" in details["skill"]["body"]
-
-
-@pytest.mark.asyncio
-async def test_create_skill_requires_confirmation(tmp_path, monkeypatch):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-
-    result = await plugin.execute(
-        "create_skill",
-        helper=None,
-        skill_name="custom/reviewer",
-        instructions="# Reviewer\n",
-        confirmed=False,
-        chat_id=10,
-        user_id=999,
-    )
-
-    assert result["success"] is False
-    assert "confirmation" in result["error"]
-    assert "custom/reviewer" not in plugin.available_skills
 
 
 @pytest.mark.asyncio
@@ -2480,29 +1407,36 @@ async def test_cleanup_after_delivery_idempotent_for_unknown_skill(tmp_path, mon
 
 
 @pytest.mark.asyncio
-async def test_skill_script_timeout_kills_process(tmp_path, monkeypatch):
+async def test_skill_script_returns_when_background_child_holds_output(tmp_path, monkeypatch):
+    from bot.plugins.agent_tools import skills_runner
+
+    monkeypatch.setattr(skills_runner, "SCRIPT_EXIT_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(skills_runner, "SCRIPT_EXIT_DRAIN_SECONDS", 0.2)
     plugin = _make_plugin(tmp_path, monkeypatch, allow_scripts=True, admin_ids="42")
-    plugin.script_timeout = 1
     skill_dir = tmp_path / "skills" / "demo"
-    (skill_dir / "scripts" / "slow.py").write_text(
-        "import time\n"
-        "time.sleep(5)\n",
+    (skill_dir / "scripts" / "spawn.py").write_text(
+        "import subprocess\n"
+        "subprocess.Popen(['sleep', '8'])\n"
+        "print('started', flush=True)\n",
         encoding="utf-8",
     )
     plugin.available_skills = plugin._scan_skills()
     await plugin.execute("activate_skill", helper=None, skill_name="demo", chat_id=10, user_id=42)
 
-    result = await plugin.execute(
-        "run_skill_script",
-        helper=None,
-        skill_name="demo",
-        script_name="slow.py",
-        chat_id=10,
-        user_id=42,
+    result = await asyncio.wait_for(
+        plugin.execute(
+            "run_skill_script",
+            helper=None,
+            skill_name="demo",
+            script_name="spawn.py",
+            chat_id=10,
+            user_id=42,
+        ),
+        timeout=6,
     )
 
-    assert result["success"] is False
-    assert "timed out" in result["error"]
+    assert result["success"] is True
+    assert "started" in result["stdout"]
 
 
 @pytest.mark.asyncio
@@ -2885,12 +1819,11 @@ async def test_on_before_chat_request_does_not_mutate_input(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_skill_script_timeout_kills_process_group(tmp_path, monkeypatch):
-    """Timeout must kill the entire process group, not just the direct child."""
+async def test_skill_script_cancel_kills_process_group(tmp_path, monkeypatch):
+    """Stopping the turn must kill the entire process group, not just the direct child."""
     import os
 
     plugin = _make_plugin(tmp_path, monkeypatch, allow_scripts=True, admin_ids="*")
-    plugin.script_timeout = 2
 
     scripts_dir = tmp_path / "skills" / "demo" / "scripts"
     # Script spawns a child that writes its own PID to a file, then sleeps.
@@ -2909,28 +1842,33 @@ async def test_skill_script_timeout_kills_process_group(tmp_path, monkeypatch):
     plugin.available_skills = plugin._scan_skills()
     await plugin.execute("activate_skill", helper=None, skill_name="demo", chat_id=10, user_id=42)
 
-    result = await plugin.execute(
+    task = asyncio.create_task(plugin.execute(
         "run_skill_script",
         helper=None,
         skill_name="demo",
         script_name="fork_sleep.py",
         chat_id=10,
         user_id=42,
-    )
+    ))
+    for _ in range(100):
+        if child_pid_file.exists() and child_pid_file.read_text().strip():
+            break
+        await asyncio.sleep(0.05)
+    assert child_pid_file.read_text().strip()
 
-    assert result["success"] is False
-    assert "timed out" in result["error"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
     # Give the kernel a moment to reap, then verify the child process is gone.
-    import asyncio as _asyncio
-    await _asyncio.sleep(0.3)
+    await asyncio.sleep(0.3)
 
     if child_pid_file.exists():
         child_pid = int(child_pid_file.read_text().strip())
         try:
             os.kill(child_pid, 0)
             # If we reach here, the process still exists — that's a failure.
-            raise AssertionError(f"Child process {child_pid} is still alive after timeout kill")
+            raise AssertionError(f"Child process {child_pid} is still alive after cancel")
         except ProcessLookupError:
             pass  # process is gone — expected
 
@@ -2990,177 +1928,6 @@ async def test_session_skill_state_persists_and_cleanup_is_isolated(tmp_path, mo
     b = await restored.execute('get_skill_status', None, skill_name='demo', chat_id=10, user_id=42, request_context=contexts[1])
     assert not a['success']
     assert b['state']['context']['task'] == 'b'
-
-@pytest.mark.asyncio
-async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
-    from bot.request_context import RequestContext
-
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    class Bot:
-        def __init__(self):
-            self.messages = []
-        async def send_message(self, **kwargs):
-            self.message = kwargs
-            self.messages.append(kwargs)
-            return SimpleNamespace(message_id=1)
-    bot = Bot()
-    plugins_map = {"agent_tools": plugin}
-    dispatched = []
-    async def _dispatch(update, context, text, *, session_id=None):
-        dispatched.append({"text": text, "session_id": session_id})
-    helper = SimpleNamespace(
-        bot=bot,
-        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
-        dispatch_callback_turn=_dispatch,
-    )
-    plugin.openai = helper
-    ctx = RequestContext(chat_id=10, user_id=42, session_id='a')
-    result = await plugin.execute(
-        'create_skill', helper,
-        request_context=ctx, chat_id=999, user_id=999, confirmed=True,
-        skill_name='fresh', name='Fresh', description='Demo', instructions='Use it',
-    )
-    assert result['success'] is True
-    assert result['pending'] is True
-    assert result['direct_result']['kind'] == 'already_delivered'
-    assert 'instructions: Use it' in bot.message['text']
-    assert not (tmp_path / 'skills' / 'fresh').exists()
-    question_id = result['question_id']
-    class Query:
-        data = f'agentask:{question_id}:0'
-        def __init__(self, user_id):
-            self.from_user = SimpleNamespace(id=user_id)
-        async def answer(self, *args, **kwargs):
-            pass
-        async def edit_message_reply_markup(self, **kwargs):
-            pass
-    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query(99)), SimpleNamespace())
-    assert not (tmp_path / 'skills' / 'fresh').exists()
-    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query(42)), SimpleNamespace())
-    assert (tmp_path / 'skills' / 'fresh' / 'SKILL.md').exists()
-    assert len(dispatched) == 1
-    assert dispatched[0]['session_id'] == 'a'
-
-@pytest.mark.asyncio
-async def test_install_decline_does_not_execute_and_displays_exact_choice(tmp_path, monkeypatch):
-    from bot.request_context import RequestContext
-
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    class Bot:
-        def __init__(self):
-            self.messages = []
-        async def send_message(self, **kwargs):
-            self.messages.append(kwargs)
-            return SimpleNamespace(message_id=1)
-    bot = Bot()
-    plugins_map = {"agent_tools": plugin}
-    helper = SimpleNamespace(
-        bot=bot,
-        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
-    )
-    plugin.openai = helper
-    async def unexpected(*args, **kwargs):
-        pytest.fail('installation was invoked without approval')
-    monkeypatch.setattr(plugin, '_install_skill', unexpected)
-    result = await plugin.execute(
-        'install_skill', helper, confirmed=True,
-        package='owner/repo', skill_name='demo', install_all=True,
-        request_context=RequestContext(chat_id=10, user_id=42), user_id=99, chat_id=99,
-    )
-    assert result['success'] is True
-    assert result['pending'] is True
-    assert 'package: owner/repo' in bot.messages[0]['text']
-    assert 'skill_name: demo' in bot.messages[0]['text']
-    assert 'install_all: True' in bot.messages[0]['text']
-    question_id = result['question_id']
-    class Query:
-        data = f'agentask:{question_id}:1'
-        from_user = SimpleNamespace(id=42)
-        async def answer(self, *args, **kwargs):
-            pass
-        async def edit_message_reply_markup(self, **kwargs):
-            pass
-    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
-    record = await plugin._pq_get(question_id)
-    assert record['status'] == 'cancelled'
-    assert any('отменена' in m['text'] for m in bot.messages[1:])
-
-@pytest.mark.asyncio
-async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, monkeypatch):
-    from bot.request_context import RequestContext
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    class Bot:
-        def __init__(self):
-            self.messages = []
-        async def send_document(self, **kwargs):
-            self.document = kwargs
-            return SimpleNamespace(message_id=1)
-        async def send_message(self, **kwargs):
-            self.messages.append(kwargs)
-            return SimpleNamespace(message_id=2)
-    bot = Bot()
-    plugins_map = {"agent_tools": plugin}
-    helper = SimpleNamespace(
-        bot=bot,
-        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
-    )
-    plugin.openai = helper
-    instructions = '🧭' * 2100
-    result = await plugin.execute(
-        'create_skill', helper, skill_name='long',
-        instructions=instructions, request_context=RequestContext(chat_id=10, user_id=42),
-    )
-    assert result['success'] is True
-    assert result['pending'] is True
-    assert instructions.strip().encode() in bot.document['document'].content
-    assert bot.document['reply_markup'].inline_keyboard
-    question_id = result['question_id']
-    class Query:
-        data = f'agentask:{question_id}:1'
-        from_user = SimpleNamespace(id=42)
-        async def answer(self, *args, **kwargs):
-            pass
-        async def edit_message_reply_markup(self, **kwargs):
-            pass
-    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
-    assert not (tmp_path / 'skills' / 'long').exists()
-
-
-def test_get_spec_hides_and_shows_script_and_install_tools(tmp_path, monkeypatch):
-    # Uninitialized plugin returns full spec list (contract-test compatibility)
-    uninit = SkillsPlugin()
-    uninit_names = {spec["name"] for spec in uninit.get_spec()}
-    assert "run_skill_script" in uninit_names
-    assert {"find_installable_skills", "install_skill", "create_skill"}.issubset(uninit_names)
-
-    # Both disabled
-    monkeypatch.setenv("SKILLS_ALLOW_SCRIPTS", "false")
-    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "false")
-    none_dir = tmp_path / "none"
-    none_dir.mkdir()
-    p_none = _make_plugin(none_dir, monkeypatch, allow_scripts=False)
-    none_names = {spec["name"] for spec in p_none.get_spec()}
-    assert "run_skill_script" not in none_names
-    assert not ({"find_installable_skills", "install_skill", "create_skill"} & none_names)
-
-    # Scripts enabled, installs disabled
-    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "false")
-    scripts_dir = tmp_path / "scripts"
-    scripts_dir.mkdir()
-    p_scripts = _make_plugin(scripts_dir, monkeypatch, allow_scripts=True)
-    scripts_names = {spec["name"] for spec in p_scripts.get_spec()}
-    assert "run_skill_script" in scripts_names
-    assert not ({"find_installable_skills", "install_skill", "create_skill"} & scripts_names)
-
-    # Both enabled
-    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "true")
-    both_dir = tmp_path / "both"
-    both_dir.mkdir()
-    p_both = _make_plugin(both_dir, monkeypatch, allow_scripts=True)
-    both_names = {spec["name"] for spec in p_both.get_spec()}
-    assert "run_skill_script" in both_names
-    assert {"find_installable_skills", "install_skill", "create_skill"}.issubset(both_names)
-
 
 @pytest.mark.asyncio
 async def test_on_session_before_delete_uses_user_scope_when_chat_id_is_none(tmp_path, monkeypatch):
@@ -3417,9 +2184,8 @@ async def test_legacy_skills_plugin_disabled_hides_skills(tmp_path, monkeypatch)
     listed = await plugin.execute("list_skills", helper=helper, chat_id=10, user_id=42)
     details = await plugin.execute("get_skill", helper=helper, skill_name="demo", chat_id=10, user_id=42)
     activated = await plugin.execute("activate_skill", helper=helper, skill_name="demo", chat_id=10, user_id=42)
-    installed = await plugin.execute("install_skill", helper=helper, source="x", chat_id=10, user_id=42)
 
-    for result in (listed, details, activated, installed):
+    for result in (listed, details, activated):
         assert result["success"] is False
         assert "disabled" in result["error"]
     fragment = await plugin.contribute_prompt_fragment("auto_mode_priority", SimpleNamespace(user_id=42))
@@ -3453,3 +2219,211 @@ async def test_legacy_skills_plugin_not_disabled_keeps_skills(tmp_path, monkeypa
     helper_off = _legacy_helper({"skills"})
     no_user = await plugin.execute("list_skills", helper=helper_off, chat_id=10, user_id=None)
     assert no_user["skills"]
+
+
+@pytest.mark.asyncio
+async def test_unlisted_reference_error_names_available_files(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    skill_dir = tmp_path / "skills" / "demo"
+    (skill_dir / "guide.md").write_text("# Guide", encoding="utf-8")
+    skill_md = skill_dir / "SKILL.md"
+    skill_md.write_text(skill_md.read_text(encoding="utf-8") + "\n[guide](guide.md)\n", encoding="utf-8")
+    plugin.available_skills = plugin._scan_skills()
+
+    reference = await plugin.execute("get_skill_reference", None, skill_name="demo", reference_path="other.md")
+    resource = await plugin.execute("get_skill_resource", None, skill_name="demo", resource_path="nope.csv")
+
+    assert reference["success"] is False
+    assert "Available: demo/guide.md" in reference["error"]
+    assert resource["success"] is False
+    assert "no such files" in resource["error"]
+
+
+def test_get_spec_hides_and_shows_script_tool(tmp_path, monkeypatch):
+    assert "run_skill_script" in {spec["name"] for spec in SkillsPlugin().get_spec()}
+
+    (tmp_path / "off").mkdir()
+    disabled = _make_plugin(tmp_path / "off", monkeypatch, allow_scripts=False)
+    assert "run_skill_script" not in {spec["name"] for spec in disabled.get_spec()}
+
+    (tmp_path / "on").mkdir()
+    enabled = _make_plugin(tmp_path / "on", monkeypatch, allow_scripts=True)
+    assert "run_skill_script" in {spec["name"] for spec in enabled.get_spec()}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["find_installable_skills", "install_skill"])
+async def test_skills_cannot_be_searched_or_installed_by_bot(tmp_path, monkeypatch, name):
+    """Готовые скиллы ставит только человек: ни прямой вызов, ни старое подтверждение не работают."""
+    monkeypatch.setenv("SKILLS_ALLOW_INSTALLS", "true")
+    monkeypatch.setenv("SKILLS_INSTALL_ADMIN_USER_IDS", "*")
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    before = sorted(plugin.skills_dir.rglob("*"))
+    kwargs = {"query": "x", "package": "owner/repo", "skill_name": "fresh", "instructions": "Use it"}
+
+    called = await plugin.execute(name, helper=None, chat_id=10, user_id=42, **kwargs)
+    confirmed = await plugin.execute_confirmed_operation(name, {**kwargs, "user_id": 42})
+
+    assert name not in {spec["name"] for spec in plugin.get_spec()}
+    assert called.get("error") and not called.get("success")
+    assert confirmed["success"] is False
+    assert sorted(plugin.skills_dir.rglob("*")) == before
+
+
+@pytest.mark.asyncio
+async def test_create_skill_creates_skill_markdown_and_refreshes_registry(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+
+    result = await _approved_skill_execute(plugin,
+        "create_skill",
+        helper=None,
+        skill_name="custom/reviewer",
+        name="Reviewer",
+        description="Review generated text",
+        instructions="# Reviewer\n\nCheck factual claims.\n",
+        confirmed=True,
+        chat_id=10,
+        user_id=999,
+    )
+
+    assert result["success"] is True
+    assert result["skill"] == "custom/reviewer"
+    assert "custom/reviewer" in plugin.available_skills
+    skill_md = tmp_path / "skills" / "custom" / "reviewer" / "SKILL.md"
+    assert skill_md.exists()
+    details = await _approved_skill_execute(plugin,
+        "get_skill",
+        helper=None,
+        skill_name="custom/reviewer",
+        chat_id=10,
+        user_id=999,
+    )
+    assert details["skill"]["name"] == "Reviewer"
+    assert "Check factual claims" in details["skill"]["body"]
+
+
+@pytest.mark.asyncio
+async def test_create_skill_requires_confirmation(tmp_path, monkeypatch):
+    plugin = _make_plugin(tmp_path, monkeypatch)
+
+    result = await plugin.execute(
+        "create_skill",
+        helper=None,
+        skill_name="custom/reviewer",
+        instructions="# Reviewer\n",
+        confirmed=False,
+        chat_id=10,
+        user_id=999,
+    )
+
+    assert result["success"] is False
+    assert "confirmation" in result["error"]
+    assert "custom/reviewer" not in plugin.available_skills
+
+
+@pytest.mark.asyncio
+async def test_creation_requires_real_owner_callback(tmp_path, monkeypatch):
+    from bot.request_context import RequestContext
+
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    class Bot:
+        def __init__(self):
+            self.messages = []
+        async def send_message(self, **kwargs):
+            self.message = kwargs
+            self.messages.append(kwargs)
+            return SimpleNamespace(message_id=1)
+    bot = Bot()
+    plugins_map = {"agent_tools": plugin}
+    dispatched = []
+    async def _dispatch(update, context, text, *, session_id=None):
+        dispatched.append({"text": text, "session_id": session_id})
+    helper = SimpleNamespace(
+        bot=bot,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
+        dispatch_callback_turn=_dispatch,
+    )
+    plugin.openai = helper
+    ctx = RequestContext(chat_id=10, user_id=42, session_id='a')
+    result = await plugin.execute(
+        'create_skill', helper,
+        request_context=ctx, chat_id=999, user_id=999, confirmed=True,
+        skill_name='fresh', name='Fresh', description='Demo', instructions='Use it',
+    )
+    assert result['success'] is True
+    assert result['pending'] is True
+    assert result['direct_result']['kind'] == 'already_delivered'
+    assert 'instructions: Use it' in bot.message['text']
+    assert not (tmp_path / 'skills' / 'fresh').exists()
+    question_id = result['question_id']
+    class Query:
+        data = f'agentask:{question_id}:0'
+        def __init__(self, user_id):
+            self.from_user = SimpleNamespace(id=user_id)
+        async def answer(self, *args, **kwargs):
+            pass
+        async def edit_message_reply_markup(self, **kwargs):
+            pass
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query(99)), SimpleNamespace())
+    assert not (tmp_path / 'skills' / 'fresh').exists()
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query(42)), SimpleNamespace())
+    assert (tmp_path / 'skills' / 'fresh' / 'SKILL.md').exists()
+    assert len(dispatched) == 1
+    assert dispatched[0]['session_id'] == 'a'
+
+
+@pytest.mark.asyncio
+async def test_long_creation_sends_full_details_with_approval_buttons(tmp_path, monkeypatch):
+    from bot.request_context import RequestContext
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    class Bot:
+        def __init__(self):
+            self.messages = []
+        async def send_document(self, **kwargs):
+            self.document = kwargs
+            return SimpleNamespace(message_id=1)
+        async def send_message(self, **kwargs):
+            self.messages.append(kwargs)
+            return SimpleNamespace(message_id=2)
+    bot = Bot()
+    plugins_map = {"agent_tools": plugin}
+    helper = SimpleNamespace(
+        bot=bot,
+        plugin_manager=SimpleNamespace(get_plugin=lambda name: plugins_map.get(name)),
+    )
+    plugin.openai = helper
+    instructions = '🧭' * 2100
+    result = await plugin.execute(
+        'create_skill', helper, skill_name='long',
+        instructions=instructions, request_context=RequestContext(chat_id=10, user_id=42),
+    )
+    assert result['success'] is True
+    assert result['pending'] is True
+    assert instructions.strip().encode() in bot.document['document'].content
+    assert bot.document['reply_markup'].inline_keyboard
+    question_id = result['question_id']
+    class Query:
+        data = f'agentask:{question_id}:1'
+        from_user = SimpleNamespace(id=42)
+        async def answer(self, *args, **kwargs):
+            pass
+        async def edit_message_reply_markup(self, **kwargs):
+            pass
+    await plugin.handle_ask_callback(SimpleNamespace(callback_query=Query()), SimpleNamespace())
+    assert not (tmp_path / 'skills' / 'long').exists()
+
+
+@pytest.mark.asyncio
+async def test_create_skill_respects_switch_and_allow_list(tmp_path, monkeypatch):
+    monkeypatch.setenv("SKILLS_INSTALL_ADMIN_USER_IDS", "42")
+    plugin = _make_plugin(tmp_path, monkeypatch)
+    call = {"skill_name": "fresh", "instructions": "Use it", "chat_id": 10}
+
+    assert "allow-list" in (await _approved_skill_execute(plugin, "create_skill", user_id=99, **call))["error"]
+    assert "allow-list" in (await plugin.execute_confirmed_operation("create_skill", {**call, "user_id": 99}))["error"]
+
+    plugin.allow_installs = False
+    assert "create_skill" not in {spec["name"] for spec in plugin.get_spec()}
+    assert "disabled" in (await _approved_skill_execute(plugin, "create_skill", user_id=42, **call))["error"]
+    assert "disabled" in (await plugin.execute_confirmed_operation("create_skill", {**call, "user_id": 42}))["error"]
+    assert not (tmp_path / "skills" / "fresh").exists()

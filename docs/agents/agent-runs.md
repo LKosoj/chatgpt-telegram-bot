@@ -20,6 +20,11 @@ follow the same shape. This is not a mandate to refactor existing ones.
 - Task statuses are written twice: `bot/plugins/agent_tools/plans.py::TASK_STATUSES` and the `enum` in
   `bot/plugins/agent_tools/__init__.py::AgentToolsPlugin._get_agent_specs`. Change both, or derive the
   `enum` from the constant. `tests/test_agent_tools_plan_lifecycle_describe.py` catches a mismatch.
+- When the tool router marked the turn as multi-step (`ToolRoutingState.routed`) and `agent_tools` is active, an
+  image or diagram returned by a tool does not end the turn: it goes back to the model
+  (`bot/tool_loop_policies.py::ToolLoopPolicy.should_defer_direct_results`). The deferred file has not reached the
+  user yet, so the turn must then finish through `agent_tools.deliver_to_user`
+  (`bot/openai_tool_handler.py::ToolLoopState.undelivered_direct_result`).
 
 ## Background runs
 
@@ -41,3 +46,11 @@ A message that arrives while the bot is still answering is queued (`_enqueue_ste
 and processed as a new turn by `_flush_steering_to_buffer()` (`bot/telegram/message_buffer.py`). It is called
 when the media, side-task and menu handlers finish and from `ChatGPTTelegramBot.process_message`, also after
 a failed turn.
+
+## Skill lessons
+
+- `record_skill_reflection` stores a lesson and a model reviews it at once; an approved one is written to the
+  `Learned Clarifications` section of `SKILL.md`. Without a backup copy the file is not changed.
+- The chat gets a message with the text of the applied lesson.
+- The daily `reflection_retry` task returns to lessons whose review or write failed. A lesson the reviewer
+  deferred on purpose waits for a new report of the same problem.

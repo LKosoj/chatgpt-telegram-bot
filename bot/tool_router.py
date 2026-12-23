@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 import logging
 from typing import Any, Mapping, Sequence
 
+from .chat_response_utils import dynamic_insert_index, late_system_message
 from .model_constants import LLMGATEWAY_DECISIONS_MODEL
 
 
@@ -72,13 +73,19 @@ TOOL_DOMAINS: dict[str, ToolDomain] = {
     ),
     "docs_text": ToolDomain(
         id="docs_text",
-        description="Documents/PDF Q&A, Russian legal database (pravo.gov.ru)",
+        description=(
+            "Documents/PDF Q&A, scanned PDF recognition, audio/video transcription, "
+            "Russian legal database (pravo.gov.ru)"
+        ),
         plugins=(
             "text_document_qa",
+            "file_recognition",
             "pravo_gov_ru_api",
         ),
         instruction=(
-            "Does the user request need PDF/document Q&A or Russian laws (pravo.gov.ru)?"
+            "Does the user request need PDF/document Q&A, recognizing a scanned PDF, "
+            "transcribing or summarizing an audio/video recording or video link, "
+            "or Russian laws (pravo.gov.ru)?"
         ),
     ),
     "media": ToolDomain(
@@ -123,13 +130,17 @@ TOOL_DOMAINS: dict[str, ToolDomain] = {
     ),
     "agent_skills": ToolDomain(
         id="agent_skills",
-        description="Local skills catalog/scripts, agent task planning/subagents, MCP server management",
+        description=(
+            "Creating or editing files (presentations, Word, Excel, PDF), local skills catalog/scripts, "
+            "agent task planning/subagents, MCP server management"
+        ),
         plugins=(
             "agent_tools",
             "mcp_server",
         ),
         instruction=(
-            "Does the user request need invoking/installing local skills, multi-step agent planning/subagents, "
+            "Does the user request need creating or editing a file (presentation, Word, Excel, PDF), "
+            "invoking/installing local skills, multi-step agent planning/subagents, "
             "or managing external MCP servers?"
         ),
     ),
@@ -193,6 +204,22 @@ class ToolRoutingState:
                 else "No new tool domains were enabled."
             ),
         }
+
+
+def keep_previous_tools(routing: ToolRoutingState, previous: ToolRoutingState | None) -> None:
+    """Добавить в routing инструменты прошлого вопроса, которые всё ещё разрешены.
+
+    Описания инструментов стоят в самом начале запроса: любое изменение их набора
+    сбрасывает кэш всей переписки, поэтому внутри сеанса набор только растёт.
+    """
+    if not routing.routed or previous is None:
+        return
+    routing.enable_domains(sorted(previous.enabled_domains & routing.remaining_domains.keys()))
+    active = set(routing.active_plugins)
+    allowed = set(routing.full_allowed_plugins)
+    routing.active_plugins.extend(
+        name for name in previous.active_plugins if name in allowed and name not in active
+    )
 
 
 def build_enable_domain_tool_spec(routing: ToolRoutingState | None) -> dict[str, Any] | None:
@@ -267,10 +294,8 @@ def inject_subagent_split_hint(
         for msg in result
     ):
         return result
-    hint_message: dict[str, Any] = {"role": "system", "content": hint}
-    if result and isinstance(result[0], Mapping) and result[0].get("role") == "system":
-        return [result[0], hint_message, *result[1:]]
-    return [hint_message, *result]
+    result.insert(dynamic_insert_index(result), late_system_message(hint))
+    return result
 
 
 def _message_text_preview(content: Any, *, max_chars: int = 500) -> str:

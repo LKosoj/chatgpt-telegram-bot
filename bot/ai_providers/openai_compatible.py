@@ -417,6 +417,9 @@ def _usage(response: Any) -> AIUsage | None:
         prompt_tokens=_int_or_none(getattr(usage, "prompt_tokens", None)),
         completion_tokens=_int_or_none(getattr(usage, "completion_tokens", None)),
         total_tokens=_int_or_zero(getattr(usage, "total_tokens", 0)),
+        cached_tokens=_int_or_none(
+            getattr(getattr(usage, "prompt_tokens_details", None), "cached_tokens", None)
+        ),
     )
 
 

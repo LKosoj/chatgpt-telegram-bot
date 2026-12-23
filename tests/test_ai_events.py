@@ -49,6 +49,7 @@ def test_event_to_log_dict_serializes_nested_dataclasses():
             "prompt_tokens": 2,
             "completion_tokens": 3,
             "total_tokens": 5,
+            "cached_tokens": None,
         },
     }
 

@@ -8,25 +8,25 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List
 
+import yaml
+
+from ...chat_response_utils import late_system_message
 from ...utils import compute_session_scope_key
 from ...user_settings import USER_DISABLED_PLUGINS_SETTING, USER_DISABLED_SKILLS_SETTING, get_user_settings, normalize_string_list
 from ..background import BackgroundTask
-from .skills_installer import SKILLS_CLI_TIMEOUT_SECONDS
 from .skills_registry import TRUE_VALUES
-from .skills_storage import SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS
+from .skills_storage import SKILLS_REFLECTION_RETRY_INTERVAL_SECONDS, SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS
 
 
 logger = logging.getLogger("bot.plugins.agent_tools")
 
 SCRIPT_TOOL_NAMES = {"run_skill_script"}
-INSTALL_TOOL_NAMES = {"find_installable_skills", "install_skill", "create_skill"}
+CREATE_TOOL_NAMES = {"create_skill"}
 SKILL_TOOL_NAMES = frozenset({
     "list_skills",
     "get_skill",
     "get_skill_reference",
     "get_skill_resource",
-    "find_installable_skills",
-    "install_skill",
     "create_skill",
     "activate_skill",
     "get_skill_status",
@@ -70,9 +70,6 @@ class _SkillsMixin:
         self.script_admin_all = False
         self.install_admin_ids: set[int] = set()
         self.install_admin_all = False
-        self.script_timeout = 120
-        self.install_timeout = SKILLS_CLI_TIMEOUT_SECONDS
-        self.install_max_bytes = 50_000_000
         self.output_max_chars = 12000
         self.interim_after_seconds = 20
         self.workdir_ttl_days = 7
@@ -104,15 +101,6 @@ class _SkillsMixin:
         self.workdir_root.mkdir(parents=True, exist_ok=True)
         self.audit_file = storage_path / "skills_audit.jsonl"
         self.allow_scripts = self._env_flag("SKILLS_ALLOW_SCRIPTS", default=False)
-        self.script_timeout = self._env_int("SKILLS_SCRIPT_TIMEOUT", default=120, minimum=1)
-        self.install_timeout = self._env_int(
-            "SKILLS_INSTALL_TIMEOUT",
-            default=SKILLS_CLI_TIMEOUT_SECONDS,
-            minimum=10,
-        )
-        self.install_max_bytes = self._env_int(
-            "SKILLS_INSTALL_MAX_BYTES", default=50_000_000, minimum=1_000_000,
-        )
         self.output_max_chars = self._env_int("SKILLS_SCRIPT_OUTPUT_MAX_CHARS", default=12000, minimum=1000)
         self.interim_after_seconds = self._env_int(
             "SKILLS_SCRIPT_INTERIM_AFTER_SECONDS", default=20, minimum=5
@@ -142,7 +130,12 @@ class _SkillsMixin:
                 name="workdir_cleanup",
                 interval_seconds=SKILLS_WORKDIR_CLEANUP_INTERVAL_SECONDS,
                 coroutine_factory=self._workdir_cleanup_tick,
-            )
+            ),
+            BackgroundTask(
+                name="reflection_retry",
+                interval_seconds=SKILLS_REFLECTION_RETRY_INTERVAL_SECONDS,
+                coroutine_factory=self._reflection_retry_tick,
+            ),
         ]
 
     async def contribute_prompt_fragment(self, slot: str, payload: Any) -> Any | None:
@@ -228,10 +221,7 @@ class _SkillsMixin:
         if static_text:
             new_messages.insert(insert_at, {"role": "system", "content": static_text})
         if active_text:
-            new_messages.insert(_dynamic_insert_index(new_messages), {
-                "role": "system",
-                "content": active_text,
-            })
+            new_messages.insert(_dynamic_insert_index(new_messages), late_system_message(active_text))
         return new_messages
 
     async def _on_session_before_delete_skills(self, payload) -> None:
@@ -454,72 +444,12 @@ class _SkillsMixin:
                 },
             },
             {
-                "name": "find_installable_skills",
-                "description": (
-                    "Search the skills.sh catalog through the `skills` CLI for packages that can be "
-                    "installed locally and return package ids like owner/repo@skill. Call when the user "
-                    "asks for a capability that no currently installed skill (see list_skills) provides."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "query": {
-                            "type": "string",
-                            "description": "Search query, for example 'testing', 'pptx', or 'github review'.",
-                        }
-                    },
-                    "required": ["query"],
-                },
-            },
-            {
-                "name": "install_skill",
-                "description": (
-                    "Install a skill into SKILLS_DIR from a source given in package, then refresh "
-                    "the local skill registry. Telegram requests approval for this "
-                    "exact source. Gated by SKILLS_ALLOW_INSTALLS and the "
-                    "SKILLS_INSTALL_ADMIN_USER_IDS allow-list."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "package": {
-                            "type": "string",
-                            "description": (
-                                "Source to install: owner/repo@skill, GitHub/git repo URL, http(s) URL, "
-                                "file:// URL, local skill directory, local SKILL.md/markdown file, "
-                                "or .zip/.tar* archive."
-                            ),
-                        },
-                        "skill_name": {
-                            "type": "string",
-                            "description": (
-                                "Optional target skill path under SKILLS_DIR, for example "
-                                "webapp-testing or META-SKILLS/webapp-testing. Required when "
-                                "package does not include @skill."
-                            ),
-                        },
-                        "confirmed": {
-                            "type": "boolean",
-                            "description": "Compatibility field; Telegram approval is still required.",
-                        },
-                        "install_all": {
-                            "type": "boolean",
-                            "description": (
-                                "For URL/local/archive/git sources containing multiple SKILL.md files, "
-                                "install all discovered skills. Defaults to false."
-                            ),
-                            "default": False,
-                        },
-                    },
-                    "required": ["package"],
-                },
-            },
-            {
                 "name": "create_skill",
                 "description": (
                     "Create a new local skill directory under SKILLS_DIR with a generated SKILL.md. "
-                    "Call when the user explicitly asks to author a fresh skill instead of installing "
-                    "an existing one. Telegram requests approval. Same gating as install_skill."
+                    "Call when the user explicitly asks to author a fresh skill. Not for copying "
+                    "third-party skills. Telegram requests approval. Gated by SKILLS_ALLOW_INSTALLS "
+                    "and the SKILLS_INSTALL_ADMIN_USER_IDS allow-list."
                 ),
                 "parameters": {
                     "type": "object",
@@ -775,7 +705,7 @@ class _SkillsMixin:
         if not self.allow_scripts:
             hidden.update(SCRIPT_TOOL_NAMES)
         if not self.allow_installs:
-            hidden.update(INSTALL_TOOL_NAMES)
+            hidden.update(CREATE_TOOL_NAMES)
         if not hidden:
             return specs
         return [spec for spec in specs if spec.get("name") not in hidden]
@@ -811,58 +741,35 @@ class _SkillsMixin:
             if disabled_error:
                 return disabled_error
             return self._get_skill_resource(skill_name, str(kwargs.get("resource_path") or ""))
-        if function_name == "find_installable_skills":
-            return await self._find_installable_skills(str(kwargs.get("query") or ""))
-        if function_name in {"install_skill", "create_skill"}:
-            operation = "installation" if function_name == "install_skill" else "creation"
+        if function_name == "create_skill":
             if not self.allow_installs:
-                return {"success": False, "error": f"Skill {operation} is disabled by SKILLS_ALLOW_INSTALLS=false."}
+                return {"success": False, "error": "Skill creation is disabled by SKILLS_ALLOW_INSTALLS=false."}
             if request_context is None or request_context.user_id is None or request_context.chat_id is None:
                 return {"success": False, "error": "Telegram user confirmation is required."}
-            kwargs["chat_id"] = request_context.plugin_chat_id
-            kwargs["user_id"] = request_context.user_id
             if not self._is_install_admin(request_context.user_id):
-                return {"success": False, "error": f"Skill {operation} is restricted by the SKILLS_INSTALL_ADMIN_USER_IDS user allow-list."}
-            if function_name == "install_skill":
-                package = str(kwargs.get("package") or "").strip()
-                if not package:
-                    return {"success": False, "error": "package must be a non-empty source string"}
-                if self._skill_install_source_kind(package) not in {"git", "url", "local"} and any(c.isspace() for c in package):
-                    return {"success": False, "error": "skills package id must not contain whitespace"}
-                selected = str(kwargs.get("skill_name") or "").strip()
-                install_all = self._skill_bool_arg(kwargs.get("install_all"), default=False)
-                details = f"package: {package}\nskill_name: {selected}\ninstall_all: {install_all}"
-                op_kwargs: Dict[str, Any] = {
-                    "package": package,
-                    "skill_name": selected if kwargs.get("skill_name") is not None else None,
-                    "install_all": install_all,
-                    "chat_id": request_context.plugin_chat_id,
-                    "user_id": request_context.user_id,
-                    "session_id": getattr(request_context, "session_id", None),
-                }
-            else:
-                target, error = self._normalize_skill_target_name(str(kwargs.get("skill_name") or ""))
-                if error:
-                    return {"success": False, "error": error}
-                body = str(kwargs.get("instructions") or "").strip()
-                if not body:
-                    return {"success": False, "error": "instructions must be a non-empty markdown string"}
-                target_path = (self._ensure_paths() / target).resolve()
-                if target_path.exists():
-                    return {"success": False, "skill": target, "error": f"Skill '{target}' already exists in SKILLS_DIR.", "path": str(target_path)}
-                display_name = str(kwargs.get("name") or "").strip() or target.rsplit("/", 1)[-1]
-                description = str(kwargs.get("description") or "").strip()
-                details = (f"skill_name: {target}\nname: {display_name}\n"
-                           f"description: {description}\ninstructions: {body}")
-                op_kwargs = {
-                    "skill_name": target,
-                    "name": kwargs.get("name"),
-                    "description": kwargs.get("description"),
-                    "instructions": body,
-                    "chat_id": request_context.plugin_chat_id,
-                    "user_id": request_context.user_id,
-                    "session_id": getattr(request_context, "session_id", None),
-                }
+                return {"success": False, "error": "Skill creation is restricted by the SKILLS_INSTALL_ADMIN_USER_IDS user allow-list."}
+            target, error = self._normalize_skill_target_name(str(kwargs.get("skill_name") or ""))
+            if error:
+                return {"success": False, "error": error}
+            body = str(kwargs.get("instructions") or "").strip()
+            if not body:
+                return {"success": False, "error": "instructions must be a non-empty markdown string"}
+            target_path = (self._ensure_paths() / target).resolve()
+            if target_path.exists():
+                return {"success": False, "skill": target, "error": f"Skill '{target}' already exists in SKILLS_DIR.", "path": str(target_path)}
+            display_name = str(kwargs.get("name") or "").strip() or target.rsplit("/", 1)[-1]
+            description = str(kwargs.get("description") or "").strip()
+            details = (f"skill_name: {target}\nname: {display_name}\n"
+                       f"description: {description}\ninstructions: {body}")
+            op_kwargs = {
+                "skill_name": target,
+                "name": kwargs.get("name"),
+                "description": kwargs.get("description"),
+                "instructions": body,
+                "chat_id": request_context.plugin_chat_id,
+                "user_id": request_context.user_id,
+                "session_id": getattr(request_context, "session_id", None),
+            }
             question = f"Подтвердите {function_name}:\n{details}"
             document = None
             if len(question.encode('utf-16-le')) // 2 > 4000:
@@ -997,28 +904,16 @@ class _SkillsMixin:
         *,
         helper=None,
     ) -> Dict[str, Any]:
-        self._ensure_ready()
-        if function_name not in {"install_skill", "create_skill"}:
-            return {"success": False, "error": f"Unsupported confirmed operation: {function_name}"}
-        operation = "installation" if function_name == "install_skill" else "creation"
-        if not self.allow_installs:
-            return {"success": False, "error": f"Skill {operation} is disabled by SKILLS_ALLOW_INSTALLS=false."}
-        call_kwargs = dict(op_kwargs or {})
-        user_id = call_kwargs.get("user_id")
-        if not self._is_install_admin(user_id):
-            return {"success": False, "error": f"Skill {operation} is restricted by the SKILLS_INSTALL_ADMIN_USER_IDS user allow-list."}
+        # Старые вопросы об установке остались в SQLite: «Разрешить» под ними должно дать отказ.
         if function_name == "install_skill":
-            package = str(call_kwargs.pop("package", "") or "")
-            skill_name = call_kwargs.pop("skill_name", None)
-            install_all = self._skill_bool_arg(call_kwargs.pop("install_all", False), default=False)
-            call_kwargs.pop("confirmed", None)
-            return await self._install_skill(
-                package,
-                skill_name=str(skill_name or "") if skill_name is not None else None,
-                confirmed=True,
-                install_all=install_all,
-                **call_kwargs,
-            )
+            return {
+                "success": False,
+                "error": "Установка скиллов отключена: администратор добавляет их вручную в каталог SKILLS_DIR.",
+            }
+        if function_name != "create_skill":
+            return {"success": False, "error": f"Unsupported confirmed operation: {function_name}"}
+        self._ensure_ready()
+        call_kwargs = dict(op_kwargs or {})
         skill_name = str(call_kwargs.pop("skill_name", "") or "")
         name = call_kwargs.pop("name", None)
         description = call_kwargs.pop("description", None)
@@ -1032,6 +927,96 @@ class _SkillsMixin:
             confirmed=True,
             **call_kwargs,
         )
+
+    def _create_skill(
+        self,
+        skill_name: str,
+        *,
+        name: Any = None,
+        description: Any = None,
+        instructions: str,
+        confirmed: bool,
+        **kwargs,
+    ) -> Dict[str, Any]:
+        user_id = kwargs.get("user_id")
+        if not self.allow_installs:
+            return {
+                "success": False,
+                "error": "Skill creation is disabled by SKILLS_ALLOW_INSTALLS=false. Set it to true or unset it to enable skill creation.",
+            }
+        if not self._is_install_admin(user_id):
+            return {
+                "success": False,
+                "error": "Skill creation is restricted by the SKILLS_INSTALL_ADMIN_USER_IDS user allow-list.",
+            }
+        if not confirmed:
+            return {
+                "success": False,
+                "error": "confirmed must be true after explicit user approval for creating this skill.",
+            }
+
+        target_name, name_error = self._normalize_skill_target_name(skill_name)
+        if name_error:
+            return {"success": False, "error": name_error}
+        body = str(instructions or "").strip()
+        if not body:
+            return {"success": False, "error": "instructions must be a non-empty markdown string"}
+
+        skills_dir = self._ensure_paths()
+        target_path = (skills_dir / target_name).resolve()
+        resolved_skills_dir = skills_dir.resolve()
+        if not self._is_relative_to(target_path, resolved_skills_dir):
+            return {"success": False, "skill": target_name, "error": "Target skill path escapes SKILLS_DIR."}
+        if target_path.exists():
+            return {
+                "success": False,
+                "skill": target_name,
+                "error": f"Skill '{target_name}' already exists in SKILLS_DIR.",
+                "path": str(target_path),
+            }
+
+        display_name = str(name or "").strip() or target_name.rsplit("/", 1)[-1]
+        metadata = {
+            "name": display_name,
+            "description": str(description or "").strip(),
+        }
+        frontmatter = yaml.safe_dump(metadata, sort_keys=False, allow_unicode=True).strip()
+        content = f"---\n{frontmatter}\n---\n{body}\n"
+        try:
+            target_path.mkdir(parents=True, exist_ok=False)
+            (target_path / "SKILL.md").write_text(content, encoding="utf-8")
+        except OSError as exc:
+            return {"success": False, "skill": target_name, "error": f"Failed to create skill: {exc}"}
+
+        self._scan_cache = None
+        self.available_skills = self._scan_skills()
+        self._audit(
+            "create_skill",
+            skill=target_name,
+            user_id=user_id,
+            path=str(target_path),
+        )
+        return {
+            "success": True,
+            "skill": target_name,
+            "path": str(target_path),
+            "available": target_name in self.available_skills,
+        }
+
+    def _normalize_skill_target_name(self, value: str) -> tuple[str, str | None]:
+        normalized = str(value or "").strip().replace("\\", "/")
+        if not normalized:
+            return "", "skill_name must be a non-empty directory name"
+        if normalized.startswith("/") or re.match(r"^[A-Za-z]:", normalized):
+            return "", "skill_name must be relative to SKILLS_DIR"
+        if any(char.isspace() for char in normalized):
+            return "", "skill_name must not contain whitespace"
+        parts = normalized.split("/")
+        if any(part in {"", ".", ".."} for part in parts):
+            return "", "skill_name must not contain empty, current, or parent path segments"
+        if any(part.startswith(".") for part in parts):
+            return "", "skill_name must not contain hidden path segments"
+        return "/".join(parts), None
 
     def _ensure_ready(self) -> None:
         if self.skills_dir is None or self.state_file is None:

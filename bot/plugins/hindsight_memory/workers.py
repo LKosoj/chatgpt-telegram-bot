@@ -15,7 +15,7 @@ from ..hooks import (
     UserMessagePayload,
 )
 from ...chat_response_utils import first_choice_or_raise
-from .client import HindsightError, LESSON_KIND, LESSON_TYPE_CANDIDATE, LESSON_TYPE_VERIFIED
+from .client import HindsightError, LESSON_KIND, LESSON_TYPE_CANDIDATE
 from .consolidation import (
     HINDSIGHT_CONSOLIDATION_PROMPT,
     _render_numbered_bullets,
@@ -559,6 +559,7 @@ class HindsightWorkersMixin:
             return
 
         try:
+            await self._db_run_sync(self._merge_duplicate_candidates_sync)
             users = await self._users_with_dream_events()
         except Exception:
             logger.exception("Failed to find Hindsight dream events")
@@ -586,7 +587,7 @@ class HindsightWorkersMixin:
                         end_event_id,
                         input_summary,
                     )
-                    existing = await self._fetch_approved_memory_documents(user_id)
+                    existing = await self._fetch_dream_base_documents(user_id)
                 documents = await self._extract_dream_documents(input_summary, existing, user_id=user_id)
                 existing_by_path = {doc["path"]: doc for doc in existing}
                 consolidated_documents = []
@@ -634,6 +635,42 @@ class HindsightWorkersMixin:
                     run_id,
                     exc,
                 )
+        await self._save_candidate_documents()
+
+    async def _save_candidate_documents(self) -> None:
+        """Отправить выводы разбора в память. Неотправленные остаются до следующего прохода."""
+        candidates = await self.db_handle.fetch_all(
+            "SELECT id, user_id FROM hindsight_memory_documents WHERE status = 'candidate' ORDER BY id"
+        )
+        for candidate in candidates:
+            try:
+                await self._save_candidate_document(int(candidate["user_id"]), int(candidate["id"]))
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to save memory document id=%s user_id=%s, will retry: %s",
+                    candidate["id"], candidate["user_id"], exc,
+                )
+
+    async def _save_candidate_document(self, user_id: int, document_id: int) -> bool:
+        async with self._memory_user_lock(user_id):
+            row = await self._db_run_sync(
+                self._load_candidate_for_approval_sync, user_id, document_id,
+            )
+            if not row:
+                return False
+            if await self._retain_memory_document(user_id, row) != 1:
+                # Фильтр личных данных не пропустит этот текст и при повторе
+                logger.warning(
+                    "Memory document id=%s user_id=%s discarded by the sensitive data filter", document_id, user_id,
+                )
+                await self._db_run_sync(self._discard_candidate_sync, user_id, document_id)
+                return False
+            return await self._db_run_sync(
+                self._finalize_candidate_approval_sync,
+                user_id,
+                int(row["id"]),
+                str(row["path"]),
+            )
 
     def _render_dream_events(self, events: list[dict[str, Any]]) -> str:
         lines = []
@@ -1133,7 +1170,6 @@ class HindsightWorkersMixin:
             "tags": tags,
         }
         if row.get("kind") == LESSON_KIND:
-            item["type"] = LESSON_TYPE_VERIFIED
             tags.extend(["lesson", "verified"])
         return await self._retain_hindsight_items(
             chat_id=user_id,

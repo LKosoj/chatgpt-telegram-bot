@@ -440,7 +440,7 @@ async def test_ask_parent_answer_flow(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ask_parent_timeout_and_remaining_timeout_guard(tmp_path, monkeypatch):
+async def test_ask_parent_timeout(tmp_path, monkeypatch):
     plugin = _make_plugin(tmp_path, monkeypatch)
     monkeypatch.setattr(subagents_mod, "SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS", 0.05)
 
@@ -480,20 +480,6 @@ async def test_ask_parent_timeout_and_remaining_timeout_guard(tmp_path, monkeypa
     parsed = json.loads(seen_tool_result[0])
     assert parsed["answered"] is False
     assert parsed["timed_out"] is True
-
-    # Direct check for remaining_timeout <= 1.0 guard (does not block)
-    rec = plugin._subagent_registry.create_run(
-        scope=scope, subagent_id="g1", role="r", task="t", background=True
-    )
-    raw = await plugin._handle_ask_parent(
-        {"question": "Quick?"},
-        run_id=rec.run_id,
-        remaining_timeout=0.8,
-    )
-    guard_parsed = json.loads(raw)
-    assert guard_parsed["answered"] is False
-    assert guard_parsed["timed_out"] is True
-    assert rec.pending_question is None
 
 
 @pytest.mark.asyncio
@@ -644,14 +630,12 @@ async def test_cancel_during_ask_parent_marks_cancelled(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_timeout_and_error_mark_registry_finished(tmp_path, monkeypatch):
+async def test_inner_timeout_and_error_mark_registry_finished(tmp_path, monkeypatch):
     plugin = _make_plugin(tmp_path, monkeypatch)
-    monkeypatch.setattr(plugin, "_normalize_timeout_seconds", lambda v, default=None: 0.05)
 
-    # Timeout case
+    # Таймаут внутри запроса к модели
     async def _slow_chat(**kwargs):
-        await asyncio.sleep(5.0)
-        return _text_response("too late")
+        raise asyncio.TimeoutError
 
     req_ctx = RequestContext(chat_id=75, user_id=85, session_id="sess-err")
     scope = plugin._resolve_subagent_scope(req_ctx, {"chat_id": 75, "user_id": 85})
@@ -663,11 +647,11 @@ async def test_timeout_and_error_mark_registry_finished(tmp_path, monkeypatch):
         subagents=[{"id": "to1", "role": "worker", "task": "slow"}],
     )
     to_entry = resp_to["subagents"][0]
-    assert to_entry["status"] == "timeout"
+    assert to_entry["status"] == "error"
     rec_to = plugin._subagent_registry.get_run(to_entry["run_id"], scope=scope)
     assert rec_to is not None
-    assert rec_to.status == "timeout"
-    assert "timed out" in (rec_to.error or "")
+    assert rec_to.status == "error"
+    assert rec_to.error == "TimeoutError"
 
     # Error case (LLM raises)
     async def _failing_chat(**kwargs):
@@ -935,7 +919,7 @@ async def test_cancel_sync_run_subagents_during_gather_marks_runs_cancelled(tmp_
 
 
 @pytest.mark.asyncio
-async def test_drain_inbox_on_final_round_and_effective_timeout_in_margin_band(tmp_path, monkeypatch):
+async def test_drain_inbox_on_final_round(tmp_path, monkeypatch):
     plugin = _make_plugin(tmp_path, monkeypatch)
     monkeypatch.setattr(plugin, "_normalize_max_rounds", lambda v, default=None: 1)
 
@@ -982,22 +966,3 @@ async def test_drain_inbox_on_final_round_and_effective_timeout_in_margin_band(t
         and "[Parent clarification]\nInclude final disclaimer" in str(m.get("content", ""))
         for m in final_round_messages
     )
-
-    # Check effective_timeout when 1.0 < remaining_timeout <= 2.0
-    rec2 = plugin._subagent_registry.create_run(
-        scope=scope, subagent_id="m2", role="r", task="t", background=True
-    )
-    captured_timeouts: list[float] = []
-
-    async def _spy_ask_parent(run_id, question, *, context="", options=None, timeout_seconds=120.0):
-        captured_timeouts.append(timeout_seconds)
-        return {"answered": True, "answer": "ok"}
-
-    monkeypatch.setattr(plugin._subagent_registry, "ask_parent", _spy_ask_parent)
-    raw = await plugin._handle_ask_parent(
-        {"question": "Tight timeout?"},
-        run_id=rec2.run_id,
-        remaining_timeout=1.5,
-    )
-    assert json.loads(raw)["answered"] is True
-    assert captured_timeouts == [1.0]

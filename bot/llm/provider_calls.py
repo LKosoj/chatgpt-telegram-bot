@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from ..ai_events import event_to_log_dict
+from ..chat_response_utils import late_system_messages_as_user
 from ..context_compaction import encoding_for_model_or_default
 from ..request_context import GoalTokenBudgetExceeded
 from ..session_logger import get_trace
@@ -477,12 +478,16 @@ class ProviderCallsMixin:
             p_tok, c_tok, t_tok = _extract_usage_counts(usage)
             logger.info(
                 "LLM request completed background=True kind=%s model=%s user_id=%s source=%s "
-                "prompt_tokens=%s completion_tokens=%s total_tokens=%s duration_ms=%d",
-                kind, kwargs.get('model'), bg_user_id, bg_source, p_tok, c_tok, t_tok, duration_ms,
+                "prompt_tokens=%s completion_tokens=%s total_tokens=%s cached_tokens=%s duration_ms=%d",
+                kind, kwargs.get('model'), bg_user_id, bg_source, p_tok, c_tok, t_tok,
+                getattr(usage, 'cached_tokens', None), duration_ms,
             )
         else:
-            logger.info("LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
-                        trace.turn_id, kind, kwargs.get('model'), duration_ms)
+            logger.info(
+                "LLM request completed request_id=%s kind=%s model=%s prompt_tokens=%s cached_tokens=%s duration_ms=%d",
+                trace.turn_id, kind, kwargs.get('model'),
+                getattr(usage, 'prompt_tokens', None), getattr(usage, 'cached_tokens', None), duration_ms,
+            )
         stats = _TURN_STATS.get()
         if stats is not None:
             stats['round_trips'] += 1
@@ -492,7 +497,7 @@ class ProviderCallsMixin:
                 'type': 'llm_call', 'kind': kind,
                 'model': kwargs.get('model'),
                 'duration_ms': duration_ms, 'stream': is_stream,
-                'prompt_tokens': None, 'completion_tokens': None, 'total_tokens': None,
+                'prompt_tokens': None, 'completion_tokens': None, 'total_tokens': None, 'cached_tokens': None,
                 'finish_reason': None, 'tools_count': len(kwargs.get('tools') or []),
                 'tool_calls_returned': None,
                 'response_tool_calls': None,
@@ -503,6 +508,7 @@ class ProviderCallsMixin:
                         event['prompt_tokens'] = getattr(usage, 'prompt_tokens', None)
                         event['completion_tokens'] = getattr(usage, 'completion_tokens', None)
                         event['total_tokens'] = getattr(usage, 'total_tokens', None)
+                        event['cached_tokens'] = getattr(usage, 'cached_tokens', None)
                     choices = getattr(response, 'choices', None) or []
                     if choices:
                         event['finish_reason'] = getattr(choices[0], 'finish_reason', None)
@@ -609,7 +615,7 @@ class ProviderCallsMixin:
                 p_tok, c_tok, t_tok = _extract_usage_counts(last_usage)
                 logger.info(
                     "LLM request completed background=True kind=%s model=%s user_id=%s source=%s "
-                    "prompt_tokens=%s completion_tokens=%s total_tokens=%s duration_ms=%d",
+                    "prompt_tokens=%s completion_tokens=%s total_tokens=%s cached_tokens=%s duration_ms=%d",
                     kind,
                     kwargs.get('model'),
                     bg_user_id,
@@ -617,14 +623,17 @@ class ProviderCallsMixin:
                     p_tok,
                     c_tok,
                     t_tok,
+                    getattr(last_usage, 'cached_tokens', None),
                     duration_ms,
                 )
             else:
                 logger.info(
-                    "LLM request completed request_id=%s kind=%s model=%s duration_ms=%d",
+                    "LLM request completed request_id=%s kind=%s model=%s prompt_tokens=%s cached_tokens=%s duration_ms=%d",
                     trace.turn_id,
                     kind,
                     kwargs.get('model'),
+                    getattr(last_usage, 'prompt_tokens', None),
+                    getattr(last_usage, 'cached_tokens', None),
                     duration_ms,
                 )
             stats = _TURN_STATS.get()
@@ -642,6 +651,7 @@ class ProviderCallsMixin:
                     'prompt_tokens': getattr(last_usage, 'prompt_tokens', None) if last_usage is not None else None,
                     'completion_tokens': getattr(last_usage, 'completion_tokens', None) if last_usage is not None else None,
                     'total_tokens': getattr(last_usage, 'total_tokens', None) if last_usage is not None else None,
+                    'cached_tokens': getattr(last_usage, 'cached_tokens', None) if last_usage is not None else None,
                     'finish_reason': first_finish_reason,
                     'tools_count': len(kwargs.get('tools') or []),
                     'tool_calls_returned': len(tcs) if tcs else 0,
@@ -874,6 +884,8 @@ class ProviderCallsMixin:
         return replace(provider_response, offered_tool_names=offered_tool_names)
 
     async def _create_chat_response_completion(self, *, kind, usage_user_id=None, usage_source=None, **kwargs):
+        if kwargs.get("messages"):
+            kwargs["messages"] = late_system_messages_as_user(kwargs["messages"])
         usage_kwargs: dict[str, Any] = {}
         if usage_user_id is not None:
             usage_kwargs["usage_user_id"] = usage_user_id

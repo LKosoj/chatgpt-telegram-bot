@@ -129,7 +129,6 @@ async def test_subagent_loop_sends_ephemeral_time_meter_on_subsequent_rounds(tmp
         {"chat_id": 10, "user_id": 42},
         max_rounds=5,
         temperature=0.2,
-        timeout_seconds=300,
     )
     assert result == "Done."
     assert len(captured_messages) == 2
@@ -138,10 +137,10 @@ async def test_subagent_loop_sends_ephemeral_time_meter_on_subsequent_rounds(tmp
         isinstance(m.get("content"), str) and m["content"].startswith("[meter]")
         for m in captured_messages[0]
     )
-    # Round 2: ephemeral meter with step and limit/remaining.
+    # Round 2: ephemeral meter with step and elapsed time.
     last_msg = captured_messages[1][-1]["content"]
     assert last_msg.startswith("[meter] step 2/5 | elapsed ")
-    assert "/ limit 5m00s (remaining " in last_msg
+    assert "limit" not in last_msg
     # Persistent messages list must NOT accumulate meter messages.
     assert not any(
         isinstance(m.get("content"), str) and m["content"].startswith("[meter]")

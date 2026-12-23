@@ -1,13 +1,9 @@
-import asyncio
 import json
-import shutil
-import subprocess
 import sys
 
 import pytest
 
 from bot.env_utils import SAFE_SUBPROCESS_ENV_KEYS, build_safe_subprocess_env
-from bot.plugins.agent_tools.skills_installer import _SkillsInstallerMixin
 from bot.plugins.agent_tools.skills_runner import _SkillsRunnerMixin
 from bot.plugins.codeinterpreter import CodeInterpreterPlugin
 from bot.plugins.terminal import TerminalPlugin
@@ -92,89 +88,6 @@ def test_skills_runner_script_env_does_not_leak_secrets(monkeypatch, tmp_path):
     assert env["SKILL_WORKDIR"] == str(tmp_path)
     assert env["SKILL_ID"] == "demo-skill"
     assert env["SKILL_SCOPE"] == "chat:1"
-
-
-def test_skills_installer_clone_git_source_passes_sanitized_env(monkeypatch, tmp_path):
-    _set_secret_env(monkeypatch)
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    captured = {}
-
-    class _Installer(_SkillsInstallerMixin):
-        install_timeout = 30
-
-    def fake_run(cmd, **kwargs):
-        captured["cmd"] = cmd
-        captured["env"] = kwargs.get("env")
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(subprocess, "run", fake_run)
-
-    clone_dir, err = _Installer()._clone_git_source("https://example.com/repo.git", tmp_path)
-
-    assert err is None
-    assert clone_dir == tmp_path / "git-source"
-    env = captured["env"]
-    assert isinstance(env, dict)
-    for secret_key in SECRET_ENV_VARS:
-        assert secret_key not in env
-    assert env["PATH"] == "/usr/bin:/bin"
-    assert env["GIT_TERMINAL_PROMPT"] == "0"
-
-
-@pytest.mark.asyncio
-async def test_skills_installer_run_skills_cli_passes_sanitized_env(monkeypatch, tmp_path):
-    _set_secret_env(monkeypatch)
-    monkeypatch.setenv("PATH", "/usr/bin:/bin")
-    captured = {}
-
-    class _DummyStream:
-        async def read(self, _n: int = -1) -> bytes:
-            return b""
-
-    class _DummyProcess:
-        def __init__(self):
-            self.stdout = _DummyStream()
-            self.stderr = _DummyStream()
-            self.returncode = 0
-
-        async def wait(self):
-            return 0
-
-    class _Installer(_SkillsInstallerMixin):
-        skills_dir = tmp_path
-        output_max_chars = 4096
-
-        def _ensure_paths(self):
-            self.skills_dir.mkdir(parents=True, exist_ok=True)
-
-        async def _read_capped(self, _stream, _limit):
-            return b""
-
-        def _strip_ansi(self, text: str) -> str:
-            return text
-
-        def _truncate(self, text: str) -> str:
-            return text
-
-    async def fake_exec(*cmd, **kwargs):
-        captured["cmd"] = cmd
-        captured["env"] = kwargs.get("env")
-        return _DummyProcess()
-
-    monkeypatch.setattr(shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-
-    result = await _Installer()._run_skills_cli(["find", "demo"], timeout=10)
-
-    assert result["success"] is True
-    env = captured["env"]
-    assert isinstance(env, dict)
-    for secret_key in SECRET_ENV_VARS:
-        assert secret_key not in env
-    assert env["PATH"] == "/usr/bin:/bin"
-    assert env["NO_COLOR"] == "1"
-    assert env["FORCE_COLOR"] == "0"
 
 
 def test_codeinterpreter_build_subprocess_env_does_not_leak_secrets(monkeypatch, tmp_path):

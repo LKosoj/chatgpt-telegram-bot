@@ -659,11 +659,14 @@ class _SkillsRegistryMixin:
             info.get("references", []),
             normalized_reference_path,
             original_key="reference_path",
-        )
+        ) or self._unlisted_skill_reference(Path(info["path"]).resolve(), normalized_reference_path)
         if listed_reference is None:
             return {
                 "success": False,
-                "error": f"Reference '{normalized_reference_path}' is not listed by skill '{skill_id}'",
+                "error": (
+                    f"Reference '{normalized_reference_path}' is not listed by skill '{skill_id}'. "
+                    + self._available_files_text(info.get("references", []))
+                ),
             }
         skill_path = Path(info["path"]).resolve()
         lookup_path = str(listed_reference.get("path") or normalized_reference_path)
@@ -682,6 +685,13 @@ class _SkillsRegistryMixin:
             "content": content,
         }
 
+    def _unlisted_skill_reference(self, skill_path: Path, reference_path: str) -> Dict[str, Any] | None:
+        """Markdown-файл из папки этого же скилла, на который SKILL.md не ссылается по пути."""
+        path, relative_path, error = self._resolve_skill_reference_path(skill_path, reference_path)
+        if error or path is None or not self._is_relative_to(path, skill_path):
+            return None
+        return {"path": relative_path}
+
     def _get_skill_resource(self, skill_name: str, resource_path: str) -> Dict[str, Any]:
         skill_id = self._resolve_skill_id(skill_name)
         if not skill_id:
@@ -696,7 +706,10 @@ class _SkillsRegistryMixin:
         if listed_resource is None:
             return {
                 "success": False,
-                "error": f"Resource '{normalized_resource_path}' is not listed by skill '{skill_id}'",
+                "error": (
+                    f"Resource '{normalized_resource_path}' is not listed by skill '{skill_id}'. "
+                    + self._available_files_text(info.get("resources", []))
+                ),
             }
         skill_path = Path(info["path"]).resolve()
         lookup_path = str(listed_resource.get("path") or normalized_resource_path)
@@ -720,6 +733,11 @@ class _SkillsRegistryMixin:
             "encoding": encoding,
             "content": content,
         }
+
+    @staticmethod
+    def _available_files_text(files: List[Dict[str, Any]]) -> str:
+        paths = [str(file_info.get("path")) for file_info in files[:30]]
+        return f"Available: {', '.join(paths)}" if paths else "The skill lists no such files."
 
     @staticmethod
     def _listed_skill_file(

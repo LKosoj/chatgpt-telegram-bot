@@ -38,8 +38,6 @@ SIDE_TASK_HISTORY_MESSAGES = 12
 MAX_BACKGROUND_SUBAGENTS = 10
 MIN_SUBAGENT_TOOL_ROUNDS = 10
 MAX_SUBAGENT_TOOL_ROUNDS = 50
-MIN_SUBAGENT_TIMEOUT_SECONDS = 30
-MAX_SUBAGENT_TIMEOUT_SECONDS = 1800
 
 
 def _model_choices_for_helper(helper) -> list[str]:
@@ -80,12 +78,6 @@ SUBAGENT_DEFAULT_TOOL_ROUNDS = _int_env(
     20,
     minimum=MIN_SUBAGENT_TOOL_ROUNDS,
     maximum=MAX_SUBAGENT_TOOL_ROUNDS,
-)
-SUBAGENT_TIMEOUT_SECONDS = _int_env(
-    "SUBAGENT_TIMEOUT_SECONDS",
-    400,
-    minimum=MIN_SUBAGENT_TIMEOUT_SECONDS,
-    maximum=MAX_SUBAGENT_TIMEOUT_SECONDS,
 )
 SUBAGENT_MAX_TOOL_RESULT_CHARS = _int_env(
     "SUBAGENT_MAX_TOOL_RESULT_CHARS",
@@ -136,7 +128,6 @@ SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS = _int_env(
     maximum=600,
 )
 SUBAGENT_MAX_PARENT_QUESTIONS = 5
-_ASK_PARENT_TIMEOUT_MARGIN_SECONDS = 2.0
 SUBAGENT_BLOCKED_FUNCTIONS = {
     "agent_tools.manage_plan_tasks",
     "agent_tools.update_working_checkpoint",
@@ -146,8 +137,6 @@ SUBAGENT_BLOCKED_FUNCTIONS = {
     "agent_tools.run_subagents",
     "agent_tools.manage_subagents",
     "agent_tools.manage_goal_runs",
-    "agent_tools.find_installable_skills",
-    "agent_tools.install_skill",
     "agent_tools.create_skill",
     "agent_tools.run_skill_agent",
     "agent_tools.update_skill_progress",
@@ -295,7 +284,6 @@ class _SubagentsMixin:
                 part for part in (shared_context, inherited_skill_context) if part
             )
         parent_max_rounds = self._normalize_max_rounds(kwargs.get("max_rounds"))
-        parent_timeout_seconds = self._normalize_timeout_seconds(kwargs.get("timeout_seconds"))
         parent_allowed_plugins = await self._resolve_parent_allowed_plugins(helper, request_context, kwargs)
         plan_constraints_block = await self._active_plan_constraints_for_subagents(request_context, kwargs)
         is_background = self._bool_arg(kwargs.get("background"), default=False)
@@ -364,7 +352,6 @@ class _SubagentsMixin:
             tasks.append(
                 self._run_one_subagent(
                     helper, item_dict, shared_context, kwargs, parent_max_rounds,
-                    parent_timeout_seconds=parent_timeout_seconds,
                     request_context=request_context,
                     parent_allowed_plugins=parent_allowed_plugins,
                     map_reduce_contract=map_reduce_contract,
@@ -505,7 +492,6 @@ class _SubagentsMixin:
                 "",
                 kwargs,
                 self._normalize_max_rounds(None),
-                parent_timeout_seconds=self._normalize_timeout_seconds(None),
                 request_context=request_context,
                 parent_allowed_plugins=parent_allowed_plugins,
             )
@@ -597,7 +583,6 @@ class _SubagentsMixin:
     ) -> Dict[str, Any]:
         completed = sum(1 for item in results if item.get("status") == "completed")
         errored = sum(1 for item in results if item.get("status") == "error")
-        timed_out = sum(1 for item in results if item.get("status") == "timeout")
         return {
             "enabled": True,
             "reduce_goal": contract.get("reduce_goal"),
@@ -605,7 +590,6 @@ class _SubagentsMixin:
             "worker_count": len(results),
             "completed": completed,
             "errored": errored,
-            "timed_out": timed_out,
         }
 
     @staticmethod
@@ -804,7 +788,6 @@ class _SubagentsMixin:
         kwargs: Dict[str, Any],
         parent_max_rounds: int,
         *,
-        parent_timeout_seconds: float | int | None = None,
         request_context=None,
         parent_allowed_plugins: List[str] | None = None,
         map_reduce_contract: Dict[str, Any] | None = None,
@@ -849,9 +832,6 @@ class _SubagentsMixin:
             if request_context is not None
             else kwargs.get("session_id")
         )
-        timeout_seconds = self._normalize_timeout_seconds(
-            item_dict.get("timeout_seconds"), parent_timeout_seconds
-        )
         try:
             user_id = kwargs.get("user_id")
             override_model = str(item_dict.get("model") or "").strip() or None
@@ -875,12 +855,11 @@ class _SubagentsMixin:
             chat_id_log = kwargs.get("chat_id")
             user_id_log = kwargs.get("user_id")
             logging.info(
-                "Subagent start id=%s role=%s model=%s max_rounds=%s timeout_seconds=%s temperature=%s chat_id=%s user_id=%s",
+                "Subagent start id=%s role=%s model=%s max_rounds=%s temperature=%s chat_id=%s user_id=%s",
                 subagent_id,
                 role,
                 model_to_use,
                 max_rounds,
-                timeout_seconds,
                 temperature,
                 chat_id_log,
                 user_id_log,
@@ -942,19 +921,16 @@ class _SubagentsMixin:
                 parent_allowed_plugins,
                 item_dict.get("allowed_plugins"),
             )
-            result_text = await asyncio.wait_for(
-                self._run_subagent_completion_loop(
-                    helper, model_to_use, messages, kwargs, max_rounds, temperature,
-                    published=published,
-                    request_context=request_context,
-                    parent_allowed_plugins=effective_allowed_plugins,
-                    stats=stats,
-                    observed_paths=observed_paths,
-                    timeout_seconds=timeout_seconds,
-                    run_id=run_id,
-                    allow_ask_parent=allow_ask_parent,
-                ),
-                timeout=timeout_seconds,
+            # Предела по времени нет намеренно: работу ограничивает только max_rounds
+            result_text = await self._run_subagent_completion_loop(
+                helper, model_to_use, messages, kwargs, max_rounds, temperature,
+                published=published,
+                request_context=request_context,
+                parent_allowed_plugins=effective_allowed_plugins,
+                stats=stats,
+                observed_paths=observed_paths,
+                run_id=run_id,
+                allow_ask_parent=allow_ask_parent,
             )
             partial_artifacts = await asyncio.to_thread(
                 self._collect_subagent_partial_artifacts,
@@ -1008,45 +984,6 @@ class _SubagentsMixin:
             if map_reduce_contract or item_dict.get("map_key"):
                 result["map_key"] = map_key
             return result
-        except asyncio.TimeoutError:
-            status = "timeout"
-            duration_ms = int((time.monotonic() - started) * 1000)
-            partial_artifacts = await asyncio.to_thread(
-                self._collect_subagent_partial_artifacts,
-                started_wall,
-                set(observed_paths),
-                scope=scope,
-                session_id=session_id,
-            )
-            timeout_error = f"Subagent timed out after {timeout_seconds}s"
-            if registry is not None and run_id is not None:
-                registry.mark_finished(
-                    run_id,
-                    status=status,
-                    error=timeout_error,
-                    published=published,
-                    partial_artifacts=partial_artifacts,
-                    rounds_used=stats["rounds_used"],
-                    duration_ms=duration_ms,
-                )
-                finished_marked = True
-            result = {
-                "id": subagent_id,
-                "role": role,
-                "status": status,
-                "error": timeout_error,
-                "published": published,
-                "model": model_to_use,
-                "rounds_used": stats["rounds_used"],
-                "duration_ms": duration_ms,
-            }
-            if run_id is not None:
-                result["run_id"] = run_id
-            if partial_artifacts:
-                result["partial_artifacts"] = partial_artifacts
-            if map_reduce_contract or item_dict.get("map_key"):
-                result["map_key"] = map_key
-            return result
         except asyncio.CancelledError:
             status = "cancelled"
             duration_ms = int((time.monotonic() - started) * 1000)
@@ -1063,6 +1000,7 @@ class _SubagentsMixin:
             raise
         except Exception as exc:
             status = "error"
+            error_text = str(exc) or type(exc).__name__
             duration_ms = int((time.monotonic() - started) * 1000)
             partial_artifacts = await asyncio.to_thread(
                 self._collect_subagent_partial_artifacts,
@@ -1075,7 +1013,7 @@ class _SubagentsMixin:
                 registry.mark_finished(
                     run_id,
                     status=status,
-                    error=str(exc),
+                    error=error_text,
                     published=published,
                     partial_artifacts=partial_artifacts,
                     rounds_used=stats["rounds_used"],
@@ -1086,7 +1024,7 @@ class _SubagentsMixin:
                 "id": subagent_id,
                 "role": role,
                 "status": status,
-                "error": str(exc),
+                "error": error_text,
                 "published": published,
                 "model": model_to_use,
                 "rounds_used": stats["rounds_used"],
@@ -1126,19 +1064,6 @@ class _SubagentsMixin:
         except (TypeError, ValueError):
             return baseline
         return max(MIN_SUBAGENT_TOOL_ROUNDS, min(requested, MAX_SUBAGENT_TOOL_ROUNDS))
-
-    @staticmethod
-    def _normalize_timeout_seconds(
-        value: Any, default: float | int | None = None
-    ) -> float | int:
-        baseline = default if default is not None else _pkg_const("SUBAGENT_TIMEOUT_SECONDS", SUBAGENT_TIMEOUT_SECONDS)
-        if value is None:
-            return baseline
-        try:
-            requested = int(value)
-        except (TypeError, ValueError):
-            return baseline
-        return max(MIN_SUBAGENT_TIMEOUT_SECONDS, min(requested, MAX_SUBAGENT_TIMEOUT_SECONDS))
 
     @staticmethod
     def _normalize_temperature(value: Any) -> float:
@@ -1233,7 +1158,6 @@ class _SubagentsMixin:
         parent_allowed_plugins: List[str] | None = None,
         stats: Dict[str, Any] | None = None,
         observed_paths: set[str] | None = None,
-        timeout_seconds: float | int | None = None,
         run_id: str | None = None,
         allow_ask_parent: bool = False,
     ) -> str:
@@ -1303,19 +1227,7 @@ class _SubagentsMixin:
             request_messages = messages
             if round_index >= 1 and not is_final_round:
                 elapsed = time.monotonic() - loop_started_at
-                if (
-                    isinstance(timeout_seconds, (int, float))
-                    and not isinstance(timeout_seconds, bool)
-                    and timeout_seconds > 0
-                ):
-                    remaining = max(0.0, float(timeout_seconds) - elapsed)
-                    time_part = (
-                        f"elapsed {self._format_subagent_seconds(elapsed)} / "
-                        f"limit {self._format_subagent_seconds(timeout_seconds)} "
-                        f"(remaining {self._format_subagent_seconds(remaining)})"
-                    )
-                else:
-                    time_part = f"elapsed {self._format_subagent_seconds(elapsed)}"
+                time_part = f"elapsed {self._format_subagent_seconds(elapsed)}"
                 request_messages = [
                     *messages,
                     {
@@ -1464,13 +1376,6 @@ class _SubagentsMixin:
                             current_action=f"calling {names_label}",
                             step_note=f"Calling {names_label}",
                         )
-                    remaining_timeout: float | None = None
-                    if (
-                        isinstance(timeout_seconds, (int, float))
-                        and not isinstance(timeout_seconds, bool)
-                        and timeout_seconds > 0
-                    ):
-                        remaining_timeout = max(0.0, float(timeout_seconds) - (time.monotonic() - loop_started_at))
                     pending_responses = await asyncio.gather(*[
                         self._call_subagent_tool(
                             helper,
@@ -1480,7 +1385,6 @@ class _SubagentsMixin:
                             published=published,
                             request_context=request_context,
                             run_id=run_id,
-                            remaining_timeout=remaining_timeout,
                         )
                         for _index, call in pending_calls
                     ])
@@ -1965,7 +1869,6 @@ class _SubagentsMixin:
         published: List[Dict[str, Any]] | None = None,
         request_context=None,
         run_id: str | None = None,
-        remaining_timeout: float | None = None,
     ) -> str:
         tool_name = call["name"]
         if tool_name == INTERNAL_PUBLISH_MODEL_TOOL:
@@ -1993,7 +1896,6 @@ class _SubagentsMixin:
             return await self._handle_ask_parent(
                 args,
                 run_id=run_id,
-                remaining_timeout=remaining_timeout,
             )
 
         if kwargs.get("chat_id") is not None:
@@ -2073,7 +1975,6 @@ class _SubagentsMixin:
         args: Dict[str, Any],
         *,
         run_id: str | None,
-        remaining_timeout: float | None = None,
     ) -> str:
         registry = getattr(self, "_subagent_registry", None)
         if registry is None or not run_id:
@@ -2095,30 +1996,13 @@ class _SubagentsMixin:
         base_timeout = float(
             _pkg_const("SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS", SUBAGENT_ASK_PARENT_TIMEOUT_SECONDS)
         )
-        if remaining_timeout is not None:
-            if remaining_timeout <= 1.0:
-                return json.dumps(
-                    {
-                        "answered": False,
-                        "timed_out": True,
-                        "timeout_seconds": 0.0,
-                        "error": "Insufficient remaining subagent timeout to wait for parent answer",
-                    },
-                    ensure_ascii=False,
-                )
-            capped = float(remaining_timeout) - _ASK_PARENT_TIMEOUT_MARGIN_SECONDS
-            if capped <= 0.0:
-                capped = max(0.1, float(remaining_timeout) - 0.5)
-            effective_timeout = min(base_timeout, capped)
-        else:
-            effective_timeout = base_timeout
 
         result = await registry.ask_parent(
             run_id,
             question,
             context=context,
             options=options,
-            timeout_seconds=effective_timeout,
+            timeout_seconds=base_timeout,
         )
         return json.dumps(result, ensure_ascii=False)
 

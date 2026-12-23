@@ -353,7 +353,7 @@ async def test_webshot_handles_non_200_status(monkeypatch):
 
     monkeypatch.setattr(webshot.httpx, "AsyncClient", FakeClient)
     res = await WebshotPlugin().execute("screenshot_website", helper=None, url="example.com")
-    assert res == {"error": "Unable to screenshot website"}
+    assert "HTTP 502" in res["error"]
 
 
 # --- 8. show_me_diagrams ---

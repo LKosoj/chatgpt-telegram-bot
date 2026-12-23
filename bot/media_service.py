@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import io
+import json
 import logging
 import mimetypes
 import os
@@ -22,6 +23,18 @@ from .utils import escape_markdown, log_exception_shape
 logger = logging.getLogger(__name__)
 
 TTS_OPTIONS_CACHE_SECONDS = 300
+
+
+def _transcription_text(result: Any) -> Any:
+    """Часть моделей шлюза и на response_format=text отвечает JSON с полем text."""
+    if isinstance(result, str) and result.lstrip().startswith("{"):
+        try:
+            payload = json.loads(result)
+        except ValueError:
+            return result
+        if isinstance(payload, dict) and isinstance(payload.get("text"), str):
+            return payload["text"].strip()
+    return result
 
 
 def _read_file_bytes(path: str) -> bytes:
@@ -281,7 +294,7 @@ class MediaService:
                 response_format="text",
                 extra_headers={"X-Title": "tgBot"},
             )
-            return result
+            return _transcription_text(result)
         except Exception as e:
             self._log.error("Error in transcription request error=%s", log_exception_shape(e))
             error_message = escape_markdown(str(e))

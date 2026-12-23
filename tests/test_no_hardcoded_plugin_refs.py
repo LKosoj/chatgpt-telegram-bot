@@ -69,10 +69,10 @@ ALLOWED: Dict[Tuple[str, str], Tuple[int, str]] = {
         "Strategy Z (4B): helper persists plugin-injected memory marker via plugin.is_hindsight_memory_message; documented compromise.",
     ),
     ("bot/openai_helper.py", "agent_tools"): (
-        11,
-        "skills_agent first-turn planner gate: 10 read-only/planning entries in INFORMATION_ONLY_TOOLS "
+        10,
+        "skills_agent first-turn planner gate: 9 read-only/planning entries in INFORMATION_ONLY_TOOLS "
         "(agent_tools.{list_skills,get_skill,get_skill_reference,get_skill_resource,get_skill_status,"
-        "list_active_skills,find_installable_skills,ask_telegram_user,cancel_pending_question,manage_plan_tasks}) "
+        "list_active_skills,ask_telegram_user,cancel_pending_question,manage_plan_tasks}) "
         "+ 1 get_plugin('agent_tools') call in _skills_agent_has_plan. The gate is "
         "intentionally coupled to agent_tools' planner/skills contract.",
     ),

@@ -2809,3 +2809,20 @@ async def test_wrap_with_indicator_cancels_inner_task_and_waits_for_cleanup():
     release_work.set()
     await asyncio.sleep(0)
     assert completed is False
+
+
+def test_private_steer_reply_keeps_replied_text():
+    bot = _make_bot()
+    message = FakeMessage(
+        chat_id=1234, user_id=42, message_id=9, text="исправь это",
+        reply_to_message=SimpleNamespace(from_user=FakeUser(777), text="Старый план"),
+    )
+
+    bot._enqueue_steering_message(
+        chat_id=1234, text="исправь это", raw_text="исправь это", user_id=42, session_id="session-1",
+        update=FakeUpdate(message), context=_make_context(), message_id=9,
+    )
+
+    item, = bot.openai.drain_steering_messages(1234)
+    assert item.text.endswith('message_text: "Старый план"')
+    assert item.raw_text == "исправь это"

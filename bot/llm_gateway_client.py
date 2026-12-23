@@ -19,6 +19,7 @@ import httpx
 
 from .model_constants import (
     LLMGATEWAY_DECISIONS_MODEL,
+    LLMGATEWAY_PDF_MODEL,
     LLMGATEWAY_WEB_DEEP_RESEARCH_MODEL,
     LLMGATEWAY_WEB_READ_MODEL,
     LLMGATEWAY_WEB_RESEARCH_MODEL,
@@ -31,7 +32,9 @@ logger = logging.getLogger(__name__)
 
 
 class LLMGatewayError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 DEFAULT_TITLE_HEADER = "tgBot"
@@ -50,6 +53,7 @@ DEFAULT_ENDPOINT_TIMEOUTS: dict[str, float] = {
     "web_deep_research": 2500.0,
     "image_edit": 300.0,
     "image_edit_file": 300.0,
+    "pdf": 300.0,
 }
 
 DEFAULT_IMAGE_TTL_SECONDS = 3600.0
@@ -456,7 +460,9 @@ class LLMGatewayClient:
         response = await self._request("get", url, headers=headers, params=params, timeout=effective_timeout)
         if response.status_code >= 400:
             detail = _error_detail(response.text)
-            raise LLMGatewayError(f"LLMGateway request failed: {response.status_code} {detail}")
+            raise LLMGatewayError(
+                f"LLMGateway request failed: {response.status_code} {detail}", status_code=response.status_code
+            )
         try:
             return response.json()
         except ValueError as exc:
@@ -637,6 +643,33 @@ class LLMGatewayClient:
             },
             files=[("image", (filename, image_bytes, content_type))],
             timeout=self._endpoint_timeout("image_edit_file"),
+        )
+
+    async def pdf_job_create(
+        self,
+        pdf_bytes: bytes,
+        *,
+        filename: str,
+        max_pages: int | None = None,
+    ) -> dict[str, Any]:
+        data = {"model": LLMGATEWAY_PDF_MODEL, "output": "md", "md_images": "false"}
+        if max_pages is not None:
+            data["max_pages"] = str(max_pages)
+        return await self.post_multipart(
+            "/pdf/jobs",
+            data=data,
+            files=[("file", (filename, pdf_bytes, "application/pdf"))],
+            timeout=self._endpoint_timeout("pdf"),
+        )
+
+    async def pdf_job_status(self, job_id: str) -> dict[str, Any]:
+        return await self.get_json(f"/pdf/jobs/{job_id}", params={"model": LLMGATEWAY_PDF_MODEL})
+
+    async def pdf_job_result(self, job_id: str) -> dict[str, Any]:
+        return await self.get_json(
+            f"/pdf/jobs/{job_id}/result",
+            params={"model": LLMGATEWAY_PDF_MODEL},
+            timeout=self._endpoint_timeout("pdf"),
         )
 
 

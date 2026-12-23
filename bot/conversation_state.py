@@ -60,6 +60,8 @@ class ConversationState:
     last_summary_at: int | None = None
     message_seq: int = 0
     tool_routing: Any = None
+    # Маршрут прошлого вопроса: его инструменты остаются, чтобы не сбрасывать кэш запроса
+    last_tool_routing: Any = None
     evict_pending: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 

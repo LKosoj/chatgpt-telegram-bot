@@ -29,9 +29,6 @@ GOAL_RUN_CLOSED_STATUSES = {
     "delivery_partial",
     "delivery_failed",
 }
-GOAL_RUN_DEFAULT_LIMITS = {
-    "max_runtime_seconds": 1800,
-}
 GOAL_RUN_MAX_CONCURRENCY = 2
 
 
@@ -712,22 +709,7 @@ class _BackgroundRunsMixin:
     @staticmethod
     def _normalize_goal_limits(value: Any) -> Dict[str, int]:
         raw = value if isinstance(value, dict) else {}
-
-        def bounded_int(name: str, default: int, lower: int, upper: int) -> int:
-            try:
-                requested = int(raw.get(name, default))
-            except (TypeError, ValueError):
-                requested = default
-            return max(lower, min(requested, upper))
-
-        limits = {
-            "max_runtime_seconds": bounded_int(
-                "max_runtime_seconds",
-                GOAL_RUN_DEFAULT_LIMITS["max_runtime_seconds"],
-                60,
-                14400,
-            ),
-        }
+        limits: Dict[str, int] = {}
         token_budget = raw.get("token_budget")
         if token_budget is not None:
             try:
@@ -747,7 +729,6 @@ class _BackgroundRunsMixin:
             f"Objective:\n{prompt}\n\n"
             f"Definition of done:\n{dod_text}\n\n"
             "Limits to respect:\n"
-            f"- max_runtime_seconds: {limits.get('max_runtime_seconds')}\n"
             f"- token_budget: {limits.get('token_budget', 'not set')}\n\n"
             "Use tools only when needed. If you hit an environment or harness problem "
             "(missing file, broken credential, silent tool failure), log it via "
@@ -1042,9 +1023,6 @@ class _BackgroundRunsMixin:
             bot = getattr(application, "bot", None) if application is not None else None
             session_id = await resolve_delivery_session_id(helper, chat_id)
             remember_session(chat_id, session_id)
-            max_runtime_seconds = int(
-                limits.get("max_runtime_seconds") or GOAL_RUN_DEFAULT_LIMITS["max_runtime_seconds"]
-            )
             request_context = RequestContext(
                 chat_id=int(row["chat_id"]),
                 user_id=int(row["user_id"]),
@@ -1052,18 +1030,15 @@ class _BackgroundRunsMixin:
                 request_id=f"goal_{run_id}",
                 background=True,
                 session_id=session_id,
-                runtime_limit_seconds=max_runtime_seconds,
                 token_budget=limits.get("token_budget"),
             )
-            response, total_tokens = await asyncio.wait_for(
-                helper.get_chat_response(
-                    chat_id=int(row["chat_id"]),
-                    query=prompt,
-                    request_id=f"goal_{run_id}",
-                    user_id=int(row["user_id"]),
-                    request_context=request_context,
-                ),
-                timeout=max_runtime_seconds,
+            # Предела по времени нет намеренно: расход ограничивает token_budget, остановка — отмена
+            response, total_tokens = await helper.get_chat_response(
+                chat_id=int(row["chat_id"]),
+                query=prompt,
+                request_id=f"goal_{run_id}",
+                user_id=int(row["user_id"]),
+                request_context=request_context,
             )
             if "used" in request_context.token_usage:
                 total_tokens = request_context.token_usage["used"]
@@ -1111,8 +1086,6 @@ class _BackgroundRunsMixin:
             )
         except GoalTokenBudgetExceeded as exc:
             await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", 0), error=str(exc))
-        except asyncio.TimeoutError:
-            await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, error="Goal run exceeded max_runtime_seconds")
         except asyncio.CancelledError:
             await self._finish_goal_run(
                 run_id, "cancelled", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, result_preview=preview, final_result=response,
@@ -1120,7 +1093,7 @@ class _BackgroundRunsMixin:
             raise
         except Exception as exc:
             logging.exception("Goal run %s failed", run_id)
-            await self._finish_goal_run(run_id, "failed", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, error=str(exc))
+            await self._finish_goal_run(run_id, "failed", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, error=str(exc) or type(exc).__name__)
         finally:
             forget_session(chat_id, session_id)
 

@@ -9,7 +9,8 @@ logger = logging.getLogger("bot.plugins.hindsight_memory")
 LESSON_KIND = "lesson"
 LESSON_TYPE_CANDIDATE = "lesson_candidate"
 LESSON_TYPE_VERIFIED = "lesson_verified"
-DEFAULT_MEMORY_TYPES = ["world", "experience", LESSON_TYPE_VERIFIED]
+# Сервис принимает в recall только свои типы и на чужом отвечает ошибкой 422
+DEFAULT_MEMORY_TYPES = ["world", "experience"]
 
 
 class HindsightError(RuntimeError):
@@ -167,7 +168,7 @@ def format_recall_results(data: dict[str, Any], *, max_items: int = 8) -> str:
         memory_type = item.get("type")
         if memory_type == LESSON_TYPE_CANDIDATE:
             continue
-        prefix = "Verified lesson: " if memory_type == LESSON_TYPE_VERIFIED else ""
+        prefix = "Verified lesson: " if "verified" in (item.get("tags") or []) else ""
         if memory_type:
             details.append(f"type={memory_type}")
         when = item.get("mentioned_at") or item.get("occurred_start")

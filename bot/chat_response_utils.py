@@ -245,6 +245,34 @@ def first_choice_or_raise(response: Any) -> Any:
     return choices[0]
 
 
+LATE_SYSTEM_NOTE_PREFIX = "[Служебная заметка бота, не сообщение пользователя]\n"
+
+
+def dynamic_insert_index(messages) -> int:
+    """Место для меняющейся вставки: перед последним сообщением пользователя или в самом конце."""
+    if messages and messages[-1].get("role") == "user":
+        return len(messages) - 1
+    return len(messages)
+
+
+def late_system_message(content: str) -> dict[str, Any]:
+    """Меняющаяся системная вставка: её содержимое или место отличается от запроса к запросу."""
+    return {"role": "system", "content": content, "late": True}
+
+
+def late_system_messages_as_user(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Отправить меняющиеся вставки обычными сообщениями.
+
+    Шлюз собирает все system-сообщения в начало запроса, поэтому такая вставка
+    даже в самом конце сбрасывала кэш всей переписки.
+    """
+    return [
+        {"role": "user", "content": f"{LATE_SYSTEM_NOTE_PREFIX}{msg['content']}"}
+        if isinstance(msg, dict) and msg.get("late") else msg
+        for msg in messages
+    ]
+
+
 def leading_system_count(messages: list) -> int:
     """Count the leading contiguous run of ``role == 'system'`` messages.
 

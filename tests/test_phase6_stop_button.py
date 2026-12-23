@@ -296,8 +296,10 @@ async def test_handle_stop_turn_callback_handles_already_finished_turn(language,
 async def test_process_message_locked_handles_user_stop_without_error_reply():
     bot = _make_bot_stub()
     entered_model = asyncio.Event()
+    queries = []
 
     async def _slow_chat_response(**kwargs):
+        queries.append(kwargs["query"])
         entered_model.set()
         await asyncio.sleep(30)
         return "never", 0
@@ -324,6 +326,7 @@ async def test_process_message_locked_handles_user_stop_without_error_reply():
     incoming_message = SimpleNamespace(
         message_id=55,
         text="Сделай сложную задачу",
+        reply_to_message=SimpleNamespace(text="Старый план", from_user=SimpleNamespace(id=1, is_bot=True)),
         from_user=SimpleNamespace(id=42, name="alice"),
         message_thread_id=None,
         is_topic_message=False,
@@ -347,6 +350,8 @@ async def test_process_message_locked_handles_user_stop_without_error_reply():
         bot._process_message_locked("Сделай сложную задачу", update, context)
     )
     await asyncio.wait_for(entered_model.wait(), timeout=5.0)
+    # Модель видит, на какое сообщение ответил пользователь
+    assert queries[0].endswith('message_text: "Старый план"')
 
     assert len(bot._active_turn_tasks) == 1
     turn_id = next(iter(bot._active_turn_tasks))

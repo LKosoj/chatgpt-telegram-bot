@@ -172,7 +172,7 @@ Startup order:
 | `bot/database.py` | SQLite singleton, sessions, conversation context, image refs, usage tracking |
 | `bot/usage_tracker.py` | Token / image / TTS / transcription cost tracking and budget windows |
 | `bot/pricing.py` | Per-model chat token prices and the `price_source` (`model_split` / `model_blended` / `legacy_fallback`) behind one completion's cost |
-| `bot/plugins/agent_tools/` | `agent_tools` plugin package: agents / subagents / plans (`__init__.py`) plus the skills layer (`skills_mixin.py`, `skills_registry.py`, `skills_runner.py`, `skills_storage.py`, `skills_installer.py`) |
+| `bot/plugins/agent_tools/` | `agent_tools` plugin package: agents / subagents / plans (`__init__.py`) plus the skills layer (`skills_mixin.py`, `skills_registry.py`, `skills_runner.py`, `skills_storage.py`) |
 | `bot/plugins/hindsight_memory/` | Hindsight plugin package (`__init__.py`, `client.py` HTTP client, `storage.py`, `workers.py`, `consolidation.py`, `ui.py`) |
 | `bot/session_files.py` | Session file registry: files get short `F#` ids that the model and tools can refer to |
 | `bot/request_context.py` | Frozen `RequestContext` dataclass passed through tool execution |
@@ -449,13 +449,10 @@ the tools are named `agent_tools.<tool>`.
 | `SKILLS_DIR` | `<storage_root>/skills` | path | Directory scanned for `SKILL.md` files. |
 | `SKILLS_WORKDIR` | `<storage_root>/skill_workdir` | path | Working directory used when running skill scripts. |
 | `SKILLS_ALLOW_SCRIPTS` | `false` | bool | Enable `agent_tools.run_skill_script`. |
-| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Enable `agent_tools.install_skill` / `create_skill` to install packages from `npx skills find/add` or create local skills; set `false` to disable both. |
-| `SKILLS_INSTALL_ADMIN_USER_IDS` | `*` | csv | User IDs allowed to install new skills. `*` allows everyone. |
-| `SKILLS_INSTALL_TIMEOUT` | `180` | int | Timeout in seconds for `npx skills` search/install operations. |
-| `SKILLS_SCRIPT_TIMEOUT` | `120` | int | Per-script timeout in seconds. |
+| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Enable `agent_tools.create_skill`. It no longer controls installation: the bot cannot install skills. |
+| `SKILLS_INSTALL_ADMIN_USER_IDS` | `*` | csv | User IDs allowed to create new skills. `*` allows everyone. |
 | `SKILLS_SCRIPT_OUTPUT_MAX_CHARS` | `12000` | int | Max characters captured from script output. |
 | `SKILLS_SCRIPT_INTERIM_AFTER_SECONDS` | `20` | int | Threshold after which a watchdog "still running" notice is sent. |
-| `SKILLS_INSTALL_MAX_BYTES` | `50000000` | int | Max size of an installed skill package (minimum `1000000`). |
 | `SKILLS_WORKDIR_TTL_DAYS` | `7` | int | Age in days after which old skill work directories are cleaned up. |
 | `SKILLS_AUDIT_MAX_BYTES` | `5000000` | int | Rotate the skills audit log (`skills_audit.jsonl`) when it exceeds this size. |
 | `SKILLS_AUDIT_BACKUP_COUNT` | `2` | int | Number of rotated audit-log backups kept. |
@@ -464,9 +461,10 @@ the tools are named `agent_tools.<tool>`.
 > **Security.** Skill scripts run with the same OS permissions as the bot
 > process. Only enable `SKILLS_ALLOW_SCRIPTS=true` with trusted skills and
 > trusted operators.
-> Skill installation also writes to the bot filesystem and shells out to
-> `npx skills`; restrict `SKILLS_INSTALL_ADMIN_USER_IDS` or set
-> `SKILLS_ALLOW_INSTALLS=false` if installs should not be available to everyone.
+> The bot has no tools to search for or install skills, and no setting enables
+> them; it can only create its own skill after approval in Telegram. Add a ready-made skill by hand: review its files, then copy the folder with
+> `SKILL.md` into `SKILLS_DIR` on the server. This is not a sandbox: with the
+> `terminal` plugin enabled a model can still write files there.
 
 ### MCP Plugin
 
@@ -722,7 +720,7 @@ PLUGINS=ddg_web_search,ddg_image_search,auto_tts,\
 website_content,stable_diffusion,\
 reminders,show_me_diagrams,chief,vkusvill,codeinterpreter,\
 mcp_server,text_document_qa,hindsight_memory,terminal,agent_tools,\
-agent_cron,web_research
+agent_cron,web_research,file_recognition
 ```
 
 ### Web And Search
@@ -756,6 +754,7 @@ agent_cron,web_research
 | Plugin | Tools | Notes |
 |---|---|---|
 | `text_document_qa` | `upload_document`, `ask_question`, `ask_workspace`, `list_documents`, `delete_document`, `set_rag_mode`, `get_rag_status` | One AnythingLLM workspace per Telegram chat; `/rag` opens the RAG mode UX. |
+| `file_recognition` | `transcribe_audio`, `recognize_pdf` | Speech from audio/video files (`TRANSCRIPTION_MODEL`, needs `ffmpeg`) and scanned PDF recognition (`llmgateway/pdf-converter`). |
 
 `/rag` opens a chat-scoped RAG menu with status, document count, a document
 list button, and an enable/disable toggle. The toggle is stored in SQLite as a
@@ -772,7 +771,7 @@ instead (and enabling RAG while AnythingLLM is not configured is refused).
 
 | Plugin | Tools | Notes |
 |---|---|---|
-| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, plus the skills tools `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `find_installable_skills`, `install_skill`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | One plugin (former `agent_tools` + `skills`). See [Agent Runtime](#agent--subagent-runtime) and [Skills Runtime](#skills-runtime); `/background` runs same-chat background agent jobs. |
+| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, plus the skills tools `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | One plugin (former `agent_tools` + `skills`). See [Agent Runtime](#agent--subagent-runtime) and [Skills Runtime](#skills-runtime); `/background` runs same-chat background agent jobs. |
 | `agent_cron` | `create_cron_job` | Separate scheduled agent tasks via `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove. |
 | `mcp_server` | `register_mcp_server`, `list_mcp_servers`, `remove_mcp_server`, plus dynamic tools of registered servers | See [MCP Integration](#mcp-integration). |
 | `hindsight_memory` | `recall`, `list_memories`, `stats` | Manual Hindsight inspection; `/memory` exposes status, search, report, export, and clear when Hindsight is configured. |
@@ -898,9 +897,6 @@ Tools:
 - `get_skill` — fetch a single skill's full `SKILL.md` content.
 - `get_skill_reference` / `get_skill_resource` — read one markdown reference
   file or one other resource file (templates, assets) of a skill.
-- `find_installable_skills` — search skills.sh via `npx skills find`.
-- `install_skill` — ask the requesting user to approve the exact source in Telegram,
-  then install it into `SKILLS_DIR` and refresh the local registry.
 - `create_skill` — create a new local skill after the requesting user approves it in Telegram.
 - `get_skill_status` / `list_active_skills` — inspect which skills are
   currently active in the calling session.
@@ -915,9 +911,9 @@ Tools:
   profile and run it through the subagent runner only when the model
   explicitly needs that specialist.
 - `update_skill_progress` — persist a skill's progress note for later runs.
-- `record_skill_reflection` — accumulate repeated improvement proposals after
-  skill failures; the fourth identical proposal is appended to that skill's
-  `SKILL.md` as a learned clarification.
+- `record_skill_reflection` — store an improvement proposal after a skill
+  failure; once a model review approves it, it is added to that skill's
+  `SKILL.md` as a learned clarification and the chat gets a message about it.
 
 A watchdog refreshes the typing indicator every 4 seconds while a script is
 running, and an interim "still running" notice is sent after
@@ -974,9 +970,8 @@ transient web searches, or secrets.
 
 When `HINDSIGHT_DREAM_ENABLED=true`, the plugin also keeps a local event
 journal with truncated, unredacted message previews and runs a background dream
-worker. Dream output is saved as local candidate memory documents. Candidates
-reach Hindsight after the user approves them through `/memory candidates`.
-Rejecting a candidate keeps it local and inactive.
+worker. Dream output is saved to Hindsight automatically, without confirmation;
+if the service is unavailable, the next run tries again.
 
 When `HINDSIGHT_DYNAMIC_RECALL=true`, the plugin may add an extra ephemeral
 memory block for the latest request after baseline session memory already
@@ -1001,7 +996,7 @@ so it is the safe one to read or forward.
 The `hindsight_memory` plugin (`recall`, `list_memories`, `stats`) is also
 available as a regular tool when manual memory inspection is needed. When the
 plugin is enabled and Hindsight is configured, `/memory` and Settings show
-status, memory count, pending candidates, manual search, report, export, and
+status, memory count, manual search, report, export, and
 clear actions.
 
 ---

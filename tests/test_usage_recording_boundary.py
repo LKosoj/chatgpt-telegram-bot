@@ -9,7 +9,7 @@ import sqlite3
 import sys
 import types
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -444,3 +444,16 @@ def test_legacy_all_time_media_cost_keeps_six_decimal_places(tmp_path):
     tracker.usage["usage_history"]["vision_tokens"] = {"2020-01-01": 10}
     tracker.usage["usage_history"]["tts_characters"] = {"tts-1": {"2020-01-01": 10}}
     assert tracker.initialize_all_time_cost() == pytest.approx(0.00125)
+
+
+async def test_background_transcription_is_charged_as_transcription(monkeypatch):
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr("bot.telegram_bot.record_transcription_seconds_async", recorder)
+    monkeypatch.setattr("bot.telegram_bot.get_remaining_budget_for_user_async", AsyncMock())
+    bot = object.__new__(ChatGPTTelegramBot)
+    bot.config, bot.usage = {}, {}
+    bot._ensure_usage_tracker = AsyncMock()
+
+    await bot._record_background_usage(42, 300, kind="transcription", model="llmgateway/whisper")
+
+    recorder.assert_awaited_once_with({}, {}, 42, 300)

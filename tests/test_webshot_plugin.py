@@ -92,7 +92,8 @@ async def test_write_failure_does_not_raise(monkeypatch, tmp_path):
     plugin = webshot.WebshotPlugin()
     result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
 
-    assert result == {"error": "Unable to screenshot website"}
+    assert "Unable to screenshot website" in result["error"]
+    assert "PermissionError" in result["error"]
 
 
 @pytest.mark.asyncio
@@ -106,7 +107,8 @@ async def test_execute_rejects_oversized_response(monkeypatch, tmp_path):
     plugin = webshot.WebshotPlugin()
     result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
 
-    assert result == {"error": "Unable to screenshot website"}
+    assert "Unable to screenshot website" in result["error"]
+    assert "larger than 10 bytes" in result["error"]
     assert not (tmp_path / "uploads" / "webshot").exists()
 
 
@@ -119,7 +121,8 @@ async def test_execute_rejects_non_image_content_type(monkeypatch, tmp_path):
     plugin = webshot.WebshotPlugin()
     result = await plugin.execute("screenshot_website", helper=None, url="https://example.com")
 
-    assert result == {"error": "Unable to screenshot website"}
+    assert "Unable to screenshot website" in result["error"]
+    assert "text/html instead of an image" in result["error"]
     assert not (tmp_path / "uploads" / "webshot").exists()
 
 

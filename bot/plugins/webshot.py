@@ -84,7 +84,10 @@ class WebshotPlugin(Plugin):
     def get_spec(self) -> List[Dict]:
         return [{
             "name": "screenshot_website",
-            "description": "Show screenshot/image of a website from a given url or domain name.",
+            "description": (
+                "Show screenshot/image of a public website from a given url or domain name. "
+                "Local files and internal addresses are not supported."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -121,12 +124,18 @@ class WebshotPlugin(Plugin):
                 async with client.stream("GET", image_url) as response:
                     if response.status_code != 200:
                         logger.warning("Webshot upstream returned status %s", response.status_code)
-                        return {"error": "Unable to screenshot website"}
+                        return {"error": (
+                            f"Unable to screenshot website: screenshot service returned HTTP {response.status_code}. "
+                            "The page may not exist or may not be publicly reachable."
+                        )}
 
                     content_type = (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
                     if not content_type.startswith("image/"):
                         logger.warning("Webshot upstream returned non-image Content-Type: %s", content_type)
-                        return {"error": "Unable to screenshot website"}
+                        return {"error": (
+                            "Unable to screenshot website: screenshot service returned "
+                            f"{content_type or 'unknown content'} instead of an image."
+                        )}
 
                     chunks = bytearray()
                     async for chunk in response.aiter_bytes():
@@ -135,12 +144,12 @@ class WebshotPlugin(Plugin):
                                 "Webshot response exceeded MAX_WEBSHOT_BYTES (%s)",
                                 MAX_WEBSHOT_BYTES,
                             )
-                            return {"error": "Unable to screenshot website"}
+                            return {"error": f"Unable to screenshot website: image is larger than {MAX_WEBSHOT_BYTES} bytes."}
                         chunks.extend(chunk)
 
                     if len(chunks) == 0:
                         logger.warning("Webshot upstream returned empty image body")
-                        return {"error": "Unable to screenshot website"}
+                        return {"error": "Unable to screenshot website: screenshot service returned an empty image."}
 
             image_file_path = await asyncio.to_thread(
                 _write_webshot_file,
@@ -156,4 +165,4 @@ class WebshotPlugin(Plugin):
             }
         except Exception as exc:
             logger.exception("Webshot failed for %s: %s", validated_url, exc)
-            return {"error": "Unable to screenshot website"}
+            return {"error": f"Unable to screenshot website: {type(exc).__name__}"}

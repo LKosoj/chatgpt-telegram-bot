@@ -709,27 +709,26 @@ async def wrap_with_indicator(update: Update, context: Context, coroutine,
     """
     task = context.application.create_task(coroutine(), update=update)
     try:
-        # Keep long-running model/tool requests alive while still bounding stuck tasks.
-        async with asyncio.timeout(4000):
-            while not task.done():
-                if not is_inline:
-                    try:
-                        assert update.effective_chat is not None
-                        await update.effective_chat.send_action(
-                            chat_action,
-                            message_thread_id=get_thread_id(update)
-                        )
-                    except Exception as e:
-                        logging.warning("Error sending chat action error=%s", log_exception_shape(e))
+        # Общего предела нет намеренно: он обрывал бы долгую работу инструментов.
+        while not task.done():
+            if not is_inline:
                 try:
-                    await asyncio.wait_for(asyncio.shield(task), 4.5)
-                except asyncio.TimeoutError:
-                    pass
+                    assert update.effective_chat is not None
+                    await update.effective_chat.send_action(
+                        chat_action,
+                        message_thread_id=get_thread_id(update)
+                    )
                 except Exception as e:
-                    logging.error("Error in wrap_with_indicator error=%s", type(e).__name__)
-                    break
-            
-            return await task
+                    logging.warning("Error sending chat action error=%s", log_exception_shape(e))
+            try:
+                await asyncio.wait_for(asyncio.shield(task), 4.5)
+            except asyncio.TimeoutError:
+                pass
+            except Exception as e:
+                logging.error("Error in wrap_with_indicator error=%s", type(e).__name__)
+                break
+
+        return await task
     except asyncio.CancelledError:
         task.cancel()
         try:

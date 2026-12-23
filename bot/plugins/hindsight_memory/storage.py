@@ -766,6 +766,65 @@ class HindsightStorageMixin:
             (user_id, user_id, limit),
         )
 
+    async def _fetch_dream_base_documents(self, user_id: int) -> list[dict[str, Any]]:
+        """Документы, которые разбор дополняет: одобренные, а при наличии кандидата
+        с тем же путём — он сам, иначе каждый разбор плодил бы новую версию."""
+        documents = {doc["path"]: doc for doc in await self._fetch_approved_memory_documents(user_id)}
+        candidates = await self.db_handle.fetch_all(
+            '''
+            SELECT path, kind, content, version
+            FROM hindsight_memory_documents
+            WHERE user_id = ? AND status = 'candidate'
+            ORDER BY version
+            ''',
+            (user_id,),
+        )
+        documents.update({doc["path"]: doc for doc in candidates})
+        return [documents[path] for path in sorted(documents)]
+
+    def _merge_duplicate_candidates_sync(self, db) -> None:
+        """Оставить по одному кандидату на путь: новейший получает строки всех прежних.
+
+        Сохранение заменяет документ целиком, поэтому при нескольких кандидатах
+        второй стирал бы первого.
+        """
+        with db.get_connection() as conn:
+            cursor = conn.cursor()
+            groups = cursor.execute(
+                '''
+                SELECT user_id, path
+                FROM hindsight_memory_documents
+                WHERE status = 'candidate'
+                GROUP BY user_id, path
+                HAVING COUNT(*) > 1
+                '''
+            ).fetchall()
+            for group in groups:
+                rows = cursor.execute(
+                    '''
+                    SELECT id, content
+                    FROM hindsight_memory_documents
+                    WHERE user_id = ? AND path = ? AND status = 'candidate'
+                    ORDER BY version
+                    ''',
+                    (group["user_id"], group["path"]),
+                ).fetchall()
+                lines = dict.fromkeys(
+                    line.rstrip()
+                    for row in rows
+                    for line in str(row["content"]).splitlines()
+                    if line.strip()
+                )
+                content = "\n".join(lines)
+                cursor.executemany(
+                    "UPDATE hindsight_memory_documents SET status = 'superseded' WHERE id = ?",
+                    [(row["id"],) for row in rows[:-1]],
+                )
+                cursor.execute(
+                    "UPDATE hindsight_memory_documents SET content = ?, content_hash = ? WHERE id = ?",
+                    (content, hashlib.sha256(content.encode("utf-8")).hexdigest(), rows[-1]["id"]),
+                )
+
     async def _fetch_export_documents(self, user_id: int) -> list[dict[str, Any]]:
         """Approved documents (latest version per path) for the human-readable
         memory report (/memory report), including dates for display."""
@@ -831,6 +890,14 @@ class HindsightStorageMixin:
             if not run:
                 return
             for doc in documents:
+                cursor.execute(
+                    '''
+                    UPDATE hindsight_memory_documents
+                    SET status = 'superseded'
+                    WHERE user_id = ? AND path = ? AND status = 'candidate'
+                    ''',
+                    (user_id, doc["path"]),
+                )
                 cursor.execute(
                     '''
                     SELECT COALESCE(MAX(version), 0) + 1
@@ -941,45 +1008,6 @@ class HindsightStorageMixin:
                     ''',
                     (user_id, fail_count, f"+{retry_seconds} seconds"),
                 )
-
-    async def _candidate_count(self, user_id: int) -> int:
-        if self.db_handle is None:
-            return 0
-        row = await self.db_handle.fetch_one(
-            '''
-            SELECT COUNT(*) AS count
-            FROM hindsight_memory_documents
-            WHERE user_id = ? AND status = 'candidate'
-            ''',
-            (user_id,),
-        )
-        return int((row or {}).get("count") or 0)
-
-    async def _candidate_documents(self, user_id: int, limit: int = 10) -> list[dict[str, Any]]:
-        if self.db_handle is None:
-            return []
-        return await self.db_handle.fetch_all(
-            '''
-            SELECT id, path, kind, content, version, created_at
-            FROM hindsight_memory_documents
-            WHERE user_id = ? AND status = 'candidate'
-            ORDER BY created_at ASC, id ASC
-            LIMIT ?
-            ''',
-            (user_id, limit),
-        )
-
-    async def _candidate_document(self, user_id: int, document_id: int | None) -> dict[str, Any] | None:
-        if self.db_handle is None or document_id is None:
-            return None
-        return await self.db_handle.fetch_one(
-            '''
-            SELECT id, path, kind, status, content, version, created_at
-            FROM hindsight_memory_documents
-            WHERE user_id = ? AND id = ? AND status = 'candidate'
-            ''',
-            (user_id, document_id),
-        )
 
     def _load_candidate_for_approval_sync(
         self, db, user_id: int, document_id: int

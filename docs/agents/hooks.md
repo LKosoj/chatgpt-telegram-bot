@@ -62,6 +62,12 @@ starts them, `PluginManager.stop_background_tasks()` cancels them on shutdown.
 - The flag travels in the job's `autonomous` column to `_extract_hindsight_memory_items`, which appends
   `AUTONOMOUS_EXTRACTION_ADDENDUM` to the prompt. `session_close` jobs are always `autonomous=False`: that
   history mixes live and cron turns, and flagging it whole would drop real user facts.
+- Dream documents are saved to Hindsight without user confirmation
+  (`bot/plugins/hindsight_memory/workers.py::_save_candidate_documents`). `candidate` means "not saved yet": the
+  next tick retries it, and a new dream run extends it (`_fetch_dream_base_documents`), so there is at most one per
+  path. Text rejected by the sensitive data filter becomes `discarded`.
+- Hindsight rejects a recall with an unknown memory type (HTTP 422): `lesson_verified` and `lesson_candidate` are
+  local types and must not reach `memory_types`. Verified lessons are recognized by the `verified` tag.
 - Consolidation (`_consolidate_dream_document`, `bot/plugins/hindsight_memory/workers.py`) merges a new
   summary into an existing document through a bounded ADD/DELETE action protocol
   (`bot/plugins/hindsight_memory/consolidation.py::parse_consolidation_actions`,

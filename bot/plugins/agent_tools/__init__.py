@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from ... import net_safety as net_safety
 from ...agent_delivery import send_agent_response as send_agent_response
+from ...chat_response_utils import late_system_message
 from ...utils import compute_session_scope_key
 from ..background import BackgroundTask
 from ..hooks import BeforeChatRequestPayload
@@ -18,7 +19,6 @@ from ..plugin import Plugin
 from .background_runs import (
     BACKGROUND_CLOSED_STATUSES as BACKGROUND_CLOSED_STATUSES,
     GOAL_RUN_CLOSED_STATUSES as GOAL_RUN_CLOSED_STATUSES,
-    GOAL_RUN_DEFAULT_LIMITS as GOAL_RUN_DEFAULT_LIMITS,
     GOAL_RUN_MAX_CONCURRENCY as GOAL_RUN_MAX_CONCURRENCY,
     _BackgroundRunsMixin,
 )
@@ -41,15 +41,7 @@ from .plans import (
     describe_plan_lifecycle as describe_plan_lifecycle,
 )
 from .questions import _QuestionsMixin
-from .skills_installer import (
-    ANSI_ESCAPE_RE as ANSI_ESCAPE_RE,
-    ARCHIVE_SUFFIXES as ARCHIVE_SUFFIXES,
-    SKILLS_CLI_AGENT as SKILLS_CLI_AGENT,
-    SKILLS_CLI_TIMEOUT_SECONDS as SKILLS_CLI_TIMEOUT_SECONDS,
-    _SkillsInstallerMixin,
-)
 from .skills_mixin import (
-    INSTALL_TOOL_NAMES as INSTALL_TOOL_NAMES,
     SCRIPT_TOOL_NAMES as SCRIPT_TOOL_NAMES,
     SKILL_TOOL_NAMES,
     _SkillsMixin,
@@ -80,10 +72,8 @@ from .subagents import (
     INTERNAL_PUBLISH_MODEL_TOOL as INTERNAL_PUBLISH_MODEL_TOOL,
     INTERNAL_PUBLISH_TOOL as INTERNAL_PUBLISH_TOOL,
     MAX_BACKGROUND_SUBAGENTS as MAX_BACKGROUND_SUBAGENTS,
-    MAX_SUBAGENT_TIMEOUT_SECONDS,
     MAX_SUBAGENT_TOOL_ROUNDS,
     MAX_SUBAGENTS,
-    MIN_SUBAGENT_TIMEOUT_SECONDS,
     MIN_SUBAGENT_TOOL_ROUNDS,
     SUBAGENT_BLOCKED_FUNCTIONS as SUBAGENT_BLOCKED_FUNCTIONS,
     SUBAGENT_CONSECUTIVE_REPEAT_LIMIT as SUBAGENT_CONSECUTIVE_REPEAT_LIMIT,
@@ -109,12 +99,6 @@ SUBAGENT_DEFAULT_TOOL_ROUNDS = _int_env(
     20,
     minimum=MIN_SUBAGENT_TOOL_ROUNDS,
     maximum=MAX_SUBAGENT_TOOL_ROUNDS,
-)
-SUBAGENT_TIMEOUT_SECONDS = _int_env(
-    "SUBAGENT_TIMEOUT_SECONDS",
-    400,
-    minimum=MIN_SUBAGENT_TIMEOUT_SECONDS,
-    maximum=MAX_SUBAGENT_TIMEOUT_SECONDS,
 )
 SUBAGENT_MAX_TOOL_RESULT_CHARS = _int_env(
     "SUBAGENT_MAX_TOOL_RESULT_CHARS",
@@ -149,7 +133,6 @@ class AgentToolsPlugin(
     _QuestionsMixin,
     _SkillsMixin,
     _SkillsRegistryMixin,
-    _SkillsInstallerMixin,
     _SkillsRunnerMixin,
     _SkillsStorageMixin,
     Plugin,
@@ -163,7 +146,6 @@ class AgentToolsPlugin(
     legacy_plugin_ids = frozenset({"skills"})
     function_prefix = "agent_tools"
     dangerous_tools = frozenset({
-        "install_skill",
         "create_skill",
         "run_skill_script",
         "run_skill_agent",
@@ -333,14 +315,11 @@ class AgentToolsPlugin(
         new_messages = list(messages)
         new_messages.insert(
             _dynamic_insert_index(new_messages),
-            {
-                "role": "system",
-                "content": (
-                    f"{_SUBAGENT_STATUS_MARKER}{summary}\n"
-                    "Use agent_tools.manage_subagents (actions: list, status, message, result, wait, cancel) "
-                    "to inspect, reply, or collect results."
-                ),
-            },
+            late_system_message(
+                f"{_SUBAGENT_STATUS_MARKER}{summary}\n"
+                "Use agent_tools.manage_subagents (actions: list, status, message, result, wait, cancel) "
+                "to inspect, reply, or collect results."
+            ),
         )
         return new_messages
 
@@ -592,14 +571,6 @@ class AgentToolsPlugin(
                                 f"floor {MIN_SUBAGENT_TOOL_ROUNDS}."
                             ),
                         },
-                        "timeout_seconds": {
-                            "type": "integer",
-                            "description": (
-                                f"Optional per-subagent wall-clock timeout in seconds. "
-                                f"Default {SUBAGENT_TIMEOUT_SECONDS}, range "
-                                f"{MIN_SUBAGENT_TIMEOUT_SECONDS}..{MAX_SUBAGENT_TIMEOUT_SECONDS}."
-                            ),
-                        },
                         "background": {
                             "type": "boolean",
                             "description": (
@@ -684,13 +655,6 @@ class AgentToolsPlugin(
                                         "description": (
                                             f"Optional rounds budget overriding the parent value; "
                                             f"floor {MIN_SUBAGENT_TOOL_ROUNDS}."
-                                        ),
-                                    },
-                                    "timeout_seconds": {
-                                        "type": "integer",
-                                        "description": (
-                                            f"Optional wall-clock timeout in seconds overriding the parent value; "
-                                            f"range {MIN_SUBAGENT_TIMEOUT_SECONDS}..{MAX_SUBAGENT_TIMEOUT_SECONDS}."
                                         ),
                                     },
                                     "model": {
@@ -799,7 +763,6 @@ class AgentToolsPlugin(
                         "limits": {
                             "type": "object",
                             "properties": {
-                                "max_runtime_seconds": {"type": "integer"},
                                 "token_budget": {"type": "integer"},
                             },
                         },

@@ -151,7 +151,6 @@ def test_translations_json_valid_and_has_matching_phase5_keys():
         "memory_btn_search",
         "memory_btn_export",
         "memory_btn_report",
-        "memory_btn_candidates",
         "memory_btn_clear",
         "memory_btn_refresh",
         "memory_btn_close",

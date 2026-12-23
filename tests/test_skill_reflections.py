@@ -1015,3 +1015,70 @@ async def test_disabled_skills_blocks_record_skill_reflection(tmp_path, monkeypa
     assert res["success"] is False
     assert "disabled" in res["error"].lower()
     assert plugin.skill_reflections == {}
+
+
+# ---------------------------------------------------------------------------
+# Повторный разбор и уведомление
+# ---------------------------------------------------------------------------
+
+_APPROVE_ADD = {
+    "decision": "approve", "action": "add", "replace_index": None,
+    "clarification": "Check the output directory first.", "reason": "ok",
+}
+
+
+class _FakeBot:
+    def __init__(self):
+        self.sent = []
+
+    async def send_message(self, **kwargs):
+        self.sent.append(kwargs)
+
+
+async def _record(plugin, helper, proposal="Check the directory", **kwargs):
+    return await plugin._record_skill_reflection_async(
+        "demo", proposal, helper=helper, failure_mode="missing directory", **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_applied_fix_is_announced(tmp_path, monkeypatch):
+    plugin, _, _ = _make_json_plugin(tmp_path, monkeypatch)
+    plugin.bot = _FakeBot()
+
+    result = await _record(plugin, _StubReviewer(_APPROVE_ADD), chat_id=5)
+
+    assert result["applied"] is True
+    [message] = plugin.bot.sent
+    assert message["chat_id"] == 5
+    assert "Check the output directory first." in message["text"]
+    assert "reply_markup" not in message
+
+
+@pytest.mark.asyncio
+async def test_missing_backup_blocks_skill_update(tmp_path, monkeypatch):
+    plugin, skills_dir, _ = _make_json_plugin(tmp_path, monkeypatch)
+    monkeypatch.setattr(plugin, "_backup_skill_md", lambda *args: "")
+
+    result = await _record(plugin, _StubReviewer(_APPROVE_ADD))
+
+    assert result["applied"] is False
+    assert "Check the output directory" not in (skills_dir / "demo" / "SKILL.md").read_text(encoding="utf-8")
+    [entry] = plugin.skill_reflections["demo"].values()
+    assert entry["review_reason"].startswith("apply_failed: ")
+
+
+@pytest.mark.asyncio
+async def test_retry_tick_reviews_only_undecided_lessons(tmp_path, monkeypatch):
+    plugin, _, _ = _make_json_plugin(tmp_path, monkeypatch)
+    plugin.openai = _StubReviewer({**_APPROVE_ADD, "decision": "defer"})
+    await _record(plugin, _StubReviewer(RuntimeError("gateway down")), proposal="Check the directory")
+    [entry] = plugin.skill_reflections["demo"].values()
+    assert entry["status"] == "pending"
+
+    await plugin._reflection_retry_tick()
+    assert plugin.openai.calls == 1
+
+    # Рецензент отложил урок осознанно: без новых данных к нему не возвращаемся
+    await plugin._reflection_retry_tick()
+    assert plugin.openai.calls == 1

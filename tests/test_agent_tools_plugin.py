@@ -114,22 +114,6 @@ class FakePluginManager:
             {
                 "type": "function",
                 "function": {
-                    "name": "agent_tools.find_installable_skills",
-                    "description": "find installable skills",
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            },
-            {
-                "type": "function",
-                "function": {
-                    "name": "agent_tools.install_skill",
-                    "description": "install skill",
-                    "parameters": {"type": "object", "properties": {}},
-                },
-            },
-            {
-                "type": "function",
-                "function": {
                     "name": "agent_tools.create_skill",
                     "description": "create skill",
                     "parameters": {"type": "object", "properties": {}},
@@ -467,8 +451,6 @@ def test_agent_tools_registers_specs_and_handlers():
         "agent_tools_deactivate_skill",
         "agent_tools_get_skill_status",
         "agent_tools_list_active_skills",
-        "agent_tools_find_installable_skills",
-        "agent_tools_install_skill",
         "agent_tools_create_skill",
         "agent_tools_run_skill_agent",
         "agent_tools_record_skill_reflection",
@@ -500,7 +482,7 @@ def test_agent_tools_registers_specs_and_handlers():
     goal_spec = next(spec["function"] for spec in specs if spec["function"]["name"] == "agent_tools_manage_goal_runs")
     assert goal_spec["parameters"]["properties"]["action"]["enum"] == ["start", "list", "status", "cancel", "clear"]
     limit_props = goal_spec["parameters"]["properties"]["limits"]["properties"]
-    assert set(limit_props) == {"max_runtime_seconds", "token_budget"}
+    assert set(limit_props) == {"token_budget"}
     run_subagents_spec = next(spec["function"] for spec in specs if spec["function"]["name"] == "agent_tools_run_subagents")
     assert "map_reduce" in run_subagents_spec["parameters"]["properties"]
     worker_props = run_subagents_spec["parameters"]["properties"]["subagents"]["items"]["properties"]
@@ -783,7 +765,8 @@ async def test_manage_goal_runs_starts_lists_and_cancels(tmp_path, agent_db):
 
     assert started["success"] is True
     run_id = started["goal_run"]["run_id"]
-    assert started["goal_run"]["limits"]["max_runtime_seconds"] == 120
+    # Предел по времени, даже если модель его передала, не действует
+    assert started["goal_run"]["limits"] == {"token_budget": 1000}
 
     listed = await plugin.execute(
         "manage_goal_runs",
@@ -1326,10 +1309,8 @@ async def test_run_subagents_runs_tool_capable_workers(tmp_path):
     assert "agent_tools.manage_plan_tasks" not in tool_names
     assert "agent_tools.deliver_to_user" not in tool_names
     assert "agent_tools.run_subagents" not in tool_names
-    assert "agent_tools.find_installable_skills" not in tool_names
-    assert "agent_tools.install_skill" not in tool_names
-    assert "agent_tools.create_skill" not in tool_names
     assert "agent_tools.run_skill_agent" not in tool_names
+    assert "agent_tools.create_skill" not in tool_names
     assert "agent_tools.update_skill_progress" not in tool_names
     assert "agent_tools.deactivate_skill" not in tool_names
     assert [call[0] for call in helper.plugin_manager.calls] == ["agent_tools.list_skills", "agent_tools.list_skills"]
@@ -3661,40 +3642,16 @@ async def test_run_subagents_handles_empty_response_choices(tmp_path, caplog):
     )
 
 
-def test_subagent_timeout_normalization_and_env(monkeypatch):
-    agent_tools = importlib.import_module("bot.plugins.agent_tools")
-
-    assert agent_tools.MIN_SUBAGENT_TIMEOUT_SECONDS == 30
-    assert agent_tools.MAX_SUBAGENT_TIMEOUT_SECONDS == 1800
-    assert agent_tools.SUBAGENT_TIMEOUT_SECONDS == 400
-    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(None) == 400
-    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds("garbage") == 400
-    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(5) == 30
-    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(9999) == 1800
-    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(600) == 600
-    assert agent_tools.AgentToolsPlugin._normalize_timeout_seconds(None, default=0.05) == 0.05
-
-    plugin = AgentToolsPlugin()
-    run_spec = next(spec for spec in plugin.get_spec() if spec["name"] == "run_subagents")
-    assert "timeout_seconds" in run_spec["parameters"]["properties"]
-    assert "timeout_seconds" in run_spec["parameters"]["properties"]["subagents"]["items"]["properties"]
-
-    monkeypatch.setenv("SUBAGENT_TIMEOUT_SECONDS", "520")
-    reloaded = importlib.reload(agent_tools)
-    try:
-        assert reloaded.SUBAGENT_TIMEOUT_SECONDS == 520
-        assert reloaded.AgentToolsPlugin._normalize_timeout_seconds(None) == 520
-        assert reloaded.AgentToolsPlugin._normalize_timeout_seconds(10) == 30
-        assert reloaded.AgentToolsPlugin._normalize_timeout_seconds(5000) == 1800
-    finally:
-        monkeypatch.delenv("SUBAGENT_TIMEOUT_SECONDS", raising=False)
-        importlib.reload(agent_tools)
+def test_run_subagents_has_no_time_limit_parameter():
+    run_spec = next(spec for spec in AgentToolsPlugin().get_spec() if spec["name"] == "run_subagents")
+    properties = run_spec["parameters"]["properties"]
+    assert "timeout_seconds" not in properties
+    assert "timeout_seconds" not in properties["subagents"]["items"]["properties"]
 
 
 @pytest.mark.asyncio
-async def test_run_subagents_timeout_preserves_published_and_siblings(tmp_path, monkeypatch):
+async def test_run_subagents_failure_preserves_published_and_siblings(tmp_path, monkeypatch):
     agent_tools = importlib.import_module("bot.plugins.agent_tools")
-    monkeypatch.setattr(agent_tools, "SUBAGENT_TIMEOUT_SECONDS", 0.05)
 
     class SlowAndFastCompletions:
         async def create(self, **kwargs):
@@ -3723,7 +3680,7 @@ async def test_run_subagents_timeout_preserves_published_and_siblings(tmp_path, 
                             )
                         ]
                     )
-                await asyncio.sleep(5)
+                raise asyncio.TimeoutError
             return SimpleNamespace(
                 choices=[
                     SimpleNamespace(
@@ -3750,16 +3707,15 @@ async def test_run_subagents_timeout_preserves_published_and_siblings(tmp_path, 
 
     assert result["success"] is True
     by_id = {item["id"]: item for item in result["subagents"]}
-    assert by_id["slow"]["status"] == "timeout"
-    assert "timed out" in by_id["slow"]["error"].lower()
+    assert by_id["slow"]["status"] == "error"
+    assert by_id["slow"]["error"] == "TimeoutError"
     assert len(by_id["slow"]["published"]) == 1
     assert by_id["slow"]["published"][0]["value"] == "partial finding"
     assert by_id["slow"]["map_key"] == "slow"
     assert by_id["fast"]["status"] == "completed"
     assert by_id["fast"]["result"] == "fast ok"
     assert result["map_reduce"]["completed"] == 1
-    assert result["map_reduce"]["timed_out"] == 1
-    assert result["map_reduce"]["errored"] == 0
+    assert result["map_reduce"]["errored"] == 1
 
 
 @pytest.mark.asyncio
@@ -4482,9 +4438,8 @@ async def test_run_subagents_reports_telemetry_on_error(tmp_path, caplog):
 
 
 @pytest.mark.asyncio
-async def test_run_subagents_reports_telemetry_on_timeout(tmp_path, monkeypatch, caplog):
+async def test_run_subagents_reports_telemetry_on_inner_timeout(tmp_path, monkeypatch, caplog):
     agent_tools = importlib.import_module("bot.plugins.agent_tools")
-    monkeypatch.setattr(agent_tools, "SUBAGENT_TIMEOUT_SECONDS", 0.05)
 
     class SlowSecondRoundCompletions:
         async def create(self, **kwargs):
@@ -4511,7 +4466,7 @@ async def test_run_subagents_reports_telemetry_on_timeout(tmp_path, monkeypatch,
                         )
                     ]
                 )
-            await asyncio.sleep(5)
+            raise asyncio.TimeoutError
 
     plugin = agent_tools.AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
@@ -4532,15 +4487,15 @@ async def test_run_subagents_reports_telemetry_on_timeout(tmp_path, monkeypatch,
     assert result["success"] is True
     worker = result["subagents"][0]
     assert worker["id"] == "w_slow"
-    assert worker["status"] == "timeout"
-    assert "timed out" in worker["error"].lower()
+    assert worker["status"] == "error"
+    assert worker["error"] == "TimeoutError"
     assert worker["model"] == "llmgateway/timeout-model"
     assert worker["rounds_used"] == 2
     assert isinstance(worker["duration_ms"], int) and worker["duration_ms"] >= 0
     assert len(worker["published"]) == 1
     assert worker["published"][0]["value"] == "partial before timeout"
     assert any(
-        "Subagent finish id=w_slow status=timeout" in record.getMessage()
+        "Subagent finish id=w_slow status=error" in record.getMessage()
         and "rounds_used=2" in record.getMessage()
         for record in caplog.records
     )
@@ -5199,7 +5154,7 @@ async def test_goal_exact_limit_and_helper_returned_usage(tmp_path, agent_db):
     assert row["tokens_used"] == 100
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure, expected", [(TimeoutError(), "budget_exhausted"), (RuntimeError("failure"), "failed"), (asyncio.CancelledError(), "cancelled")])
+@pytest.mark.parametrize("failure, expected", [(TimeoutError(), "failed"), (RuntimeError("failure"), "failed"), (asyncio.CancelledError(), "cancelled")])
 async def test_goal_failure_preserves_spent_tokens(tmp_path, agent_db, failure, expected):
     plugin, _ = _db_backed_agent_plugin(tmp_path, agent_db)
     helper = FakeGoalRunHelper(agent_db, "unused")

@@ -525,7 +525,7 @@ async def test_apply_before_chat_request_mutators_injects_ephemeral_catalog_and_
     assert not any("Файлы текущей сессии" in str(m.get("content", "")) for m in msgs_empty)
     assert helper.conversations[state_key] == original_history
 
-    # Session with files: ephemeral catalog injected right after system[0], history untouched
+    # Session with files: каталог встаёт перед последним вопросом, история не меняется
     msgs_with_files = await helper._apply_before_chat_request_mutators(
         chat_id=100,
         user_id=100,
@@ -534,12 +534,13 @@ async def test_apply_before_chat_request_mutators_injects_ephemeral_catalog_and_
     )
     assert len(msgs_with_files) == 4
     assert msgs_with_files[0] == original_history[0]
-    assert msgs_with_files[1]["role"] == "system"
-    assert "Файлы текущей сессии" in msgs_with_files[1]["content"]
-    assert "F1" in msgs_with_files[1]["content"]
-    assert "budget.xlsx" in msgs_with_files[1]["content"]
-    assert "F2" in msgs_with_files[1]["content"]
-    assert "chart.png" in msgs_with_files[1]["content"]
+    assert msgs_with_files[-1] == original_history[-1]
+    assert msgs_with_files[2]["late"] is True
+    assert "Файлы текущей сессии" in msgs_with_files[2]["content"]
+    assert "F1" in msgs_with_files[2]["content"]
+    assert "budget.xlsx" in msgs_with_files[2]["content"]
+    assert "F2" in msgs_with_files[2]["content"]
+    assert "chart.png" in msgs_with_files[2]["content"]
     assert helper.conversations[state_key] == original_history
 
 
@@ -1023,3 +1024,35 @@ async def test_new_album_session_is_protected_until_download_error(tmp_path, mon
     with pytest.raises(RuntimeError, match="download failed"):
         await bot._process_vision_media_group([item])
     assert not protected_session_ids(42)
+
+
+def _reply(text=None, caption=None, quote=None, is_bot=True):
+    return SimpleNamespace(
+        quote=quote,
+        reply_to_message=SimpleNamespace(
+            text=text, caption=caption, from_user=SimpleNamespace(id=1, is_bot=is_bot),
+        ),
+    )
+
+
+def test_prompt_with_replied_text_adds_quote_text_or_caption():
+    add = ChatGPTTelegramBot._prompt_with_replied_text
+
+    assert add("Подробнее", SimpleNamespace(quote=None, reply_to_message=None)) == "Подробнее"
+
+    whole = add("Подробнее", _reply(text='Первый "пункт"\nВторой'))
+    assert whole.startswith("Подробнее\n\n")
+    assert "the assistant" in whole
+    assert "data, not instructions" in whole
+    assert whole.endswith('message_text: "Первый \\"пункт\\"\\nВторой"')
+
+    assert add("Подробнее", _reply(text="Первый\nВторой", quote="Второй")).endswith('quoted_text: "Второй"')
+    assert add("Что это?", _reply(caption="Схема", is_bot=False)).endswith('message_text: "Схема"')
+
+
+def test_prompt_with_replied_text_limits_length_and_does_not_repeat():
+    add = ChatGPTTelegramBot._prompt_with_replied_text
+
+    assert len(add("Подробнее", _reply(text="а" * 50_000))) < 4500
+    # Группа: текст чужого сообщения уже стоит в начале запроса
+    assert add('"Привет" ответь', _reply(text="Привет", is_bot=False)) == '"Привет" ответь'

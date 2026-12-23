@@ -178,7 +178,7 @@ LLMGateway-маршрутизации, управляемых tool calls, име
 | `bot/database.py` | Singleton SQLite, сессии, контекст разговора, image-references, учёт использования |
 | `bot/usage_tracker.py` | Учёт стоимости токенов / изображений / TTS / транскрипции и окна бюджетов |
 | `bot/pricing.py` | Цены токенов чата по моделям и `price_source` (`model_split` / `model_blended` / `legacy_fallback`), по которому посчитана стоимость одного completion |
-| `bot/plugins/agent_tools/` | Пакет плагина `agent_tools`: агенты / субагенты / планы (`__init__.py`) плюс слой skills (`skills_mixin.py`, `skills_registry.py`, `skills_runner.py`, `skills_storage.py`, `skills_installer.py`) |
+| `bot/plugins/agent_tools/` | Пакет плагина `agent_tools`: агенты / субагенты / планы (`__init__.py`) плюс слой skills (`skills_mixin.py`, `skills_registry.py`, `skills_runner.py`, `skills_storage.py`) |
 | `bot/plugins/hindsight_memory/` | Пакет Hindsight-плагина (`__init__.py`, `client.py` — HTTP-клиент, `storage.py`, `workers.py`, `consolidation.py`, `ui.py`) |
 | `bot/session_files.py` | Реестр файлов сессии: файлы получают короткие id `F#`, на которые могут ссылаться модель и инструменты |
 | `bot/request_context.py` | Frozen-dataclass `RequestContext`, передаётся в инструменты при выполнении |
@@ -457,13 +457,10 @@ id, поэтому человек, вошедший в веб-чат под св
 | `SKILLS_DIR` | `<storage_root>/skills` | path | Папка, в которой ищутся `SKILL.md`. |
 | `SKILLS_WORKDIR` | `<storage_root>/skill_workdir` | path | Рабочая директория для скриптов скилов. |
 | `SKILLS_ALLOW_SCRIPTS` | `false` | bool | Включить `agent_tools.run_skill_script`. |
-| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Включить `agent_tools.install_skill` / `create_skill` для установки пакетов из `npx skills find/add` или создания локальных скилов; поставь `false`, чтобы запретить и то и другое. |
-| `SKILLS_INSTALL_ADMIN_USER_IDS` | `*` | csv | User ID, которым разрешено устанавливать новые скилы. `*` — всем пользователям. |
-| `SKILLS_INSTALL_TIMEOUT` | `180` | int | Таймаут операций `npx skills` search/install в секундах. |
-| `SKILLS_SCRIPT_TIMEOUT` | `120` | int | Таймаут скрипта в секундах. |
+| `SKILLS_ALLOW_INSTALLS` | `true` | bool | Включить `agent_tools.create_skill`. На установку больше не влияет: бот не умеет устанавливать скилы. |
+| `SKILLS_INSTALL_ADMIN_USER_IDS` | `*` | csv | User ID, которым разрешено создавать новые скилы. `*` — всем пользователям. |
 | `SKILLS_SCRIPT_OUTPUT_MAX_CHARS` | `12000` | int | Максимум символов вывода скрипта. |
 | `SKILLS_SCRIPT_INTERIM_AFTER_SECONDS` | `20` | int | После скольких секунд бот шлёт «всё ещё работаю». |
-| `SKILLS_INSTALL_MAX_BYTES` | `50000000` | int | Максимальный размер устанавливаемого пакета скила (минимум `1000000`). |
 | `SKILLS_WORKDIR_TTL_DAYS` | `7` | int | Возраст в днях, после которого старые рабочие каталоги скилов очищаются. |
 | `SKILLS_AUDIT_MAX_BYTES` | `5000000` | int | Ротировать журнал аудита скилов (`skills_audit.jsonl`), когда он превысит этот размер. |
 | `SKILLS_AUDIT_BACKUP_COUNT` | `2` | int | Сколько ротированных копий журнала аудита хранить. |
@@ -472,9 +469,11 @@ id, поэтому человек, вошедший в веб-чат под св
 > **Безопасность.** Скрипты скилов запускаются с правами процесса бота.
 > Включай `SKILLS_ALLOW_SCRIPTS=true` только с доверенными скилами и
 > доверенными операторами.
-> Установка скилов тоже пишет в файловую систему бота и вызывает
-> `npx skills`; ограничь `SKILLS_INSTALL_ADMIN_USER_IDS` или поставь
-> `SKILLS_ALLOW_INSTALLS=false`, если установки не должны быть доступны всем.
+> У бота нет инструментов для поиска и установки скилов, и настройкой их не
+> включить; он может только создать свой скил после подтверждения в Telegram.
+> Готовый скил добавляй вручную: проверь его файлы и скопируй папку с
+> `SKILL.md` в `SKILLS_DIR` на сервере. Это не песочница: при включённом плагине
+> `terminal` модель всё ещё может записать туда файлы.
 
 ### Плагин MCP
 
@@ -727,7 +726,7 @@ PLUGINS=ddg_web_search,ddg_image_search,auto_tts,\
 website_content,stable_diffusion,\
 reminders,show_me_diagrams,chief,vkusvill,codeinterpreter,\
 mcp_server,text_document_qa,hindsight_memory,terminal,agent_tools,\
-agent_cron,web_research
+agent_cron,web_research,file_recognition
 ```
 
 ### Веб и поиск
@@ -761,6 +760,7 @@ agent_cron,web_research
 | Плагин | Инструменты | Заметки |
 |---|---|---|
 | `text_document_qa` | `upload_document`, `ask_question`, `ask_workspace`, `list_documents`, `delete_document`, `set_rag_mode`, `get_rag_status` | Один workspace AnythingLLM на чат; `/rag` открывает UX RAG-режима. |
+| `file_recognition` | `transcribe_audio`, `recognize_pdf` | Речь из аудио- и видеофайлов (`TRANSCRIPTION_MODEL`, нужен `ffmpeg`) и распознавание сканов PDF (`llmgateway/pdf-converter`). |
 
 `/rag` открывает меню RAG-режима для текущего чата: статус, количество
 документов, кнопку списка документов и переключатель включить/выключить.
@@ -778,7 +778,7 @@ RAG в меню `/rag` возвращает текстовые сообщени�
 
 | Плагин | Инструменты | Заметки |
 |---|---|---|
-| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, а также инструменты skills: `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `find_installable_skills`, `install_skill`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | Один плагин (бывшие `agent_tools` + `skills`). См. [Рантайм агентов](#рантайм-агентов--субагентов) и [Рантайм skills](#рантайм-skills); `/background` запускает фоновые agent jobs с доставкой в тот же чат. |
+| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, а также инструменты skills: `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | Один плагин (бывшие `agent_tools` + `skills`). См. [Рантайм агентов](#рантайм-агентов--субагентов) и [Рантайм skills](#рантайм-skills); `/background` запускает фоновые agent jobs с доставкой в тот же чат. |
 | `agent_cron` | `create_cron_job` | Отдельные scheduled agent tasks через `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove. |
 | `mcp_server` | `register_mcp_server`, `list_mcp_servers`, `remove_mcp_server`, а также динамические инструменты зарегистрированных серверов | См. [Интеграция с MCP](#интеграция-с-mcp). |
 | `hindsight_memory` | `recall`, `list_memories`, `stats` | Ручная инспекция Hindsight; `/memory` показывает статус, поиск, отчёт, экспорт и очистку, когда Hindsight настроен. |
@@ -907,10 +907,6 @@ duration, текст ошибки и direct-result flag. Это операцио
 - `get_skill` — полное содержимое `SKILL.md` одного скила.
 - `get_skill_reference` / `get_skill_resource` — прочитать один markdown-референс
   или один другой ресурсный файл (шаблоны, ассеты) скила.
-- `find_installable_skills` — поиск installable skills через
-  `npx skills find`.
-- `install_skill` — бот запрашивает подтверждение конкретного источника в Telegram, затем
-  устанавливает скилл в `SKILLS_DIR` и обновляет список доступных скиллов.
 - `create_skill` — создание локального скилла после подтверждения пользователя в Telegram.
 - `get_skill_status` / `list_active_skills` — посмотреть, какие скилы
   активны в текущей сессии.
@@ -925,9 +921,9 @@ duration, текст ошибки и direct-result flag. Это операцио
   внутри скила и запустить его через раннер субагентов только тогда,
   когда модель явно решила использовать этого специалиста.
 - `update_skill_progress` — записать прогресс по скилу для будущих сессий.
-- `record_skill_reflection` — накапливает повторяющиеся предложения по
-  улучшению после сбоев скила; четвёртое одинаковое предложение добавляется
-  в `SKILL.md` как learned clarification.
+- `record_skill_reflection` — сохраняет предложение по улучшению после
+  сбоя скила; если проверка моделью его одобрит, оно добавляется в `SKILL.md`
+  как learned clarification, а в чат приходит сообщение об этом.
 
 Watchdog обновляет typing-индикатор каждые 4 секунды, пока крутится
 скрипт; через `SKILLS_SCRIPT_INTERIM_AFTER_SECONDS` (по умолчанию 20 с)
@@ -985,9 +981,8 @@ Watchdog обновляет typing-индикатор каждые 4 секун�
 
 Когда `HINDSIGHT_DREAM_ENABLED=true`, плагин дополнительно ведёт локальный
 журнал событий с вычищенными персональными данными и запускает фоновый
-dream-воркер. Его результат сохраняется как локальные документы-кандидаты в
-память; в Hindsight кандидат не попадает, пока пользователь не одобрит его
-через `/memory candidates`. Отклонённый кандидат остаётся локально и неактивным.
+dream-воркер. Его результат сохраняется в Hindsight автоматически, без
+подтверждения; если сервис недоступен, попытка повторится при следующем прогоне.
 
 Когда `HINDSIGHT_DYNAMIC_RECALL=true`, плагин может добавить дополнительный
 эфемерный блок памяти под последний запрос — но только после того, как базовая
@@ -1013,7 +1008,7 @@ JSON-дамп: report прогоняет каждый элемент через 
 Плагин `hindsight_memory` (`recall`, `list_memories`, `stats`) доступен
 как обычный инструмент, когда нужна ручная инспекция памяти. Когда плагин
 включён и Hindsight настроен, `/memory` и Settings показывают статус,
-количество воспоминаний, число кандидатов на одобрение, ручной поиск, отчёт,
+количество воспоминаний, ручной поиск, отчёт,
 экспорт и очистку.
 
 ---

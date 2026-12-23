@@ -10,6 +10,7 @@ from bot.media_service import (
     TTS_OPTIONS_CACHE_SECONDS,
     MediaService,
     _read_file_bytes,
+    _transcription_text,
     cache_is_fresh,
     extract_option_ids,
     is_tts_model_id,
@@ -260,3 +261,12 @@ def test_openai_helper_object_new_lazy_media_service_and_cache_properties():
     helper._tts_voices_cache["tts-1"] = (123.0, ["alloy"])
     assert helper._get_media_service()._tts_models_cache == (123.0, ["tts-1"])
     assert helper._get_media_service()._tts_voices_cache["tts-1"] == (123.0, ["alloy"])
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ('{"text": " привет", "usage": {"seconds": 5}, "billing": {"currency": "RUB"}}', "привет"),
+    ("просто текст", "просто текст"),
+    ("{не json", "{не json"),
+])
+def test_transcription_text_drops_gateway_envelope(raw, expected):
+    assert _transcription_text(raw) == expected

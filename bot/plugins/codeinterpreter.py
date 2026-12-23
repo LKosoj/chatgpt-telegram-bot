@@ -659,7 +659,8 @@ class CodeInterpreterPlugin(Plugin):
                     },
                     "data_path": {
                         "type": "string",
-                        "description": "Optional path, URL, or session file ID (e.g. 'F2') to a data file the code should operate on."
+                        "description": "Optional path, URL, or session file ID (e.g. 'F2') to a data file the code should operate on. "
+                                       f"Supported formats: {', '.join(sorted(SUPPORTED_DATA_EXTENSIONS))}."
                     }
                 },
                 "required": ["code_prompt"]
@@ -1304,7 +1305,10 @@ class CodeInterpreterPlugin(Plugin):
                 ext = os.path.splitext(data_path)[1].lower()
                 if ext not in SUPPORTED_DATA_EXTENSIONS:
                     logger.error("Неподдерживаемый формат файла: %s", ext)
-                    return {"error": f"Неподдерживаемый формат файла данных: {ext}"}
+                    return {"error": (
+                        f"Неподдерживаемый формат файла данных: {ext or 'без расширения'}. "
+                        f"Поддерживаются: {', '.join(sorted(SUPPORTED_DATA_EXTENSIONS))}."
+                    )}
 
                 add_prompt = f"\nДанные для анализа находятся в файле {data_path}"
 

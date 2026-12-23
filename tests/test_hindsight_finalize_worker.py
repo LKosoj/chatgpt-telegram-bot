@@ -182,10 +182,13 @@ async def test_dream_tick_extracts_documents_outside_user_lock():
         {"id": 1, "event_type": "message", "payload": {"text": "one"}},
         {"id": 2, "event_type": "message", "payload": {"text": "two"}},
     ])
-    plugin._fetch_approved_memory_documents = AsyncMock(return_value=[])
+    plugin._fetch_dream_base_documents = AsyncMock(return_value=[])
+    plugin._save_candidate_documents = AsyncMock()
     events = []
 
     async def run_sync(func, *args, **kwargs):
+        if func == plugin._merge_duplicate_candidates_sync:
+            return None
         if func == plugin._create_dream_run_sync:
             events.append(("create", plugin._memory_user_lock(42).locked()))
             return 99

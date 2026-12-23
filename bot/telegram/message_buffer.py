@@ -26,6 +26,7 @@ class MessageBufferMixin:
     media_group_buffer: dict[tuple, dict[str, Any]]
     media_group_lock: asyncio.Lock
     media_group_timeout: float
+    _prompt_with_replied_text: Any
 
     async def _queue_vision_media_group(self, update: Update, context: Context, session_id: str | None = None) -> None:
         message = update.message
@@ -235,6 +236,10 @@ class MessageBufferMixin:
         mode: SteeringMode = "steer",
     ) -> int:
         ts = time.time() if message_timestamp is None else message_timestamp
+        if mode == "steer" and not is_group_chat(update):
+            # Уточнение попадает к модели сразу, минуя _process_message_locked.
+            # В группе ответ боту — способ обратиться к нему, а не ссылка на текст
+            text = self._prompt_with_replied_text(text, getattr(update, "message", None))
         enqueue = getattr(getattr(self, "openai", None), "enqueue_steering_message", None)
         if callable(enqueue):
             try:

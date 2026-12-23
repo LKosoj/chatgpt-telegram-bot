@@ -19,6 +19,9 @@ from ...utils import compute_session_scope_key
 
 logger = logging.getLogger("bot.plugins.agent_tools")
 
+SCRIPT_EXIT_POLL_SECONDS = 1.0
+SCRIPT_EXIT_DRAIN_SECONDS = 3.0
+
 
 class _SkillsRunnerMixin:
     async def _run_skill_agent(
@@ -311,6 +314,7 @@ class _SkillsRunnerMixin:
         chat_id = kwargs.get("chat_id")
         interim_task = self._spawn_interim_notice(chat_id, skill_id, script_name)
         byte_limit = self.output_max_chars * 4
+        process = None
         try:
             process = await asyncio.create_subprocess_exec(
                 *command,
@@ -323,32 +327,14 @@ class _SkillsRunnerMixin:
             )
             assert process.stdout is not None
             assert process.stderr is not None
-            stdout_bytes, stderr_bytes = await asyncio.wait_for(
-                asyncio.gather(
-                    self._read_capped(process.stdout, byte_limit),
-                    self._read_capped(process.stderr, byte_limit),
-                ),
-                timeout=self.script_timeout,
-            )
-            await process.wait()
-        except asyncio.TimeoutError:
-            self._kill_process_group(process)
-            try:
-                await asyncio.wait_for(process.wait(), 5.0)
-            except Exception:
-                pass
-            self._audit(
-                "run_skill_script",
-                skill=skill_id,
-                script=script_name,
-                runtime=runtime,
-                scope=scope,
-                user_id=user_id,
-                returncode=None,
-                error="timeout",
-                duration_ms=int((time.monotonic() - started) * 1000),
-            )
-            return {"success": False, "error": f"Script '{script_name}' timed out"}
+            # Предела по времени нет намеренно: он обрывал бы почти готовую работу
+            stdout_bytes, stderr_bytes = await self._read_script_output(process, byte_limit)
+            if process.returncode is None:
+                await process.wait()
+        except asyncio.CancelledError:
+            if process is not None:
+                self._kill_process_group(process)
+            raise
         except Exception as exc:
             self._audit(
                 "run_skill_script",
@@ -364,6 +350,9 @@ class _SkillsRunnerMixin:
         finally:
             if interim_task is not None:
                 interim_task.cancel()
+            transport = getattr(process, "_transport", None)
+            if transport is not None:
+                transport.close()
 
         duration_ms = int((time.monotonic() - started) * 1000)
         stdout = self._truncate(stdout_bytes.decode("utf-8", errors="replace"))
@@ -564,9 +553,43 @@ class _SkillsRunnerMixin:
             except Exception:
                 pass
 
-    async def _read_capped(self, stream: asyncio.StreamReader, byte_limit: int) -> bytes:
+    async def _read_script_output(
+        self, process: asyncio.subprocess.Process, byte_limit: int
+    ) -> tuple[bytes, bytes]:
+        """Read both streams until the script ends, even if its background child keeps them open."""
+        assert process.stdout is not None
+        assert process.stderr is not None
+        stdout_chunks: list[bytes] = []
+        stderr_chunks: list[bytes] = []
+        readers = [
+            asyncio.create_task(self._read_capped(process.stdout, byte_limit, stdout_chunks)),
+            asyncio.create_task(self._read_capped(process.stderr, byte_limit, stderr_chunks)),
+        ]
+        exited_at: float | None = None
+        try:
+            pending = set(readers)
+            while pending:
+                _, pending = await asyncio.wait(pending, timeout=SCRIPT_EXIT_POLL_SECONDS)
+                if pending and process.returncode is not None:
+                    now = time.monotonic()
+                    if exited_at is None:
+                        exited_at = now
+                    elif now - exited_at >= SCRIPT_EXIT_DRAIN_SECONDS:
+                        break
+            for reader in readers:
+                if reader.done():
+                    reader.result()
+        finally:
+            for reader in readers:
+                reader.cancel()
+            await asyncio.gather(*readers, return_exceptions=True)
+        return b"".join(stdout_chunks), b"".join(stderr_chunks)
+
+    async def _read_capped(
+        self, stream: asyncio.StreamReader, byte_limit: int, chunks: list[bytes] | None = None
+    ) -> bytes:
         """Read up to byte_limit bytes from stream; drain (but discard) the rest."""
-        chunks: list[bytes] = []
+        chunks = [] if chunks is None else chunks
         total = 0
         while True:
             chunk = await stream.read(65536)

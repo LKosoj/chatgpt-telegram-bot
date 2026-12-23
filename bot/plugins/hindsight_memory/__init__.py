@@ -8,7 +8,7 @@ from contextlib import nullcontext
 from typing import Any, Dict, List
 
 from ..plugin import Plugin
-from ...chat_response_utils import first_choice_or_raise
+from ...chat_response_utils import first_choice_or_raise, late_system_message
 from ...env_utils import env_bool
 from ...i18n import localized_text
 from ...messengers import Button
@@ -151,7 +151,7 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
         self.config.setdefault('hindsight_recall_budget', env.get('HINDSIGHT_RECALL_BUDGET', 'mid'))
         self.config.setdefault('hindsight_recall_max_tokens', int(env.get('HINDSIGHT_RECALL_MAX_TOKENS', '4096')))
         self.config.setdefault('hindsight_recall_query_max_tokens', int(env.get('HINDSIGHT_RECALL_QUERY_MAX_TOKENS', '4000')))
-        self.config.setdefault('hindsight_memory_types', env.get('HINDSIGHT_MEMORY_TYPES', f'world,experience,{LESSON_TYPE_VERIFIED}'))
+        self.config.setdefault('hindsight_memory_types', env.get('HINDSIGHT_MEMORY_TYPES', ','.join(DEFAULT_MEMORY_TYPES)))
         self.config.setdefault('hindsight_async_store', env_bool('HINDSIGHT_ASYNC_STORE', True))
         self.config.setdefault('hindsight_timeout', float(env.get('HINDSIGHT_TIMEOUT', '30')))
         self.config.setdefault('hindsight_max_auto_save_items', int(env.get('HINDSIGHT_MAX_AUTO_SAVE_ITEMS', '5')))
@@ -299,7 +299,7 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
     def memory_types(self) -> list[str]:
         value = (getattr(self, "config", None) or {}).get(
             'hindsight_memory_types',
-            f'world,experience,{LESSON_TYPE_VERIFIED}',
+            ','.join(DEFAULT_MEMORY_TYPES),
         )
         if isinstance(value, str):
             items = [item.strip() for item in value.split(',') if item.strip()]
@@ -307,7 +307,7 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
             items = [str(item).strip() for item in value if str(item).strip()]
         elif not isinstance(value, str):
             items = list(DEFAULT_MEMORY_TYPES)
-        filtered = [item for item in items if item != LESSON_TYPE_CANDIDATE]
+        filtered = [item for item in items if item not in (LESSON_TYPE_CANDIDATE, LESSON_TYPE_VERIFIED)]
         return filtered or list(DEFAULT_MEMORY_TYPES)
 
     @staticmethod
@@ -454,10 +454,10 @@ class HindsightMemoryPlugin(HindsightUIMixin, HindsightWorkersMixin, HindsightSt
                 max_tokens=int(self.config.get('hindsight_dynamic_recall_max_tokens', 1024)),
             )
             if memory:
-                new_messages.insert(_dynamic_insert_index(new_messages), {
-                    "role": "system",
-                    "content": HINDSIGHT_DYNAMIC_CONTEXT_PROMPT.format(memory=memory),
-                })
+                new_messages.insert(
+                    _dynamic_insert_index(new_messages),
+                    late_system_message(HINDSIGHT_DYNAMIC_CONTEXT_PROMPT.format(memory=memory)),
+                )
                 changed = True
                 logger.info("Hindsight recalled dynamic memory for bank %s", self.bank_id_for(user_id))
 

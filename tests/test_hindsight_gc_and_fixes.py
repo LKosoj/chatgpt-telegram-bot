@@ -439,9 +439,9 @@ async def test_handle_memory_callback_error_handling_and_safe_edit(db_plugin):
     query_close.message.delete.assert_awaited_once()
 
     # 4. httpx.HTTPError in another branch is caught and displays friendly error with menu
-    plugin._candidate_documents = AsyncMock(side_effect=httpx.ConnectError("network down"))
+    plugin._memory_status_text = AsyncMock(side_effect=httpx.ConnectError("network down"))
     query_cand = SimpleNamespace(
-        data="memory:candidates",
+        data="memory:status",
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
         message=SimpleNamespace(delete=AsyncMock()),

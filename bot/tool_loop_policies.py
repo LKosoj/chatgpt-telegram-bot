@@ -28,8 +28,7 @@ SKILL_TOOL_NAMES = frozenset(
     DELIVERY_PLUGIN_PREFIX + name
     for name in (
         "list_skills", "get_skill", "get_skill_reference", "get_skill_resource",
-        "find_installable_skills", "install_skill", "create_skill", "activate_skill",
-        "get_skill_status", "list_active_skills", "update_skill_progress",
+        "create_skill", "activate_skill", "get_skill_status", "list_active_skills", "update_skill_progress",
         "run_skill_script", "run_skill_agent", "record_skill_reflection", "deactivate_skill",
     )
 )
@@ -42,7 +41,6 @@ DANGEROUS_TOOL_NAMES = frozenset({
     "codeinterpreter.deep_analysis",
     "mcp_server.register_mcp_server",
     "agent_cron.create_cron_job",
-    f"{DELIVERY_PLUGIN_PREFIX}install_skill",
     f"{DELIVERY_PLUGIN_PREFIX}create_skill",
     f"{DELIVERY_PLUGIN_PREFIX}run_skill_script",
     f"{DELIVERY_PLUGIN_PREFIX}run_skill_agent",
@@ -362,9 +360,14 @@ class ToolLoopPolicy:
         tool_calls: list[dict],
         tools_used: tuple,
         allowed_plugins,
+        tool_routing=None,
     ) -> bool:
         if mode_defers_direct_results:
             return True
+        # Маршрутизатор счёл задачу многошаговой: картинка или схема может быть заготовкой
+        # для презентации, поэтому не завершает ход, а возвращается модели
+        if tool_routing is not None and tool_routing.routed:
+            return self.can_deliver(helper, tool_routing.active_plugins)
         return (
             self.agent_delivery_workflow_active(tool_calls, tools_used)
             and self.can_deliver(helper, allowed_plugins)
@@ -378,7 +381,7 @@ class ToolLoopPolicy:
         direct_result = _normalized_direct_result_payload(response)
         if direct_result and direct_result.get("kind") in {"final", "already_delivered"}:
             return False
-        if tool_name == self.ask_user_tool_name:
+        if tool_name in (self.ask_user_tool_name, self.delivery_tool_name):
             return False
         return True
 

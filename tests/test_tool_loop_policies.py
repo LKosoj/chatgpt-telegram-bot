@@ -26,7 +26,7 @@ from bot.tool_loop_policies import (
     ToolLoopPolicy,
     is_dangerous_tool,
 )
-from bot.tool_router import ENABLE_DOMAIN_TOOL_NAME
+from bot.tool_router import ENABLE_DOMAIN_TOOL_NAME, ToolRoutingState
 
 
 class _CustomDangerousPlugin(Plugin):
@@ -123,7 +123,6 @@ def test_concrete_plugins_declare_dangerous_tools():
     assert "register_mcp_server" in MCPServerPlugin.dangerous_tools
     assert "create_cron_job" in AgentCronPlugin.dangerous_tools
     assert {
-        "install_skill",
         "create_skill",
         "run_skill_script",
         "run_skill_agent",
@@ -154,13 +153,12 @@ def test_is_dangerous_tool_falls_back_when_plugin_missing():
         "codeinterpreter.deep_analysis",
         "mcp_server.register_mcp_server",
         "agent_cron.create_cron_job",
-        "agent_tools.install_skill",
         "agent_tools.create_skill",
         "agent_tools.run_skill_script",
         "agent_tools.run_skill_agent",
         DELIVERY_TOOL_NAME,
     }
-    assert len(expected_dangerous) == 9
+    assert len(expected_dangerous) == 8
     for tool_name in expected_dangerous:
         assert is_dangerous_tool(helper, tool_name) is True
     assert is_dangerous_tool(helper, "weather.get_weather") is False
@@ -571,3 +569,34 @@ async def test_custom_policy_injected_into_handle_function_call():
         "batch_start",
         "batch_end:[('demo.allowed', True), ('demo.blocked', False)]",
     ]
+
+
+# --- Промежуточная картинка в многошаговой задаче -----------------------------
+
+
+def _routed(active_plugins):
+    return ToolRoutingState(
+        routed=True, active_plugins=list(active_plugins), full_allowed_plugins=list(active_plugins)
+    )
+
+
+def test_routed_task_defers_direct_results_only_with_delivery_plugin():
+    pm = SimpleNamespace(
+        is_function_allowed=lambda name, allowed: name.split(".")[0] in allowed or "All" in allowed
+    )
+    helper = SimpleNamespace(plugin_manager=pm)
+
+    def deferred(routing):
+        return DEFAULT_TOOL_LOOP_POLICY.should_defer_direct_results(
+            helper,
+            mode_defers_direct_results=False,
+            tool_calls=[{"name": "stable_diffusion.stable_diffusion"}],
+            tools_used=(),
+            allowed_plugins=["All"],
+            tool_routing=routing,
+        )
+
+    assert deferred(_routed(["stable_diffusion", "agent_tools"])) is True
+    # Простая просьба «нарисуй»: картинка уходит сразу, как раньше
+    assert deferred(_routed(["stable_diffusion"])) is False
+    assert deferred(None) is False

@@ -977,6 +977,7 @@ class ToolLoopState:
     )
     usage_accumulator: list[Any] | None = None
     tool_routing: Any = None
+    undelivered_direct_result: bool = False
     policy: ToolLoopPolicy = field(default_factory=lambda: DEFAULT_TOOL_LOOP_POLICY)
     started_at: float = field(default_factory=time.monotonic)
 
@@ -1024,6 +1025,9 @@ class _BatchOutcome:
 
 
 def _delivery_contract_is_required(helper, state: ToolLoopState) -> bool:
+    # Отложенный файл пользователь ещё не получил: ответ одним текстом его потеряет
+    if state.undelivered_direct_result and state.policy.can_deliver(helper, state.allowed_plugins):
+        return True
     return state.policy.is_delivery_contract_required(
         helper,
         state.chat_id,
@@ -1217,7 +1221,6 @@ def _format_tool_loop_meter(
     step: int,
     max_steps: int,
     elapsed_seconds: float,
-    runtime_limit_seconds: float | None = None,
     context_tokens: int | None = None,
     context_window: int | None = None,
     usage_accumulator: list[Any] | None = None,
@@ -1229,19 +1232,7 @@ def _format_tool_loop_meter(
             parts.append(f"context ~{context_tokens}/{context_window} tokens")
         else:
             parts.append(f"context ~{context_tokens} tokens")
-    if (
-        isinstance(runtime_limit_seconds, (int, float))
-        and not isinstance(runtime_limit_seconds, bool)
-        and runtime_limit_seconds > 0
-    ):
-        remaining_seconds = max(0.0, float(runtime_limit_seconds) - max(0.0, float(elapsed_seconds)))
-        parts.append(
-            f"elapsed {_format_elapsed_seconds(elapsed_seconds)} / "
-            f"limit {_format_elapsed_seconds(runtime_limit_seconds)} "
-            f"(remaining {_format_elapsed_seconds(remaining_seconds)})"
-        )
-    else:
-        parts.append(f"elapsed {_format_elapsed_seconds(elapsed_seconds)}")
+    parts.append(f"elapsed {_format_elapsed_seconds(elapsed_seconds)}")
 
     spent_added = False
     if usage_accumulator:
@@ -1400,7 +1391,6 @@ async def _request_reentry_completion(
                 step=state.times + 1,
                 max_steps=max_steps,
                 elapsed_seconds=time.monotonic() - state.started_at,
-                runtime_limit_seconds=getattr(state.request_context, "runtime_limit_seconds", None),
                 context_tokens=context_tokens,
                 context_window=_resolve_meter_context_window(helper, model_to_use),
                 usage_accumulator=state.usage_accumulator,
@@ -1922,6 +1912,8 @@ def _process_tool_batch_results(
         else:
             if is_dr:
                 logger.info("Deferring direct result from tool %s to model reentry", tool_name)
+                if (tool_result.direct_result or {}).get("kind") != "text":
+                    state.undelivered_direct_result = True
                 add_tool_result(
                     tool_name,
                     _compact_deferred_tool_response(tool_response),
@@ -2064,6 +2056,7 @@ async def _run_tool_loop(helper, response, state: ToolLoopState):
                 tool_calls=tool_calls,
                 tools_used=state.tools_used,
                 allowed_plugins=state.allowed_plugins,
+                tool_routing=state.tool_routing,
             )
             if defer_direct_results:
                 logger.info("Direct tool results will be deferred for chat_id=%s", state.chat_id)

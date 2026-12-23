@@ -17,10 +17,8 @@ from .plugin import Plugin
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_TIMEOUT_SECONDS = 260
-MAX_TIMEOUT_SECONDS = 600
-BACKGROUND_MAX_TIMEOUT_SECONDS = 3600
 POST_KILL_DRAIN_TIMEOUT_SECONDS = 3.0
+EXIT_POLL_SECONDS = 1.0
 DEFAULT_CWD = "/tmp"
 BOUNDED_OUTPUT_HINT = (
     "Output was truncated. Re-run with a bounded command that selects only the needed data "
@@ -33,61 +31,6 @@ def _output_byte_limit() -> int:
         return max(1024, int(os.getenv("TERMINAL_OUTPUT_BYTE_LIMIT", str(8 * 1024))))
     except (TypeError, ValueError):
         return 8 * 1024
-
-
-def _parse_positive_timeout_env(env_name: str, default: float) -> float:
-    raw = os.getenv(env_name)
-    if raw is None or not raw.strip():
-        return float(default)
-    try:
-        value = float(raw.strip())
-    except (TypeError, ValueError):
-        logger.warning(
-            "Invalid %s=%r; falling back to %s",
-            env_name,
-            raw,
-            default,
-        )
-        return float(default)
-    if not (math.isfinite(value) and value > 0):
-        logger.warning(
-            "Invalid %s=%r (must be positive and finite); falling back to %s",
-            env_name,
-            raw,
-            default,
-        )
-        return float(default)
-    return value
-
-
-def _default_timeout_seconds() -> float:
-    return _parse_positive_timeout_env(
-        "TERMINAL_DEFAULT_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS
-    )
-
-
-def _max_timeout_seconds() -> float:
-    return _parse_positive_timeout_env(
-        "TERMINAL_MAX_TIMEOUT_SECONDS", MAX_TIMEOUT_SECONDS
-    )
-
-
-def _background_max_timeout_seconds() -> float:
-    return _parse_positive_timeout_env(
-        "TERMINAL_BACKGROUND_MAX_TIMEOUT_SECONDS", BACKGROUND_MAX_TIMEOUT_SECONDS
-    )
-
-
-def _effective_max_timeout_seconds(request_context: Any) -> float:
-    if bool(getattr(request_context, "background", False)):
-        return _background_max_timeout_seconds()
-    return _max_timeout_seconds()
-
-
-def _format_timeout_seconds(value: float) -> str:
-    if value.is_integer():
-        return str(int(value))
-    return f"{value:g}"
 
 
 OUTPUT_BYTE_LIMIT = _output_byte_limit()
@@ -211,16 +154,11 @@ class TerminalPlugin(Plugin):
         return "Terminal"
 
     def get_spec(self) -> List[Dict]:
-        interactive_max = _max_timeout_seconds()
-        background_max = _background_max_timeout_seconds()
-        default_timeout = min(_default_timeout_seconds(), interactive_max)
         timeout_description = (
-            f"Timeout in seconds for the command "
-            f"(default: {_format_timeout_seconds(default_timeout)}s; "
-            f"max: {_format_timeout_seconds(interactive_max)}s interactive, "
-            f"{_format_timeout_seconds(background_max)}s background). "
-            "Use short timeouts (15-30s) for fast or network commands, and larger timeouts "
-            "up to the limit for long builds, tests, or scripts instead of polling in a loop."
+            "Optional limit in seconds. Omit it for normal work: the command runs until it finishes, "
+            "however long that takes. A command that hits the limit is killed and its unfinished work is lost, "
+            "so set it only for commands that never end on their own (for example tail -f or a server check). "
+            "Start background processes with their output redirected to a file."
         )
         return [{
             "name": "terminal",
@@ -278,21 +216,15 @@ class TerminalPlugin(Plugin):
 
         shell = bool(kwargs.get("shell", True))
         cwd = kwargs.get("cwd") or DEFAULT_CWD
-        request_context = kwargs.get("request_context")
-        effective_max = _effective_max_timeout_seconds(request_context)
         raw_timeout = kwargs.get("timeout")
-        if raw_timeout is None:
-            timeout = min(_default_timeout_seconds(), effective_max)
-        elif isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
-            return {"error": "timeout must be a number"}
-        else:
+        # Предела по умолчанию нет намеренно: он обрывал бы почти готовую работу
+        timeout: float | None = None
+        if raw_timeout is not None:
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)):
+                return {"error": "timeout must be a number"}
             timeout = float(raw_timeout)
             if not math.isfinite(timeout) or timeout <= 0:
                 return {"error": "timeout must be a positive finite number"}
-            if timeout > effective_max:
-                return {
-                    "error": f"timeout must not exceed {_format_timeout_seconds(effective_max)} seconds"
-                }
 
         cwd_path = Path(cwd).expanduser()
         if not cwd_path.is_dir():
@@ -356,18 +288,26 @@ class TerminalPlugin(Plugin):
             stdout_task = asyncio.create_task(_read_bounded(process.stdout, limit, stdout_chunks))
             stderr_task = asyncio.create_task(_read_bounded(process.stderr, limit, stderr_chunks))
 
-            deadline = time.monotonic() + timeout
+            deadline = None if timeout is None else time.monotonic() + timeout
+            exited_at: float | None = None
             pending = {stdout_task, stderr_task}
             timed_out = False
             while pending:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
+                now = time.monotonic()
+                if deadline is not None and now >= deadline:
                     timed_out = True
                     break
-                done, pending = await asyncio.wait(pending, timeout=remaining)
-                if not done:
-                    timed_out = True
-                    break
+                # Команда завершилась, но её фоновый процесс держит вывод открытым:
+                # без этой проверки чтение длилось бы, пока он жив.
+                if process.returncode is not None:
+                    if exited_at is None:
+                        exited_at = now
+                    elif now - exited_at >= POST_KILL_DRAIN_TIMEOUT_SECONDS:
+                        for p in pending:
+                            p.cancel()
+                        break
+                poll = EXIT_POLL_SECONDS if deadline is None else min(EXIT_POLL_SECONDS, deadline - now)
+                done, pending = await asyncio.wait(pending, timeout=poll)
                 # If any reader hit the limit, kill the process and give the other
                 # reader a brief window to finish before cancelling it.
                 for t in done:
@@ -394,6 +334,8 @@ class TerminalPlugin(Plugin):
                 return {
                     "success": False,
                     "error": f"Command timed out after {timeout}s",
+                    "stdout": b"".join(stdout_chunks).decode("utf-8", errors="replace"),
+                    "stderr": b"".join(stderr_chunks).decode("utf-8", errors="replace"),
                     "cwd": str(cwd_path),
                     "shell": shell,
                 }
@@ -417,8 +359,8 @@ class TerminalPlugin(Plugin):
             if stdout_over or stderr_over:
                 _kill_process_group(process.pid)
                 await _drain_and_wait_after_kill(process)
-            else:
-                wait_remaining = max(0.0, deadline - time.monotonic())
+            elif process.returncode is None:
+                wait_remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
                 try:
                     await asyncio.wait_for(process.wait(), timeout=wait_remaining)
                 except asyncio.TimeoutError:
@@ -427,6 +369,8 @@ class TerminalPlugin(Plugin):
                     return {
                         "success": False,
                         "error": f"Command timed out after {timeout}s",
+                        "stdout": stdout_bytes.decode("utf-8", errors="replace"),
+                        "stderr": stderr_bytes.decode("utf-8", errors="replace"),
                         "cwd": str(cwd_path),
                         "shell": shell,
                     }

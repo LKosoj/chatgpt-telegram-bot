@@ -6,14 +6,20 @@ import re
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
+from .. import net_safety
+from ..artifact_paths import is_deliverable
 from ..llm_gateway_client import extract_image_result
 from ..session_files import resolve_effective_session_id, session_file_path
+from ..utils import compute_scope_key
 from .plugin import Plugin
 
 logger = logging.getLogger(__name__)
 
 _SHORT_ID_RE = re.compile(r"^[fF](\d+)$")
+_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
+_MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 
 def _read_bytes(path: str) -> bytes:
@@ -21,7 +27,7 @@ def _read_bytes(path: str) -> bytes:
         return fh.read()
 
 
-def _detect_image_mime_type(data: bytes) -> str:
+def _known_image_mime_type(data: bytes) -> Optional[str]:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
     if data.startswith(b"\xff\xd8\xff"):
@@ -30,7 +36,19 @@ def _detect_image_mime_type(data: bytes) -> str:
         return "image/gif"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    return "image/png"
+    return None
+
+
+def _detect_image_mime_type(data: bytes) -> str:
+    return _known_image_mime_type(data) or "image/png"
+
+
+def _is_image_row(row: Dict[str, Any]) -> bool:
+    # Картинка, отправленная файлом, записана как документ
+    if row.get("kind") == "image":
+        return True
+    mime_type = row.get("mime_type") or mimetypes.guess_type(row.get("file_name") or "")[0]
+    return mime_type in _IMAGE_MIME_TYPES
 
 
 class StableDiffusionPlugin(Plugin):
@@ -79,8 +97,8 @@ class StableDiffusionPlugin(Plugin):
                         "file_id": {
                             "type": "string",
                             "description": (
-                                "Session file ID like 'F1', 'F2' or Telegram file_id of an "
-                                "existing image in this session."
+                                "Session file ID like 'F1', 'F2', local path of an image file "
+                                "or Telegram file_id of an existing image in this session."
                             ),
                         },
                         "image_url": {
@@ -107,8 +125,8 @@ class StableDiffusionPlugin(Plugin):
                         "file_id": {
                             "type": "string",
                             "description": (
-                                "Session file ID like 'F1', 'F2' or Telegram file_id of the "
-                                "image to inspect."
+                                "Session file ID like 'F1', 'F2', local path of an image file "
+                                "or Telegram file_id of the image to inspect."
                             ),
                         },
                         "question": {
@@ -149,8 +167,9 @@ class StableDiffusionPlugin(Plugin):
         helper,
         file_id: str,
         session_id: Optional[str],
+        scope: str,
     ) -> Tuple[Optional[bytes], Optional[str], str, Optional[str]]:
-        """Resolve an F# short_id or raw Telegram file_id into (bytes, short_id, mime_type, error)."""
+        """Resolve an F# short_id, local path or raw Telegram file_id into (bytes, short_id, mime_type, error)."""
         match = _SHORT_ID_RE.match(file_id)
         if match:
             normalized = f"F{int(match.group(1))}"
@@ -161,10 +180,11 @@ class StableDiffusionPlugin(Plugin):
 
             row = await get_fn(session_id, normalized)
             if not row:
-                return None, None, "image/png", f"Error: Image {file_id} not found in this session."
+                available = await self._available_images_text(db, session_id)
+                return None, None, "image/png", f"Error: Image {file_id} not found in this session. {available}"
 
             short_id = row["short_id"]
-            if row.get("kind") != "image":
+            if not _is_image_row(row):
                 return (
                     None,
                     short_id,
@@ -205,8 +225,59 @@ class StableDiffusionPlugin(Plugin):
 
             return image_bytes, short_id, detected_mime, None
 
-        image_bytes = await helper.download_file_as_bytes(file_id)
+        # В file_id Telegram не бывает «/» и точки, значит это путь или имя файла
+        if "/" in file_id or "." in file_id:
+            return await self._read_image_path(helper, file_id, session_id, scope)
+
+        try:
+            image_bytes = await helper.download_file_as_bytes(file_id)
+        except Exception as exc:
+            logger.warning("Failed to download image by file_id: %s", exc)
+            available = await self._available_images_text(getattr(helper, "db", None), session_id)
+            return None, None, "image/png", f"Error: Image '{file_id}' could not be downloaded ({exc}). {available}"
         return image_bytes, None, _detect_image_mime_type(image_bytes), None
+
+    @staticmethod
+    async def _available_images_text(db, session_id: Optional[str]) -> str:
+        rows = await db.list_session_files_async(session_id, limit=15) if session_id and db else []
+        images = [f"{row['short_id']} ({row.get('file_name') or 'image'})" for row in rows if _is_image_row(row)]
+        return f"Available images: {', '.join(images)}." if images else "There are no images in this session."
+
+    async def _read_image_path(
+        self, helper, file_path: str, session_id: Optional[str], scope: str
+    ) -> Tuple[Optional[bytes], Optional[str], str, Optional[str]]:
+        def failed(reason: str):
+            return None, None, "image/png", f"Error: {reason}"
+
+        # Те же границы, что при отправке файла пользователю
+        allowed, reason = is_deliverable(
+            file_path, scope=scope, storage_root=self._storage_root(helper), session_id=session_id
+        )
+        if not allowed:
+            return failed(f"Image path '{file_path}' is not allowed ({reason}).")
+        if not os.path.isfile(file_path):
+            available = await self._available_images_text(getattr(helper, "db", None), session_id)
+            return failed(f"Image file '{file_path}' does not exist. {available}")
+        if os.path.getsize(file_path) > _MAX_IMAGE_BYTES:
+            return failed(f"Image file '{file_path}' is larger than {_MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
+        image_bytes = await asyncio.to_thread(_read_bytes, file_path)
+        mime_type = _known_image_mime_type(image_bytes)
+        if mime_type is None:
+            return failed(f"File '{file_path}' is not a PNG, JPEG, GIF or WebP image.")
+        return image_bytes, None, mime_type, None
+
+    @staticmethod
+    async def _download_result_image(helper, url: str) -> bytes:
+        # Шлюз может стоять во внутренней сети, остальные адреса — только публичные
+        gateway_url = getattr(getattr(helper, "gateway_client", None), "base_url", "") or ""
+        same_host = bool(gateway_url) and urlsplit(url).netloc == urlsplit(gateway_url).netloc
+        response = await net_safety.safe_get(
+            url, max_bytes=_MAX_IMAGE_BYTES, timeout=30.0, allow_private=same_host
+        )
+        response.raise_for_status()
+        if _known_image_mime_type(response.content) is None:
+            raise ValueError("image URL returned non-image content")
+        return response.content
 
     async def _register_and_cache_result(
         self,
@@ -272,6 +343,28 @@ class StableDiffusionPlugin(Plugin):
                     )
             except Exception as cache_exc:
                 logger.warning("Failed to cache session image %s: %s", short_id, cache_exc)
+        elif image_format == "url":
+            # Без копии картинку-ссылку нельзя открыть до отправки в чат
+            try:
+                image_bytes = await self._download_result_image(helper, image_value)
+                dest_path = session_file_path(
+                    session_id,
+                    short_id,
+                    file_name,
+                    storage_root=self._storage_root(helper),
+                )
+                await asyncio.to_thread(dest_path.write_bytes, image_bytes)
+                await helper.db.update_session_file_fields_async(
+                    session_id,
+                    short_id,
+                    local_path=str(dest_path),
+                    size_bytes=len(image_bytes),
+                )
+                cached_path = str(dest_path)
+            except Exception as cache_exc:
+                logger.warning(
+                    "Failed to save session image %s from URL error=%s", short_id, type(cache_exc).__name__
+                )
 
         return short_id, cached_path
 
@@ -293,6 +386,7 @@ class StableDiffusionPlugin(Plugin):
                 kwargs_session_id=kwargs.get("session_id"),
                 chat_id=chat_id,
             )
+            scope = compute_scope_key(chat_id, user_id)
 
             if function_name == "inspect_image":
                 file_id = (kwargs.get("file_id") or "").strip()
@@ -303,7 +397,7 @@ class StableDiffusionPlugin(Plugin):
                     return {"error": "Error: question is required."}
 
                 image_bytes, resolved_short_id, mime_type, err = await self._resolve_image_bytes(
-                    helper, file_id, session_id
+                    helper, file_id, session_id, scope
                 )
                 if err or image_bytes is None:
                     return {"error": err or f"Error: Image {file_id} not found in this session."}
@@ -326,7 +420,7 @@ class StableDiffusionPlugin(Plugin):
                 parent_short_id: Optional[str] = None
                 if file_id:
                     source_bytes, parent_short_id, mime_type, err = await self._resolve_image_bytes(
-                        helper, file_id, session_id
+                        helper, file_id, session_id, scope
                     )
                     if err or source_bytes is None:
                         return {"error": err or f"Error: Image {file_id} not found in this session."}
