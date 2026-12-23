@@ -24,6 +24,21 @@ SCRIPT_EXIT_DRAIN_SECONDS = 3.0
 
 
 class _SkillsRunnerMixin:
+    # Предоставляют класс плагина и другие его части:
+    _audit: Any
+    _ensure_skill_workdir: Any
+    _is_relative_to: Any
+    _is_script_admin: Any
+    _resolve_skill_id: Any
+    _state_lock: Any
+    _truncate: Any
+    active_skills: Any
+    allow_scripts: Any
+    available_skills: Any
+    execute: Any
+    interim_after_seconds: Any
+    output_max_chars: Any
+
     async def _run_skill_agent(
         self,
         helper,

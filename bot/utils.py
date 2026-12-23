@@ -122,7 +122,7 @@ def get_thread_id(update: Update) -> int | None:
     Gets the message thread id for the update, if any
     """
     message = getattr(update, "effective_message", None) or getattr(update, "message", None)
-    if getattr(message, "is_topic_message", False):
+    if message is not None and getattr(message, "is_topic_message", False):
         return message.message_thread_id
     return None
 
@@ -1419,6 +1419,15 @@ def is_unreachable_optional_photo(artifact: dict, exc: Exception) -> bool:
     )
 
 
+class ArtifactDeliveryError(RuntimeError):
+    """Часть файлов ответа не отправлена; текст ответа к этому моменту уже в чате."""
+
+    def __init__(self, failures: list[tuple[str, Exception]]):
+        self.files = ", ".join(name for name, _exc in failures)
+        self.reason = "; ".join(dict.fromkeys(log_exception_shape(exc) for _name, exc in failures))
+        super().__init__(f"files={self.files} error={self.reason}")
+
+
 async def send_artifact(kind: str, value: str, *, from_path: bool, target: Any, prefix: str, **kwargs):
     """Отправляет photo/gif/file через target.<prefix>_photo/_animation/_document;
     общая для обычных ответов (message.reply_*) и фоновой доставки (bot.send_*)."""
@@ -1511,6 +1520,7 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
     sent_messages = []
 
     if kind == 'final':
+        failures: list[tuple[str, Exception]] = []
         for artifact in result.get("artifacts") or []:
             if not isinstance(artifact, dict):
                 raise ValueError(
@@ -1523,16 +1533,21 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
                 artifact_messages = await handle_direct_result(
                     config, update, {"direct_result": artifact_payload}, bot=bot, session_id=session_id
                 )
-            except BadRequest as exc:
+                if not artifact_messages:
+                    raise RuntimeError(
+                        "final artifact was not delivered "
+                        f"artifact_shape={log_json_shape({'artifact': artifact_payload})}"
+                    )
+            except Exception as exc:
                 if is_unreachable_optional_photo(artifact, exc):
                     logging.warning("Telegram could not fetch optional photo, skipping it")
                     continue
-                raise
-            if not artifact_messages:
-                raise RuntimeError(
-                    "final artifact was not delivered "
-                    f"artifact_shape={log_json_shape({'artifact': artifact_payload})}"
-                )
+                # Текст ответа важнее файла: сначала отправляем его, потом сообщаем об ошибке
+                logging.error("Failed to deliver final artifact error=%s", log_exception_shape(exc))
+                value = artifact.get("value") or artifact.get("file_path") or artifact.get("path") \
+                    or artifact.get("output_path") or artifact.get("artifact_path") or artifact.get("url")
+                failures.append((os.path.basename(str(value or "")) or str(artifact.get("kind")), exc))
+                continue
             sent_messages.extend(artifact_messages)
 
         text = strip_pua_citation_markers(str(result.get('text') or "")).strip()
@@ -1550,6 +1565,8 @@ async def handle_direct_result(config, update: Update, response: Any, *, bot=Non
             )
             if text_messages:
                 sent_messages.extend(text_messages)
+        if failures:
+            raise ArtifactDeliveryError(failures) from failures[0][1]
         return sent_messages
 
     if kind in {'photo', 'gif', 'file'}:
@@ -1742,7 +1759,8 @@ def prepare_vision_image_bytes(
     if not image_bytes:
         return image_bytes, mime_type
     try:
-        with Image.open(io.BytesIO(image_bytes)) as img:
+        with Image.open(io.BytesIO(image_bytes)) as opened:
+            img: Image.Image = opened
             if max(img.size) <= max_side and len(image_bytes) <= max_bytes:
                 return image_bytes, mime_type
 
@@ -1754,7 +1772,7 @@ def prepare_vision_image_bytes(
                     img = Image.frombytes(endian_mode, img.size, img.tobytes())
                 img = img.convert("I").point(lambda p: p * (1.0 / 256.0)).convert("L").convert("RGB")
             elif img.mode == "I":
-                lo, hi = img.getextrema()
+                lo, hi = cast(tuple[float, float], img.getextrema())
                 if lo >= 0 and hi <= 255:
                     img = img.convert("L").convert("RGB")
                 elif lo >= 0 and hi <= 65535:

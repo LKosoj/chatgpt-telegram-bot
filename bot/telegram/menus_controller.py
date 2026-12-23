@@ -6,7 +6,7 @@ import logging
 import os
 from contextlib import AsyncExitStack
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 from ..chat_modes_registry import get_localized_mode_field
 from ..conversation_key import get_conversation_key
@@ -20,7 +20,7 @@ from ..i18n import (
     set_current_language,
     supported_languages,
 )
-from ..messengers import BadRequest, Button, Context, ForceReply, Keyboard, Update, filters
+from ..messengers import BadRequest, Button, Context, ForceReply, Keyboard, Message, Update, filters
 from ..plugins.hooks import SettingsMenuPayload
 from ..session_activity import SessionInUseError
 from ..session_transcript import render_session_transcript, transcript_download_name
@@ -60,6 +60,19 @@ class TelegramMenusMixin:
     plugin_menu_page_size: int
     _user_language_cache: Any
     _user_plugin_menu_entries: Any
+    _db_call: Any
+    _default_model: Any
+    _dispatch_session_before_delete: Any
+    _ensure_allowed: Any
+    _flush_steering_to_buffer: Any
+    _get_conversation_lock: Any
+    _get_user_language_async: Any
+    _protected_session_ids: Any
+    _settings_skills_plugin: Any
+    _snapshot_session_before_delete: Any
+    get_chat_modes: Any
+    handle_plugin_command: Any
+    prompt: Any
 
     async def settings(self, update: Update, context: Context):
         if not await self._ensure_allowed(update, context):
@@ -965,9 +978,10 @@ class TelegramMenusMixin:
             sessions = await self._db_call("list_user_sessions", conversation_key)
             sessions.sort(key=lambda session: not session["is_active"])
             page = 0
-            if is_callback and update.callback_query.data.startswith("session:page:"):
+            callback_data = update.callback_query.data if is_callback and update.callback_query else None
+            if callback_data and callback_data.startswith("session:page:"):
                 try:
-                    page = max(0, int(update.callback_query.data.split(":")[2]))
+                    page = max(0, int(callback_data.split(":")[2]))
                 except (IndexError, ValueError):
                     pass
             page = min(page, max(0, (len(sessions) - 1) // SESSION_MENU_PAGE_SIZE))
@@ -1271,6 +1285,7 @@ class TelegramMenusMixin:
         if not await self._ensure_allowed(update, context, deny_mode="callback_edit"):
             return
 
+        assert query.data is not None and update.effective_chat is not None
         conversation_key = get_conversation_key(update)
         # Why: запись в self.openai.conversations[conversation_key] должна идти под
         # conversation_lock, иначе сталкивается с write'ами из process_message.
@@ -1828,13 +1843,14 @@ class TelegramMenusMixin:
         if not await self._ensure_allowed(update, context, deny_mode="callback_edit"):
             return
 
+        assert query.data is not None and update.effective_chat is not None
         conversation_key = get_conversation_key(update)
         busy_sessions = self._protected_session_ids(conversation_key)
         action, _, session_id = query.data.removeprefix("session:").partition(":")
         action = "delete_confirm" if action == "delok" else action
         session_id = session_id.split(":", 1)[0]
         if action in {"delete", "delete_confirm"} and session_id in busy_sessions:
-            await query.message.reply_text(localized_text("session_delete_busy", self.config["bot_language"]))
+            await cast(Message, query.message).reply_text(localized_text("session_delete_busy", self.config["bot_language"]))
             return
         create_while_running = False
         try:
@@ -1963,7 +1979,7 @@ class TelegramMenusMixin:
             footer += "\n" + localized_text("session_preview_created_at", self.config["bot_language"]).format(
                 created_at=session["created_at"]
             )
-            visible = []
+            visible: list[str] = []
             for line in reversed(lines):
                 hidden = len(lines) - len(visible) - 1
                 hidden_text = (localized_text("session_preview_hidden_messages", self.config["bot_language"]).format(
@@ -2021,7 +2037,7 @@ class TelegramMenusMixin:
                 details = [await self._db_call("get_session_details", conversation_key, sid) for sid in session_ids]
                 if any(detail is None for detail in details):
                     raise SessionCandidateChanged()
-                versions = {sid: detail["version"] for sid, detail in zip(session_ids, details)}
+                versions = {sid: detail["version"] for sid, detail in zip(session_ids, details, strict=True)}
                 token = hashlib.sha256(repr(sorted(versions.items())).encode()).hexdigest()[:16]
                 if action == "new" and session_ids:
                     sessions = await self._db_call("list_user_sessions", conversation_key)
@@ -2061,7 +2077,7 @@ class TelegramMenusMixin:
                     )
                     return
 
-                for old_session_id, snapshot in zip(session_ids, snapshots):
+                for old_session_id, snapshot in zip(session_ids, snapshots, strict=True):
                     if snapshot is not None:
                         await self._dispatch_session_before_delete(conversation_key, old_session_id, snapshot=snapshot)
 

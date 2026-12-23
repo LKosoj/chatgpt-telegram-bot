@@ -333,7 +333,7 @@ async def test_handle_direct_result_final_accepts_file_path_artifacts(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_handle_direct_result_final_does_not_send_text_when_artifact_delivery_fails(tmp_path):
+async def test_handle_direct_result_final_sends_text_when_artifact_delivery_fails(tmp_path):
     artifact = tmp_path / "broken.pptx"
     artifact.write_bytes(b"data")
     message = FakeMessage()
@@ -356,11 +356,11 @@ async def test_handle_direct_result_final_does_not_send_text_when_artifact_deliv
         )
 
     message.reply_document.assert_awaited_once()
-    message.reply_text.assert_not_called()
+    message.reply_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_handle_direct_result_final_does_not_send_text_when_artifact_is_not_delivered(tmp_path):
+async def test_handle_direct_result_final_sends_text_when_artifact_is_not_delivered(tmp_path):
     artifact = tmp_path / "broken.pptx"
     artifact.write_bytes(b"data")
     message = FakeMessage()
@@ -382,7 +382,7 @@ async def test_handle_direct_result_final_does_not_send_text_when_artifact_is_no
         )
 
     message.reply_document.assert_not_called()
-    message.reply_text.assert_not_called()
+    message.reply_text.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -413,7 +413,7 @@ async def test_handle_direct_result_final_not_delivered_error_includes_artifact_
     assert "redacted" not in error_text
     assert "secret-client-path" in error_text
     assert "secret-client-path" in caplog.text
-    message.reply_text.assert_not_called()
+    message.reply_text.assert_awaited_once()
     message.reply_document.assert_not_called()
 
 

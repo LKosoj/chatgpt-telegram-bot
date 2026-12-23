@@ -64,6 +64,30 @@ Rules:
 
 
 class _SkillsStorageMixin:
+    # Предоставляют класс плагина и другие его части:
+    active_skills: Any
+    _reflections_load_lock: Any
+    _scan_cache: Any
+    _active_script_tool_calls: Any
+    _audit_lock: Any
+    _is_relative_to: Any
+    _parse_skill_markdown: Any
+    _reflection_lock: Any
+    _resolve_skill_id: Any
+    _reviewing_reflections: Any
+    _scan_skills: Any
+    _script_tool_calls: Any
+    _state_lock: Any
+    audit_backup_count: Any
+    audit_file: Any
+    audit_max_bytes: Any
+    available_skills: Any
+    reflections_file: Any
+    state_file: Any
+    t: Any
+    workdir_root: Any
+    workdir_ttl_days: Any
+
     async def _workdir_cleanup_tick(self, *, application=None) -> None:
         await asyncio.to_thread(self._cleanup_expired_workdirs)
 

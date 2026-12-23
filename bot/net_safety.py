@@ -366,6 +366,11 @@ def safe_urlopen(
             )
 
     class _Validating(urllib.request.HTTPRedirectHandler):
+        # Why: max_redirections/max_repeats are read from the HTTPRedirectHandler
+        # instance itself in http_error_302 (self.max_redirections), not from the
+        # OpenerDirector, so the limit has to be set on the handler.
+        max_redirections = max_redirects
+
         def redirect_request(self, req, fp, code, msg, headers, newurl):
             err = validate_public_url(newurl)
             if err is not None:
@@ -377,11 +382,7 @@ def safe_urlopen(
                 _strip_headers_on_cross_origin(new_req, req.full_url, newurl)
             return new_req
 
-    # Why: max_redirections/max_repeats are read from the HTTPRedirectHandler
-    # instance itself in http_error_302 (self.max_redirections), not from the
-    # OpenerDirector, so the limit has to be set on the handler.
     validating_handler = _Validating()
-    validating_handler.max_redirections = max_redirects
     opener = urllib.request.build_opener(
         _PinnedHTTPHandler(), _PinnedHTTPSHandler(), validating_handler
     )

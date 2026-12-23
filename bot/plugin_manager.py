@@ -356,12 +356,14 @@ class PluginManager:
                 prefix = f"{module_name}."
                 for key in [k for k in sys.modules if k == module_name or k.startswith(prefix)]:
                     sys.modules.pop(key, None)
+                assert spec is not None and spec.loader is not None
                 plugin_module = importlib.util.module_from_spec(spec)
                 sys.modules[module_name] = plugin_module
                 spec.loader.exec_module(plugin_module)
                 return plugin_module
 
             spec = importlib.util.spec_from_file_location(module_name, plugin_path)
+            assert spec is not None and spec.loader is not None
             plugin_module = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(plugin_module)
             return plugin_module
@@ -783,7 +785,7 @@ class PluginManager:
     ) -> None:
         db = getattr(helper, "db", None) if helper is not None else None
         record_async = getattr(db, "record_tool_call_event_async", None)
-        record = getattr(db, "record_tool_call_event", None)
+        record: Any = getattr(db, "record_tool_call_event", None)
         if not callable(record_async) and not callable(record):
             return
 

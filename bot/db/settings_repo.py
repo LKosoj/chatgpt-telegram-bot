@@ -12,6 +12,10 @@ logger = logging.getLogger("bot.database")
 class SettingsRepositoryMixin:
     """User and chat settings persistence (sync + async wrappers)."""
 
+    # Предоставляют основной класс и другие его части:
+    _run_db_method: Any
+    transaction: Any
+
     def save_user_settings(self, user_id: int, settings: Dict[str, Any]) -> None:
         """Сохранение пользовательских настроек"""
         try:
@@ -105,13 +109,13 @@ class SettingsRepositoryMixin:
             raise
 
     async def save_user_settings_async(self, user_id: int, settings: Dict[str, Any]) -> None:
-        return await self._run_db_method("save_user_settings", user_id, settings)  # type: ignore[attr-defined]
+        return await self._run_db_method("save_user_settings", user_id, settings)
 
     async def get_user_settings_async(self, user_id: int) -> Optional[Dict[str, Any]]:
-        return await self._run_db_method("get_user_settings", user_id)  # type: ignore[attr-defined]
+        return await self._run_db_method("get_user_settings", user_id)
 
     async def save_chat_settings_async(self, chat_id: int | str, settings: Dict[str, Any]) -> None:
-        return await self._run_db_method("save_chat_settings", chat_id, settings)  # type: ignore[attr-defined]
+        return await self._run_db_method("save_chat_settings", chat_id, settings)
 
     async def get_chat_settings_async(self, chat_id: int | str) -> Optional[Dict[str, Any]]:
-        return await self._run_db_method("get_chat_settings", chat_id)  # type: ignore[attr-defined]
+        return await self._run_db_method("get_chat_settings", chat_id)

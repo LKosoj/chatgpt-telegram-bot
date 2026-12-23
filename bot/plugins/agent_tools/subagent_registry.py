@@ -814,9 +814,8 @@ class SubagentRegistry:
         expired_set = set(expired_ids)
         affected_scopes = set()
         for rid in expired_ids:
-            record = self._runs.pop(rid, None)
-            if record is not None:
-                affected_scopes.add(record.scope)
+            removed = self._runs.pop(rid)
+            affected_scopes.add(removed.scope)
 
         for scope in affected_scopes:
             scope_ids = self._scope_index.get(scope)

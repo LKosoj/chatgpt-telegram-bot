@@ -430,7 +430,7 @@ class AgentCronPlugin(Plugin):
         message = getattr(query, "message", None)
         user = update.effective_user
         if not query or not message or not user:
-            return
+            return None
         chat_id = int(message.chat_id)
         user_id = int(user.id)
         if not self._is_callback_owner(query, user_id):
@@ -441,11 +441,11 @@ class AgentCronPlugin(Plugin):
                 )
             except MessengerError:
                 pass
-            return
+            return None
 
         data = str(query.data or "")
         if not data.startswith("cron_ui:"):
-            return
+            return None
         rest = data[len("cron_ui:"):]
         action, _, target = rest.partition(":")
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
@@ -465,7 +465,7 @@ class AgentCronPlugin(Plugin):
                 reply_markup=self._build_cron_add_keyboard(),
                 parse_mode="Markdown",
             )
-            return
+            return None
 
         if action == "add_preset":
             schedule = target.strip()
@@ -474,7 +474,7 @@ class AgentCronPlugin(Plugin):
                     await query.answer(self._t("cron_ui_invalid_schedule", "Invalid schedule preset."), show_alert=True)
                 except MessengerError:
                     pass
-                return
+                return None
             self._prune_pending_cron_add()
             pending = (schedule, time.time(), None)
             self._pending_cron_add[(chat_id, user_id)] = pending
@@ -493,11 +493,11 @@ class AgentCronPlugin(Plugin):
                 reply_markup=ForceReply(selective=True),
             )
             if self._pending_cron_add.get((chat_id, user_id)) is not pending:
-                return
+                return None
             self._pending_cron_add[(chat_id, user_id)] = (schedule, pending[1], invitation.message_id)
             cancel = Button(self._t("action_cancel", "Cancel"), callback_data="cron_ui:cancel")
             await self._safe_edit_message_text(query, schedule, reply_markup=Keyboard([[cancel]]))
-            return
+            return None
 
         if action in {"refresh", "cancel", "page"}:
             self._pending_cron_add.pop((chat_id, user_id), None)
@@ -510,7 +510,7 @@ class AgentCronPlugin(Plugin):
             page = min(page, max(0, (len(jobs) - 1) // 10))
             text = await self._format_jobs(chat_id, user_id, page=page, jobs=jobs)
             await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs, page))
-            return
+            return None
 
         if action in {"pause", "resume", "run", "delete"}:
             job_id, _, page_text = target.strip().partition(":")
@@ -520,7 +520,7 @@ class AgentCronPlugin(Plugin):
                     await query.answer(self._t("cron_ui_not_found", "Cron job not found."), show_alert=True)
                 except MessengerError:
                     pass
-                return
+                return None
             job = await self.db_handle.fetch_one(
                 "SELECT * FROM agent_cron_jobs WHERE id = ? AND scope = ?", (job_id, scope)
             )
@@ -532,7 +532,7 @@ class AgentCronPlugin(Plugin):
                     )
                 except MessengerError:
                     pass
-                return
+                return None
 
             notice = ""
             if action == "pause":
@@ -543,7 +543,7 @@ class AgentCronPlugin(Plugin):
             elif action == "resume":
                 if self._is_completed_once(job):
                     await query.answer(self._t("cron_completed_no_resume", "This one-time job is complete. Use Run to start it manually."), show_alert=True)
-                    return
+                    return None
                 if self._parse_iso(job.get("next_run_at")) is None:
                     parsed = self._parse_schedule(job.get("schedule", ""))
                     if parsed:
@@ -597,12 +597,13 @@ class AgentCronPlugin(Plugin):
             page = min(page, max(0, (len(jobs) - 1) // 10))
             text = await self._format_jobs(chat_id, user_id, page=page, jobs=jobs)
             await self._safe_edit_message_text(query, text, reply_markup=self._build_cron_keyboard(jobs, page))
-            return
+            return None
 
         try:
             await query.answer()
         except MessengerError:
             pass
+        return None
 
     async def _handle_job_action(self, action: str, job_id: str, chat_id: int, user_id: int, bot, message) -> None:
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
@@ -815,7 +816,7 @@ class AgentCronPlugin(Plugin):
             await self._finish_job(job)
             await self._maybe_dispatch_autonomous_response_hook(helper, job, job_id, response, total_tokens, session_id)
             try:
-                delivery_outcomes = []
+                delivery_outcomes: List[bool] = []
                 await send_agent_response(
                     bot,
                     chat_id=int(job["chat_id"]),

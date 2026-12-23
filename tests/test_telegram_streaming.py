@@ -1002,6 +1002,29 @@ async def test_handle_direct_result_keeps_plan_after_delivery_contract_error(mon
 
 
 @pytest.mark.asyncio
+async def test_file_timeout_keeps_text_and_names_file(tmp_path):
+    names = ("first.html", "second.html")
+    for name in names:
+        (tmp_path / name).write_text("x", encoding="utf-8")
+    message = FakeMessage()
+    message.reply_document = AsyncMock(side_effect=[TimedOut("Timed out"), SimpleNamespace(message_id=5)])
+    message.reply_text = AsyncMock(return_value=SimpleNamespace(message_id=6))
+    bot = object.__new__(ChatGPTTelegramBot)
+    bot.config = {"bot_language": "ru", "enable_quoting": False}
+    bot._run_post_delivery_cleanup = AsyncMock()
+
+    await bot._handle_direct_result(FakeUpdate(message), {"direct_result": {
+        "kind": "final", "format": "mixed", "text": "Итог",
+        "artifacts": [{"kind": "file", "format": "path", "value": str(tmp_path / name)} for name in names],
+    }})
+
+    assert message.reply_document.await_count == 2
+    answer, notice = [call.kwargs.get("text") or call.args[0] for call in message.reply_text.await_args_list]
+    assert "Итог" in answer
+    assert "first.html" in notice and "second.html" not in notice
+
+
+@pytest.mark.asyncio
 async def test_run_post_delivery_cleanup_runs_single_and_many_directives():
     sync_plugin = SimpleNamespace(cleanup_after_delivery=Mock(return_value=True))
     async_plugin = SimpleNamespace(cleanup_after_delivery=AsyncMock(return_value=True))

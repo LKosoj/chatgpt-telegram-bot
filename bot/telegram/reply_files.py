@@ -27,6 +27,11 @@ class ReplyFilesMixin:
     config: dict
     db: Any
     application: Any
+    _db_call: Any
+    _default_model: Any
+    _image_attachment_from_message: Any
+    _image_file_id_from_message: Any
+    _pinned_session_id: Any
 
     def _document_file_from_message(self, message):
         if not message:
@@ -117,6 +122,7 @@ class ReplyFilesMixin:
                 record = None
 
         if record is not None:
+            assert session_id is not None  # запись ищут только при известной сессии
             local_path = record.get("local_path")
             if local_path and not os.path.isfile(local_path):
                 local_path = None

@@ -23,6 +23,9 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+# Telegram подтверждает приём файла не сразу: за стандартные 5 секунд доставленный файл выглядел ошибкой
+READ_TIMEOUT_SECONDS = 60
+
 
 @contextmanager
 def _errors() -> Iterator[None]:
@@ -189,6 +192,7 @@ class TelegramMessenger(Messenger):
         builder = ApplicationBuilder() \
             .token(self.config['token']) \
             .concurrent_updates(True) \
+            .read_timeout(READ_TIMEOUT_SECONDS) \
             .defaults(Defaults(allow_sending_without_reply=True))
         local_mode = self.config.get('telegram_local_mode', True)
         base_url = self.config.get('telegram_base_url', DEFAULT_TELEGRAM_BASE_URL)

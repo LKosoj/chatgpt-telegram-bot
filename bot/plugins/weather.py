@@ -136,14 +136,14 @@ class WeatherPlugin(Plugin):
         if not isinstance(times, list):
             return {"error": "Weather response missing 'daily.time' forecast data"}
 
-        weathercodes = daily.get("weathercode") if isinstance(daily.get("weathercode"), list) else []
-        temp_max = daily.get("temperature_2m_max") if isinstance(daily.get("temperature_2m_max"), list) else []
-        temp_min = daily.get("temperature_2m_min") if isinstance(daily.get("temperature_2m_min"), list) else []
-        precip = (
-            daily.get("precipitation_probability_mean")
-            if isinstance(daily.get("precipitation_probability_mean"), list)
-            else []
-        )
+        def series(name: str) -> list:
+            values = daily.get(name)
+            return values if isinstance(values, list) else []
+
+        weathercodes = series("weathercode")
+        temp_max = series("temperature_2m_max")
+        temp_min = series("temperature_2m_min")
+        precip = series("precipitation_probability_mean")
 
         results = {}
         for i, time_val in enumerate(times):

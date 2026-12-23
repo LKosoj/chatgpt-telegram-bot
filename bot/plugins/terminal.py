@@ -28,9 +28,9 @@ BOUNDED_OUTPUT_HINT = (
 
 def _output_byte_limit() -> int:
     try:
-        return max(1024, int(os.getenv("TERMINAL_OUTPUT_BYTE_LIMIT", str(8 * 1024))))
+        return max(1024, int(os.getenv("TERMINAL_OUTPUT_BYTE_LIMIT", str(100 * 1024))))
     except (TypeError, ValueError):
-        return 8 * 1024
+        return 100 * 1024
 
 
 OUTPUT_BYTE_LIMIT = _output_byte_limit()

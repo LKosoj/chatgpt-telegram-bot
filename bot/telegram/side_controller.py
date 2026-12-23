@@ -344,7 +344,7 @@ class SideTasksMixin:
                 answer = raw_answer.strip()
             elif isinstance(raw_answer, dict) and is_direct_result(raw_answer):
                 files_response = raw_answer
-                answer = str(direct_result_payload(raw_answer).get("text") or "").strip()
+                answer = str((direct_result_payload(raw_answer) or {}).get("text") or "").strip()
         except asyncio.CancelledError:
             self._forget_inflight_session(conversation_key, session_id)
             await self._finish_side_task_ack(ack_message, stopped=True)
@@ -426,7 +426,7 @@ class SideTasksMixin:
             return False
         # В историю — текст и ссылки на файлы сессии, как для изображений в ответе: «[имя: F1]».
         references = []
-        for artifact in direct_result_payload(response).get("artifacts") or []:
+        for artifact in (direct_result_payload(response) or {}).get("artifacts") or []:
             if not isinstance(artifact, dict):
                 continue
             name = os.path.basename(str(artifact.get("value") or "")) or "file"

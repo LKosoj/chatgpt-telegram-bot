@@ -4981,7 +4981,7 @@ async def test_background_records_actual_question_id(tmp_path, monkeypatch):
 async def test_background_group_owner_cannot_view_cancel_or_clear_other_jobs(tmp_path):
     plugin = AgentToolsPlugin()
     plugin.initialize(storage_root=str(tmp_path))
-    first = plugin._create_background_job(chat_id=-100, user_id=1, prompt="private one", reply_to_message_id=1, message_thread_id=None)
+    plugin._create_background_job(chat_id=-100, user_id=1, prompt="private one", reply_to_message_id=1, message_thread_id=None)
     second = plugin._create_background_job(chat_id=-100, user_id=2, prompt="private two", reply_to_message_id=2, message_thread_id=None)
     second["status"] = "completed"
     listing = await plugin._format_background_jobs(-100, 1)

@@ -267,6 +267,15 @@ def _load_subagent_system_prompt() -> str:
 class _SubagentsMixin:
     """Bounded parallel subagent execution, context budgeting, and tool loop."""
 
+    # Предоставляют класс плагина и другие его части:
+    _background_subagent_tasks: Any
+    _disabled_skills_for_user: Any
+    _get_active_plan_contract: Any
+    _state_lock: Any
+    active_skills: Any
+    available_skills: Any
+    get_plugin_id: Any
+
     async def _run_subagents(self, helper, *, request_context=None, **kwargs) -> Dict:
         subagents = kwargs.get("subagents") or []
         if not isinstance(subagents, list) or not subagents:
@@ -475,7 +484,7 @@ class _SubagentsMixin:
             return None
         context = self._side_task_history_excerpt(helper, chat_id)
 
-        async def _run() -> str:
+        async def _run() -> str | Dict[str, Any]:
             result = await self._run_one_subagent(
                 helper,
                 {

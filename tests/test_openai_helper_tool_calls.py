@@ -45,7 +45,7 @@ _tenacity.wait_fixed = lambda *args, **kwargs: None
 _tenacity.retry_if_exception_type = lambda *args, **kwargs: None
 _install_module_if_missing("tenacity", _tenacity)
 
-from bot.tool_router import ToolRoutingState
+from bot.tool_router import ToolRoutingState  # noqa: E402
 from bot.chat_response_utils import EMPTY_MODEL_RESPONSE_ERROR  # noqa: E402
 from bot.llm.history_state import INTERRUPTED_TOOL_RESULT_NOTICE  # noqa: E402
 from bot.openai_helper import OpenAIHelper, default_max_tokens  # noqa: E402

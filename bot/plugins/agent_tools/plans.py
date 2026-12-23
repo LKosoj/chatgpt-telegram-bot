@@ -97,6 +97,22 @@ def describe_plan_lifecycle() -> Dict[str, Any]:
 class _PlansMixin:
     """Durable plan tasks, DoD contracts, working checkpoints, and replan/verify triggers."""
 
+    # Предоставляют класс плагина и другие его части:
+    PLAN_SCOPE_LOCKS_MAX: Any
+    TASKS_TTL_SECONDS: Any
+    _db_prune_closed_questions: Any
+    _normalize_optional_int: Any
+    _pending_replan: Any
+    _pending_verify: Any
+    _plan_scope_locks: Any
+    _replan_lock: Any
+    _resolve_waiting_questions_on_turn: Any
+    _tool_error_streaks: Any
+    db: Any
+    db_handle: Any
+    get_function_prefix: Any
+    get_plugin_id: Any
+
     async def _on_before_chat_request_agent(
         self,
         messages: List[Dict[str, Any]],

@@ -48,6 +48,20 @@ def _get_send_agent_response():
 class _BackgroundRunsMixin:
     """Background jobs (/background) and persistent goal runs (manage_goal_runs)."""
 
+    # Предоставляют класс плагина и другие его части:
+    _background_job_tasks: Any
+    background_jobs: Any
+    _contract_validation_error: Any
+    _goal_run_tasks: Any
+    _mem_pending_questions: Any
+    _normalize_existing_contract: Any
+    _pq_get: Any
+    background_jobs_file: Any
+    db_handle: Any
+    openai: Any
+    storage_root: Any
+    t: Any
+
     def _bg_t(self, key: str, fallback: str, **kwargs: Any) -> str:
         lang = self.get_bot_language() if hasattr(self, "get_bot_language") else "en"
         text = localized_text(key, lang)
@@ -114,7 +128,7 @@ class _BackgroundRunsMixin:
         message = getattr(query, "message", None)
         user = update.effective_user
         if not query or not message or not user:
-            return
+            return None
         data = str(query.data or "")
         if data.startswith("goal_ui:"):
             return await self.handle_goal_callback(update, context)
@@ -128,10 +142,10 @@ class _BackgroundRunsMixin:
                 )
             except MessengerError:
                 pass
-            return
+            return None
 
         if not data.startswith("bg_ui:"):
-            return
+            return None
         rest = data[len("bg_ui:"):]
         action, _, target = rest.partition(":")
         scope = self._background_scope(chat_id, user_id)
@@ -146,7 +160,7 @@ class _BackgroundRunsMixin:
                 await self._format_background_jobs(chat_id, user_id),
                 reply_markup=self._build_background_keyboard(chat_id, user_id),
             )
-            return
+            return None
 
         if action == "clear":
             notice = self._clear_background_jobs(chat_id, user_id)
@@ -159,7 +173,7 @@ class _BackgroundRunsMixin:
                 await self._format_background_jobs(chat_id, user_id),
                 reply_markup=self._build_background_keyboard(chat_id, user_id),
             )
-            return
+            return None
 
         if action in {"status", "cancel"}:
             job_id = target.strip()
@@ -172,7 +186,7 @@ class _BackgroundRunsMixin:
                     )
                 except MessengerError:
                     pass
-                return
+                return None
 
             if action == "status":
                 try:
@@ -199,7 +213,7 @@ class _BackgroundRunsMixin:
                     await self._format_background_job_status(chat_id, user_id, job_id),
                     reply_markup=Keyboard(buttons),
                 )
-                return
+                return None
 
             notice = await self._cancel_background_job(chat_id, user_id, job_id)
             try:
@@ -214,19 +228,20 @@ class _BackgroundRunsMixin:
                 await self._format_background_jobs(chat_id, user_id),
                 reply_markup=self._build_background_keyboard(chat_id, user_id),
             )
-            return
+            return None
 
         try:
             await query.answer()
         except MessengerError:
             pass
+        return None
 
     async def handle_goal_callback(self, update: Update, context: Context) -> bool | None:
         query = update.callback_query
         message = getattr(query, "message", None)
         user = update.effective_user
         if not query or not message or not user:
-            return
+            return None
         chat_id = int(message.chat_id)
         user_id = int(user.id)
         if not self._is_bg_callback_owner(query, user_id):
@@ -237,11 +252,11 @@ class _BackgroundRunsMixin:
                 )
             except MessengerError:
                 pass
-            return
+            return None
 
         data = str(query.data or "")
         if not data.startswith("goal_ui:"):
-            return
+            return None
         rest = data[len("goal_ui:"):]
         action, _, target = rest.partition(":")
         run_id = target.strip()
@@ -252,7 +267,7 @@ class _BackgroundRunsMixin:
                     await query.answer(self._bg_t("goal_not_found", "Goal run not found."), show_alert=True)
                 except MessengerError:
                     pass
-                return
+                return None
             scope = self._background_scope(chat_id, user_id)
             row = await self._get_goal_run(scope, run_id, user_id=user_id)
             if not row or int(row.get("user_id", -1)) != user_id or int(row.get("chat_id", -1)) != chat_id:
@@ -263,7 +278,7 @@ class _BackgroundRunsMixin:
                     )
                 except MessengerError:
                     pass
-                return
+                return None
             result = await self._manage_goal_runs(
                 None,
                 action="cancel",
@@ -278,12 +293,13 @@ class _BackgroundRunsMixin:
                 pass
             if result.get("success") and row.get("status") not in GOAL_RUN_CLOSED_STATUSES and row.get("status") != "cancelling":
                 return True
-            return
+            return None
 
         try:
             await query.answer()
         except MessengerError:
             pass
+        return None
 
     async def contribute_prompt_fragment(self, slot: str, payload: Any) -> Any | None:
         if slot != "tasks_dashboard":
@@ -641,7 +657,7 @@ class _BackgroundRunsMixin:
             job["finished_at"] = int(time.time())
             job["tokens"] = total_tokens
             job["result_preview"] = self._background_result_preview(response)
-            delivery_outcomes = []
+            delivery_outcomes: list[bool] = []
             try:
                 await _get_send_agent_response()(
                     bot,
@@ -1054,7 +1070,7 @@ class _BackgroundRunsMixin:
                 status = "budget_exhausted"
             delivery_error = None
             if bot is not None:
-                delivery_outcomes = []
+                delivery_outcomes: list[bool] = []
                 try:
                     sent = await _get_send_agent_response()(
                         bot,
@@ -1085,7 +1101,7 @@ class _BackgroundRunsMixin:
                 final_result=response, error=delivery_error,
             )
         except GoalTokenBudgetExceeded as exc:
-            await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", 0), error=str(exc))
+            await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", 0) if request_context else 0, error=str(exc))
         except asyncio.CancelledError:
             await self._finish_goal_run(
                 run_id, "cancelled", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, result_preview=preview, final_result=response,

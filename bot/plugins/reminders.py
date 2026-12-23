@@ -296,7 +296,7 @@ class RemindersPlugin(Plugin):
         message = update.message
         if message is None:
             return
-        assert update.effective_user is not None
+        assert update.effective_user is not None and update.effective_chat is not None
         user_id = str(update.effective_user.id)
         rows = await self._list_for_chat(user_id, update.effective_chat.id)
 
@@ -811,6 +811,7 @@ class RemindersPlugin(Plugin):
                 return
 
             if action == "reminder" and command == "view":
+                assert update.effective_chat is not None
                 user_id = str(query.from_user.id)
 
                 # Проверяем существование напоминания
@@ -841,6 +842,7 @@ class RemindersPlugin(Plugin):
                     return
 
             if action == "reminder" and command == "delete":
+                assert update.effective_chat is not None
                 user_id = str(query.from_user.id)
                 if await self._delete_for_chat(user_id, update.effective_chat.id, reminder_id):
                     await query.answer()
@@ -915,13 +917,13 @@ class RemindersPlugin(Plugin):
         """Handle lightweight reminder callbacks triggered from the unified /tasks dashboard."""
         query = update.callback_query
         if query is None:
-            return
+            return None
         user = getattr(query, "from_user", None) or update.effective_user
         if user is None:
-            return
+            return None
         data = str(query.data or "")
         if not data.startswith("rem_ui:"):
-            return
+            return None
         rest = data[len("rem_ui:"):]
         action, _, reminder_id = rest.partition(":")
         reminder_id = reminder_id.strip()
@@ -930,15 +932,16 @@ class RemindersPlugin(Plugin):
                 await query.answer(self.t("reminders_not_found"), show_alert=True)
             except MessengerError:
                 pass
-            return
+            return None
 
+        assert update.effective_chat is not None
         owner_id = str(user.id)
         if not await self._delete_for_chat(owner_id, update.effective_chat.id, reminder_id):
             try:
                 await query.answer(await self._delete_error(owner_id, update.effective_chat.id, reminder_id), show_alert=True)
             except MessengerError:
                 pass
-            return
+            return None
 
         deleted_text = self.t("reminders_deleted", reminder_id=reminder_id)
         try:

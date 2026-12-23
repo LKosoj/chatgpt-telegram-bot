@@ -11,7 +11,6 @@ from bot.plugins.agent_tools import subagents as subagents_mod
 from bot.plugins.agent_tools.subagent_registry import SubagentRegistry
 from bot.plugins.agent_tools.subagents import (
     ASK_PARENT_MODEL_TOOL,
-    ASK_PARENT_TOOL,
     INTERNAL_PUBLISH_MODEL_TOOL,
     SUBAGENT_BLOCKED_FUNCTIONS,
     _SUBAGENT_TRIMMED_TOOL_PLACEHOLDER,

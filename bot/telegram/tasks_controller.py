@@ -176,7 +176,7 @@ class TasksDashboardMixin:
         def translate(key: str) -> str:
             return localized_text(key, bot_language)
 
-        grouped = {category: [] for category in _CATEGORY_ORDER}
+        grouped: dict[str, list[DashboardTaskItem]] = {category: [] for category in _CATEGORY_ORDER}
         for item in items:
             grouped.setdefault(item.category, []).append(item)
         def matches(item: DashboardTaskItem) -> bool:
@@ -248,6 +248,7 @@ class TasksDashboardMixin:
         user = update.effective_user
         if query is None or user is None or not self._is_tasks_callback_owner(query, int(user.id)):
             return
+        assert query.message is not None
         _, _, tab, page = callback.split(":")
         language = await self._resolve_tasks_language(update)
         items = await self._collect_dashboard_items(
@@ -302,7 +303,6 @@ class TasksDashboardMixin:
         if message is None or user is None:
             return
 
-        chat_id = int(message.chat_id)
         user_id = int(user.id)
         if not self._is_tasks_callback_owner(query, user_id):
             bot_language = await self._resolve_tasks_language(update)

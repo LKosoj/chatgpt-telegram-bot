@@ -23,10 +23,16 @@ class MessageBufferMixin:
     message_buffer: dict[int, dict[str, Any]]
     buffer_lock: asyncio.Lock
     buffer_timeout: float
+    _buffer_wakeup_event: asyncio.Event | None
     media_group_buffer: dict[tuple, dict[str, Any]]
     media_group_lock: asyncio.Lock
     media_group_timeout: float
     _prompt_with_replied_text: Any
+    _image_attachment_from_message: Any
+    _is_forwarded_message: Any
+    _process_vision_media_group: Any
+    _track_task: Any
+    process_message: Any
 
     async def _queue_vision_media_group(self, update: Update, context: Context, session_id: str | None = None) -> None:
         message = update.message
@@ -417,7 +423,7 @@ class MessageBufferMixin:
                 return
 
             # Only adjacent messages from the same author and session can be combined.
-            combined_messages = []
+            combined_messages: list[Any] = []
             for msg in messages:
                 if combined_messages:
                     previous = combined_messages[-1][-1]

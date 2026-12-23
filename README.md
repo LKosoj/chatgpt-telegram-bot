@@ -552,7 +552,7 @@ The SQLite layer is configured via env. See
 | Variable | Default | Type | Purpose |
 |---|---|---|---|
 | `TERMINAL_APPROVAL_MODE` | `block` | string | What happens when a command matches a `require_approval` rule: `block` refuses it (human approval isn't implemented yet), `allow` lets it run. Unrecognized values fall back to `block` with a warning. |
-| `TERMINAL_OUTPUT_BYTE_LIMIT` | `8192` | int | Max bytes of a command's stdout+stderr kept per call; clamped to a minimum of `1024`. |
+| `TERMINAL_OUTPUT_BYTE_LIMIT` | `102400` | int | Max bytes of a command's stdout+stderr kept per call; clamped to a minimum of `1024`. |
 | `TERMINAL_COMMAND_POLICY` | `` | JSON | Extra allow/deny/require_approval rules layered on top of the built-in defaults. See the commented example in [`.env.example`](.env.example) for the JSON shape; invalid JSON/regex/decision falls back to the built-in defaults with a warning. |
 
 > The plugin is loaded by default when `PLUGINS` is unset. If `PLUGINS` is used

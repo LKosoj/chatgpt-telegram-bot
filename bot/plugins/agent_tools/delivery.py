@@ -16,6 +16,16 @@ from ...utils import compute_scope_key, compute_session_scope_key
 class _DeliveryMixin:
     """Final user delivery, artifact path validation/normalization, and dedup."""
 
+    # Предоставляют класс плагина и другие его части:
+    DELIVERY_DEDUP_WINDOW_SECONDS: Any
+    DELIVERY_MAX_ARTIFACT_BYTES: Any
+    _delivery_plan_error: Any
+    _recent_deliveries: Any
+    _state_lock: Any
+    active_skills: Any
+    plugin_id: Any
+    storage_root: Any
+
     async def _deliver_to_user(self, helper, *, request_context=None, **kwargs) -> Dict:
         text_raw = kwargs.get("text")
         final_text = "" if text_raw is None else strip_pua_citation_markers(str(text_raw)).strip()

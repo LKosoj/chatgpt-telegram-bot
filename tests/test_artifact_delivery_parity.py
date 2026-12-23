@@ -9,7 +9,7 @@ from PIL import Image
 from bot.messengers import BadRequest, TimedOut
 
 from bot.agent_delivery import send_agent_response
-from bot.utils import handle_direct_result
+from bot.utils import ArtifactDeliveryError, handle_direct_result
 
 
 @pytest.fixture(params=["reply", "background"])
@@ -62,7 +62,7 @@ async def test_unreachable_optional_photo_is_skipped(route):
 async def test_other_photo_failures_are_not_hidden(route, optional, error):
     route.photo.side_effect = BadRequest(error)
 
-    with pytest.raises(BadRequest):
+    with pytest.raises((BadRequest, ArtifactDeliveryError), match=error):
         await route.deliver(_final(_photo_url(optional=optional)))
 
 

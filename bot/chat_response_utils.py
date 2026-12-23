@@ -341,8 +341,8 @@ async def finalize_chat_answer(
     """
     choices = response.choices
     multiple = len(choices) > 1 and helper.config["n_choices"] > 1
-    answer_parts = []
-    history_parts = []
+    answer_parts: list[Any] = []
+    history_parts: list[Any] = []
     attachments = {}
     for index, choice in enumerate(choices if multiple else [first_choice_or_raise(response)]):
         content, images = extract_response_images(required_choice_message_text(choice))

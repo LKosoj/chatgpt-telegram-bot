@@ -66,7 +66,7 @@ class AutoTextToSpeech(Plugin):
                 audio_buffer.getvalue(),
                 suffix,
             )
-        except Exception as e:
+        except Exception:
             logger.exception("TTS generation failed")
             return {"error": self.t("tts_fail")}
         return {

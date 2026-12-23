@@ -47,6 +47,14 @@ MARKDOWN_LINK_RE = re.compile(r"\[[^\]]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 
 
 class _SkillsRegistryMixin:
+    # Предоставляют класс плагина и другие его части:
+    _ensure_paths: Any
+    _is_relative_to: Any
+    _scan_cache: Any
+    allow_scripts: Any
+    script_admin_all: Any
+    skills_dir: Any
+
     def _scan_skills(self) -> Dict[str, Dict[str, Any]]:
         self._ensure_paths()
         signature = self._scan_signature()

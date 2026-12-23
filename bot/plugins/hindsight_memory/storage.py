@@ -51,6 +51,11 @@ def _pkg_attr(name: str, default: Any) -> Any:
 
 
 class HindsightStorageMixin:
+    # Предоставляют класс плагина и другие его части:
+    config: Any
+    db_handle: Any
+    memory_pipeline_enabled: Any
+
     async def _db_run_sync(self, func, *args, **kwargs):
         runner = getattr(getattr(self, "db_handle", None), "run_sync", None)
         if not callable(runner):

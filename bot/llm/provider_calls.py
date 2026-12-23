@@ -42,8 +42,8 @@ def _infer_usage_source(kind: str | None) -> str:
 def _extract_usage_counts(usage: Any) -> tuple[int | None, int | None, int | None]:
     if usage is None:
         return None, None, None
-    prompt_tokens = getattr(usage, "prompt_tokens", None)
-    completion_tokens = getattr(usage, "completion_tokens", None)
+    prompt_tokens: Any = getattr(usage, "prompt_tokens", None)
+    completion_tokens: Any = getattr(usage, "completion_tokens", None)
     total_tokens = getattr(usage, "total_tokens", None)
     valid_prompt = isinstance(prompt_tokens, int) and not isinstance(prompt_tokens, bool) and prompt_tokens > 0
     valid_completion = (

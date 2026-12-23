@@ -53,6 +53,33 @@ class _SkillsMixin:
     Mixin exposing local Codex-style skills as tools on AgentToolsPlugin.
     """
 
+    # Предоставляют класс плагина и другие его части:
+    _activate_skill: Any
+    _ask_telegram_user: Any
+    _audit: Any
+    _cleanup_scope_workdirs: Any
+    _deactivate_skill: Any
+    _get_skill: Any
+    _get_skill_reference: Any
+    _get_skill_resource: Any
+    _get_skill_status: Any
+    _list_active_skills: Any
+    _list_skills: Any
+    _load_reflections: Any
+    _load_state: Any
+    _log_available_skills: Any
+    _record_skill_reflection_async: Any
+    _reflection_retry_tick: Any
+    _resolve_skill_id: Any
+    _run_skill_agent: Any
+    _run_skill_script: Any
+    _save_state: Any
+    _scan_skills: Any
+    _update_skill_progress: Any
+    _workdir_cleanup_tick: Any
+    initialize: Any
+    plugin_id: Any
+
     SKILLS_AGENT_MODE_KEY = "skills_agent"
 
     def _init_skills_fields(self) -> None:
@@ -1041,7 +1068,7 @@ class _SkillsMixin:
 
     def _skills_disabled_by_legacy_plugin_id(self, helper, user_id) -> bool:
         """Пользователь отключил плагин под старым именем `skills` -> навыки выключены целиком."""
-        legacy_ids = getattr(self, "legacy_plugin_ids", frozenset())
+        legacy_ids: Any = getattr(self, "legacy_plugin_ids", frozenset())
         if user_id is None or helper is None or not legacy_ids:
             return False
         plugin_manager = getattr(helper, "plugin_manager", None)

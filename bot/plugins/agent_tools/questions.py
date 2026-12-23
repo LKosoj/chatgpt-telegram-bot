@@ -14,6 +14,15 @@ from ...utils import compute_session_scope_key
 class _QuestionsMixin:
     """Interactive Telegram user clarification questions, pending DB state, and callbacks."""
 
+    # Предоставляют класс плагина и другие его части:
+    _mem_pending_questions: Any
+    _preserve_plan_on_next_request_start: Any
+    db: Any
+    db_handle: Any
+    openai: Any
+    plugin_id: Any
+    t: Any
+
     @staticmethod
     async def _clear_question_markup(bot, chat_id: int, message_id: int) -> None:
         try:
@@ -576,7 +585,7 @@ class _QuestionsMixin:
         kind = record.get("kind") or "question"
 
         if multi_select and answer_key == "confirm":
-            selected = set(record.get("selected_indices") or set())
+            selected: set[int] | None = set(record.get("selected_indices") or set())
             if not selected:
                 await query.answer(self.t("agent_tools_select_at_least_one"), show_alert=True)
                 return

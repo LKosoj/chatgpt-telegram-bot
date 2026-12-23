@@ -41,6 +41,24 @@ def _pkg_attr(name: str, default: Any) -> Any:
 
 
 class HindsightUIMixin:
+    # Предоставляют класс плагина и другие его части:
+    _clear_local_memory_sync: Any
+    _db_run_sync: Any
+    _discard_user_turn_buffers_locked: Any
+    _fetch_export_documents: Any
+    _filter_recall_data: Any
+    _looks_sensitive_memory: Any
+    _memory_user_lock: Any
+    _redact_text: Any
+    _truncate_query_for_recall: Any
+    bank_id_for: Any
+    client: Any
+    config: Any
+    db_handle: Any
+    is_active: Any
+    memory_types: Any
+    openai: Any
+
     def _ui_language(self, explicit_lang: str | None = None) -> str:
         if explicit_lang:
             return str(explicit_lang)

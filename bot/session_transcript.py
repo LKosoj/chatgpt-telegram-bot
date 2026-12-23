@@ -59,7 +59,7 @@ def render_session_transcript(
 
 def _dialogue_turns(messages: list, attachment_label: str) -> list[tuple[str, str]]:
     turns: list[tuple[str, str]] = []
-    pending = {}
+    pending: dict[Any, Any] = {}
     for message in messages:
         if not isinstance(message, dict):
             continue

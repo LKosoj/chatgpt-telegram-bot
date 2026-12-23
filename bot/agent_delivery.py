@@ -189,7 +189,7 @@ async def _send_direct_payload(
     storage_root: str | Path | None = None,
     delivery_outcomes: list[bool] | None = None,
 ):
-    sent = []
+    sent: list[Any] = []
     kind = payload.get("kind")
     if kind == "already_delivered":
         return sent

@@ -21,7 +21,7 @@ from .utils import is_group_chat, get_thread_id, message_text, wrap_with_indicat
     get_remaining_budget_async, get_remaining_budget_for_user_async, is_within_budget_async as is_within_budget_async, \
     get_reply_to_message_id, record_chat_tokens_async, record_image_request_async, \
     record_vision_tokens_async, record_tts_request_async, record_transcription_seconds_async, make_usage_tracker, error_handler, \
-    is_direct_result, handle_direct_result, send_long_response_as_file, should_send_text_as_file, render_markdown_message_entities, \
+    is_direct_result, handle_direct_result, ArtifactDeliveryError, send_long_response_as_file, should_send_text_as_file, render_markdown_message_entities, \
     log_exception_shape, log_json_shape, log_value_shape, try_send_rich_markdown_response
 from .telegram_rich import (
     MAX_RICH_MARKDOWN_BYTES,
@@ -44,7 +44,7 @@ from .session_files import (
 from .conversation_key import get_conversation_key
 from .messengers import (
     TELEGRAM, Application, BadRequest, BotCommand, Button, CallbackQueryHandler, ChatAction, ChatType,
-    CommandHandler, CommandScope, Context, InlineQueryHandler, Keyboard, MessageHandler, ParseMode,
+    CommandHandler, CommandScope, Context, InlineQueryHandler, Keyboard, Message, MessageHandler, ParseMode,
     RetryAfter, TextEntity, TimedOut, TypeHandler, Update, filters, load_messenger,
 )
 from .request_context import RequestContext
@@ -301,9 +301,10 @@ class ChatGPTTelegramBot(
 
     async def prepare_user_language(self, update: Update, context: Context) -> None:
         set_current_language(await self._get_user_language_async(update))
-        if getattr(update, "message", None) is not None and getattr(update, "effective_chat", None) is not None:
+        chat = getattr(update, "effective_chat", None)
+        if getattr(update, "message", None) is not None and chat is not None:
             self._notify_busy_status_chat_activity(
-                update.effective_chat.id,
+                chat.id,
                 thread_id=get_thread_id(update),
             )
 
@@ -570,12 +571,15 @@ class ChatGPTTelegramBot(
             try:
                 effective_message = update.effective_message
                 if effective_message is not None:
-                    await effective_message.reply_text(
-                        localized_text(
-                            "direct_result_delivery_error",
-                            self.config['bot_language']
+                    if isinstance(exc, ArtifactDeliveryError):
+                        error_text = localized_text(
+                            "direct_result_files_error", self.config['bot_language']
+                        ).format(files=exc.files, error=exc.reason)
+                    else:
+                        error_text = localized_text(
+                            "direct_result_delivery_error", self.config['bot_language']
                         ).format(error=log_exception_shape(exc))
-                    )
+                    await effective_message.reply_text(error_text)
             except Exception as notify_exc:
                 logger.error(
                     "Failed to notify user about delivery error error=%s",
@@ -1106,6 +1110,7 @@ class ChatGPTTelegramBot(
             localized_text('plugins_menu_back', bot_language), callback_data=f'stats_ui:summary:{user_id}',
         )]])
         if view == 'parameters':
+            assert callback is not None
             await callback.edit_message_text(
                 text_current_session or localized_text('session_none', bot_language),
                 parse_mode=ParseMode.MARKDOWN, reply_markup=buttons,
@@ -1235,6 +1240,7 @@ class ChatGPTTelegramBot(
             text_current_session + text_all_sessions + text_today + text_month + text_budget
             + "".join(stats_fragments)
         )
+        assert callback is not None
         await callback.edit_message_text(usage_text, parse_mode=ParseMode.MARKDOWN, reply_markup=buttons)
 
     async def get_credits(self):
@@ -1331,13 +1337,13 @@ class ChatGPTTelegramBot(
                     entry['parts'].pop(0)
                     continue
                 text = entry['parts'][0][:2000]
-                await query.message.reply_text(text, message_thread_id=entry['thread_id'])
+                await cast(Message, query.message).reply_text(text, message_thread_id=entry['thread_id'])
                 entry['parts'][0] = entry['parts'][0][len(text):]
                 if not entry['parts'][0]:
                     entry['parts'].pop(0)
         except Exception:
             entry['busy'] = False
-            await query.message.reply_text(localized_text('retry_delivery_failed', language))
+            await cast(Message, query.message).reply_text(localized_text('retry_delivery_failed', language))
             return
         self._retry_deliveries.pop(token, None)
         await query.edit_message_text(localized_text('retry_delivery_done', language))
@@ -1681,11 +1687,12 @@ class ChatGPTTelegramBot(
                     callback_data=f"steering_queue:{active_session_id or ''}",
                 )]])
             assert update.effective_message is not None
+            markup_kwargs: dict[str, Any] = {"reply_markup": queue_markup} if queue_markup else {}
             await update.effective_message.reply_text(
                 message_thread_id=get_thread_id(update),
                 reply_to_message_id=get_reply_to_message_id(self.config, update),
                 text=steering_reply_text,
-                **({"reply_markup": queue_markup} if queue_markup else {}),
+                **markup_kwargs,
             )
 
     async def process_message(
@@ -1885,6 +1892,7 @@ class ChatGPTTelegramBot(
                 completed = True
                 if pinned_session_id is None:
                     active_session_id = await self._pinned_session_id(conversation_key, None)
+                    assert update.effective_user is not None
                     initial_key = (conversation_key, update.effective_user.id, None)
                     if active_session_id and initial_key in self.last_message:
                         self.last_message[(conversation_key, update.effective_user.id, active_session_id)] = self.last_message.pop(initial_key)
@@ -2886,7 +2894,7 @@ class ChatGPTTelegramBot(
         query = update.callback_query
         if not await self._ensure_allowed(update, context, deny_mode="callback_edit"):
             return
-        user_id = getattr(getattr(update, 'effective_user', None), 'id', None)
+        user_id: Any = getattr(getattr(update, 'effective_user', None), 'id', None)
         plugin_name = cmd.get('plugin_name')
         if self.openai.plugin_manager.is_plugin_disabled_for_user(plugin_name, user_id):
             if query:
@@ -2898,7 +2906,7 @@ class ChatGPTTelegramBot(
             return
         from .telegram.tasks_controller import tasks_dashboard_refresh_callback
         refresh_callback = tasks_dashboard_refresh_callback(query)
-        if refresh_callback and not self._is_tasks_callback_owner(query, int(user_id)):
+        if refresh_callback and query is not None and not self._is_tasks_callback_owner(query, int(user_id)):
             await query.answer(localized_text('tasks_not_owner', await self._resolve_tasks_language(update)), show_alert=True)
             return
         result = await cmd['callback_query_handler'](update, context)

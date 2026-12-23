@@ -110,6 +110,44 @@ class _TurnBuffer:
 
 
 class HindsightWorkersMixin:
+    # Предоставляют класс плагина и другие его части:
+    _append_memory_event: Any
+    _burst_active: Any
+    _claim_finalize_jobs_sync: Any
+    _complete_dream_run_sync: Any
+    _create_dream_run_sync: Any
+    _current_clear_generation_sync: Any
+    _db_run_sync: Any
+    _discard_candidate_sync: Any
+    _enqueue_finalize_job_sync: Any
+    _fetch_dream_base_documents: Any
+    _fetch_dream_events: Any
+    _finalize_candidate_approval_sync: Any
+    _load_candidate_for_approval_sync: Any
+    _looks_sensitive_memory: Any
+    _mark_dream_run_failed_sync: Any
+    _mark_finalize_job_done_sync: Any
+    _mark_finalize_job_failed_sync: Any
+    _memory_user_lock: Any
+    _memory_user_locks: Any
+    _merge_duplicate_candidates_sync: Any
+    _record_dream_failure_sync: Any
+    _redact_text: Any
+    _run_gc_sync: Any
+    _turn_buffers: Any
+    _users_with_dream_events: Any
+    auto_save_enabled: Any
+    bank_id_for: Any
+    burst_enabled: Any
+    client: Any
+    config: Any
+    db_handle: Any
+    dream_enabled: Any
+    gc_enabled: Any
+    is_active: Any
+    memory_pipeline_enabled: Any
+    openai: Any
+
     def get_background_tasks(self) -> List[BackgroundTask]:
         tasks = [
             BackgroundTask(

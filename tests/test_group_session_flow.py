@@ -706,7 +706,10 @@ async def test_old_mode_menu_does_not_change_new_session():
 
     bot = _make_bot(active_sessions=[{"session_id": "new", "is_active": True}])
     bot.db.get_active_session_id.return_value = "new"
-    token = lambda value: hashlib.sha256(value.encode()).hexdigest()[:16]
+
+    def token(value):
+        return hashlib.sha256(value.encode()).hexdigest()[:16]
+
     update = _group_update(f"prompt:{token('old')}:{token('assistant')}")
     await bot.handle_prompt_selection(update, _make_context())
     bot.db.save_conversation_context.assert_not_called()
@@ -719,7 +722,10 @@ async def test_mode_selection_creates_first_session():
 
     bot = _make_bot()
     bot.db.get_active_session_id.return_value = None
-    token = lambda value: hashlib.sha256(value.encode()).hexdigest()[:16]
+
+    def token(value):
+        return hashlib.sha256(value.encode()).hexdigest()[:16]
+
     update = _group_update(f"prompt:{token('None')}:{token('assistant')}")
     await bot.handle_prompt_selection(update, _make_context())
     assert bot.db.create_session.call_args.kwargs["expected_active_session_id"] is None

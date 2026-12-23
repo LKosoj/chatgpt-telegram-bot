@@ -299,9 +299,10 @@ class OpenAIHelper(
             session_id,
             self,
         )
-        naming = getattr(self, "_session_naming_tasks", None)
+        naming: dict[Any, Any] | None = getattr(self, "_session_naming_tasks", None)
         if naming is None:
-            naming = self._session_naming_tasks = {}
+            naming = {}
+            self._session_naming_tasks = naming
         name_key = (chat_id, saved)
         if saved and not getattr(self, "_closed", False) and name_key not in naming:
             # Why: LLM-генерация имени не должна блокировать держателя conversation_lock;
@@ -576,6 +577,7 @@ class OpenAIHelper(
         )
         if request_context is not None and getattr(request_context, "token_budget", None) is not None:
             stats = _TURN_STATS.get()
+            assert stats is not None  # создаётся в _begin_turn
             stats["goal_token_budget"] = request_context.token_budget
             stats["goal_token_usage"] = request_context.token_usage
         try:
@@ -825,7 +827,7 @@ class OpenAIHelper(
             if current_mode and 'tools' in current_mode:
                 allowed_plugins = current_mode['tools']
             elif self._is_unrecognized_mode(system_message, current_mode):
-                self._warn_unrecognized_mode(chat_id, session_id, system_message)
+                self._warn_unrecognized_mode(chat_id, session_id, cast(dict[str, Any], system_message))
                 allowed_plugins = self._plugins_without_dangerous_tools()
 
         allowed_plugins = self._apply_user_disabled_plugins(allowed_plugins, user_id)

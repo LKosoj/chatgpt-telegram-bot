@@ -51,6 +51,7 @@ class TelegramAuthMixin:
     usage: Any
     openai: Any
     _plugin_message_handlers_registered: bool
+    send_inline_query_result: Any
 
     async def check_allowed_and_within_budget(
         self,

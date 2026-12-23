@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -240,7 +240,7 @@ def _response_events(response: Any) -> tuple[AIEvent, ...]:
     return tuple(events)
 
 
-async def _streaming_events(response: Any) -> AsyncIterator[AIEvent]:
+async def _streaming_events(response: Any) -> AsyncGenerator[AIEvent, None]:
     recorder = OpenAIStreamEventRecorder()
     try:
         async for chunk in response:

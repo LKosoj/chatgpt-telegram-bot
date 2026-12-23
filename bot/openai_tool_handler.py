@@ -343,7 +343,7 @@ async def _execute_prepared_tool_calls(
     *,
     policy: ToolLoopPolicy = DEFAULT_TOOL_LOOP_POLICY,
 ):
-    results = [None] * len(prepared)
+    results: list[Any] = [None] * len(prepared)
     phases = policy.order_execution_phases(prepared)
     for phase in phases:
         if not phase:
@@ -1575,7 +1575,7 @@ async def _extract_stream_outcome(
         state.retry_plain_text_tool_intent
         and state.tool_intent_repair_attempts < TOOL_INTENT_REPAIR_MAX_ATTEMPTS
     )
-    tool_call_parts = {}
+    tool_call_parts: dict[Any, Any] = {}
     try:
         async for item in response:
             if not stream_chunk_has_choice(item):
@@ -1678,7 +1678,7 @@ async def _extract_stream_outcome(
 
 
 def _extract_non_stream_outcome(helper, response, state: ToolLoopState) -> _ExtractionResult:
-    tool_calls = []
+    tool_calls: list[Any] = []
     if len(response.choices) > 0:
         first_choice = response.choices[0]
         first_message = getattr(first_choice, "message", None)
@@ -1853,7 +1853,7 @@ def _process_tool_batch_results(
     tools_used = state.tools_used
     final_delivery_required = state.final_delivery_required
     retry_plain_text_tool_intent = state.retry_plain_text_tool_intent
-    seen_artifact_paths = {
+    seen_artifact_paths: set[Any] = {
         entry.get("path") for entry in state.artifact_manifest if isinstance(entry, dict)
     }
     seen_artifact_paths.discard(None)
@@ -1895,7 +1895,7 @@ def _process_tool_batch_results(
             tool_name,
         ):
             outcome.direct_results_collected.append(tool_response)
-            history_result = tool_result.direct_result.get("history_result")
+            history_result = (tool_result.direct_result or {}).get("history_result")
             if history_result is not None:
                 history_content = (
                     history_result
@@ -2039,7 +2039,7 @@ async def _run_tool_loop(helper, response, state: ToolLoopState):
                 "tool_calls": _tool_calls_payload(tool_calls),
             })
             uses_structured_tool_history = getattr(helper, "_uses_structured_tool_history", lambda _model: False)
-            add_assistant_tool_calls_to_history = getattr(helper, "_add_assistant_tool_calls_to_history", None)
+            add_assistant_tool_calls_to_history: Any = getattr(helper, "_add_assistant_tool_calls_to_history", None)
             structured_tool_history = (
                 uses_structured_tool_history(state.model_to_use)
                 and callable(add_assistant_tool_calls_to_history)

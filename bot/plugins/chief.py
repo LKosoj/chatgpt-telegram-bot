@@ -1,4 +1,4 @@
-from typing import Dict, List, Tuple, Optional
+from typing import Any, Dict, List, Tuple, Optional
 import os
 import json
 from jsonschema import validate, ValidationError
@@ -438,7 +438,7 @@ class ChiefPlugin(Plugin):
         }
 
         # Создаем базовые параметры для всех запросов
-        base_params = {
+        base_params: Dict[str, Any] = {
             'ingredients': [],  # Не предполагаем конкретные ингредиенты
             'max_time': 60,
             'dietary_restrictions': list(preferences.get('dietary_preferences', [])),

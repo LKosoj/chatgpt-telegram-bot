@@ -495,3 +495,9 @@ async def test_close_runs_bot_shutdown_and_clears_app_on_error():
     assert calls == ['app.shutdown', 'bot.shutdown']
     assert messenger._app is None
     await messenger.close()  # повторный вызов безопасен
+
+
+def test_waits_a_minute_for_telegram_reply():
+    app = adapter.TelegramMessenger({'token': TOKEN})._build()
+
+    assert app.bot.request.read_timeout == 60
