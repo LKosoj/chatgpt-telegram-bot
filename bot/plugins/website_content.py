@@ -22,7 +22,8 @@ class WebsiteContentPlugin(Plugin):
                 'name': 'website_content',
                 'description': (
                     'Fetch and clean the body text and title of a regular web page (article, blog, docs). '
-                    'Use only when you already have a specific URL to a text/HTML page.'
+                    'For a YouTube video URL returns the transcript text (no timestamps). '
+                    'Use only when you already have a specific URL to a text/HTML page or a YouTube video.'
                 ),
                 'parameters': {
                     'type': 'object',

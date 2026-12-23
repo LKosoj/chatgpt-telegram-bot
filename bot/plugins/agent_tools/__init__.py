@@ -102,19 +102,19 @@ SUBAGENT_DEFAULT_TOOL_ROUNDS = _int_env(
 )
 SUBAGENT_MAX_TOOL_RESULT_CHARS = _int_env(
     "SUBAGENT_MAX_TOOL_RESULT_CHARS",
-    24000,
+    120000,
     minimum=1000,
     maximum=200000,
 )
 SUBAGENT_MAX_RESULT_CHARS = _int_env(
     "SUBAGENT_MAX_RESULT_CHARS",
-    16000,
+    60000,
     minimum=1000,
     maximum=100000,
 )
 SUBAGENT_MAX_CONTEXT_TOKENS = _int_env(
     "SUBAGENT_MAX_CONTEXT_TOKENS",
-    128000,
+    256000,
     minimum=8000,
     maximum=1000000,
 )

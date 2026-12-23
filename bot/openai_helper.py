@@ -130,7 +130,7 @@ def default_max_tokens(model: str | None = None) -> int:
     if model == LLMGATEWAY_BIG_CONTEXT_MODEL:
         return 1_000_000
     if model == LLMGATEWAY_LIGHT_MODEL:
-        return 128_000
+        return 256_000
     if model == LLMGATEWAY_HIGH_MODEL:
         return 256_000
     return 200_000

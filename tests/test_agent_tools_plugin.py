@@ -3942,7 +3942,7 @@ async def test_subagent_truncates_final_result_text(tmp_path, monkeypatch):
 @pytest.mark.asyncio
 async def test_subagent_trims_oldest_tool_outputs_when_exceeding_context_budget(tmp_path, monkeypatch):
     agent_tools = importlib.import_module("bot.plugins.agent_tools")
-    assert agent_tools.SUBAGENT_MAX_CONTEXT_TOKENS == 128000
+    assert agent_tools.SUBAGENT_MAX_CONTEXT_TOKENS == 256000
     monkeypatch.setattr(agent_tools, "SUBAGENT_MAX_CONTEXT_TOKENS", 2500)
 
     class TwoRoundPluginManager(FakePluginManager):
