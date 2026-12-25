@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -894,21 +895,36 @@ class ProviderCallsMixin:
         stats = _TURN_STATS.get()
         budget = stats.get("goal_token_budget") if stats else None
         usage_context = _USAGE_CONTEXT.get()
-        budgeted = budget is not None and kind in {"main", "empty_retry", "chat_completion", "auto_chat_mode", "summary"} and not (usage_context and usage_context[1] == "plugin")
+        # субагент работает внутри вызова инструмента, но его расход входит в лимит цели
+        from_plugin = usage_context and usage_context[1] == "plugin" and usage_source != "subagent"
+        budgeted = budget is not None and kind in {"main", "empty_retry", "chat_completion", "auto_chat_mode", "summary"} and not from_plugin
         if budgeted:
+            goal_usage = stats["goal_token_usage"]
             encoding = encoding_for_model_or_default(kwargs.get("model") or "")
             input_tokens = self.count_tokens(kwargs.get("messages") or [], kwargs.get("model"))
             if kwargs.get("tools"):
                 input_tokens += len(encoding.encode(json.dumps(kwargs["tools"], ensure_ascii=False)))
-            remaining = budget - stats["goal_token_usage"].get("used", 0) - input_tokens
-            if remaining < 1:
-                raise GoalTokenBudgetExceeded("Goal token budget exhausted")
+            while (
+                remaining := budget - goal_usage.get("used", 0) - goal_usage.get("reserved", 0) - input_tokens
+            ) < 1:
+                if not goal_usage.get("reserved"):
+                    raise GoalTokenBudgetExceeded("Goal token budget exhausted")
+                # не хватает только из-за резерва параллельных запросов: ждём, пока один из них закончится
+                await goal_usage.setdefault("released", asyncio.Event()).wait()
             kwargs["max_tokens"] = min(kwargs.get("max_tokens") or remaining, remaining)
-        response = await self._timed_create_via_ai_provider(
-            kind=kind,
-            **usage_kwargs,
-            **kwargs,
-        )
+            # вход резервируется на время запроса, чтобы параллельные вызовы видели друг друга
+            goal_usage["reserved"] = goal_usage.get("reserved", 0) + input_tokens
+        try:
+            response = await self._timed_create_via_ai_provider(
+                kind=kind,
+                **usage_kwargs,
+                **kwargs,
+            )
+        finally:
+            if budgeted:
+                goal_usage["reserved"] -= input_tokens
+                if released := goal_usage.pop("released", None):
+                    released.set()
         if budgeted:
             _, _, total = _extract_usage_counts(getattr(response, "usage", None))
             if not isinstance(total, int) or isinstance(total, bool) or total <= 0:
@@ -916,5 +932,5 @@ class ProviderCallsMixin:
                 calls = getattr(response, "tool_calls", None) or ()
                 output += "".join(str(getattr(call, "name", "")) + str(getattr(call, "arguments", "")) for call in calls)
                 total = input_tokens + len(encoding.encode(output))
-            stats["goal_token_usage"]["used"] = stats["goal_token_usage"].get("used", 0) + total
+            goal_usage["used"] = goal_usage.get("used", 0) + total
         return response

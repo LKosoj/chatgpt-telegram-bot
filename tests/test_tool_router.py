@@ -1190,3 +1190,10 @@ async def test_openai_helper_injects_subagent_split_hint_without_mutating_histor
     # Persisted conversation history must remain untouched.
     assert hint_msg not in helper.conversations[chat_id]
     assert len(helper.conversations[chat_id]) == 2
+
+
+def test_memory_tasks_question_covers_things_worth_rechecking():
+    # Без этого при разговоре о ценах или поездке инструмент предложения задачи не подгрузится
+    instruction = TOOL_DOMAINS["memory_tasks"].instruction
+    for word in ("price", "deadline", "trip"):
+        assert word in instruction

@@ -4,12 +4,13 @@ import mimetypes
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from .. import net_safety
-from ..artifact_paths import is_deliverable
+from ..artifact_paths import OUTSIDE_REASON, is_deliverable
 from ..llm_gateway_client import extract_image_result
 from ..session_files import resolve_effective_session_id, session_file_path
 from ..utils import compute_scope_key
@@ -20,6 +21,15 @@ logger = logging.getLogger(__name__)
 _SHORT_ID_RE = re.compile(r"^[fF](\d+)$")
 _IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 _MAX_IMAGE_BYTES = 20 * 1024 * 1024
+# В адресе скачивания двоеточие токена может быть закодировано как %3A
+_BOT_TOKEN_RE = re.compile(r"\d+(?::|%3A)[\w-]{30,}", re.IGNORECASE)
+
+
+def _error_text(exc: Exception) -> str:
+    """Текст ошибки для модели и лога: в пути файла Bot API и в адресе скачивания есть токен бота."""
+    if isinstance(exc, OSError):
+        return type(exc).__name__
+    return f"{type(exc).__name__}: {_BOT_TOKEN_RE.sub('<token>', str(exc))}"
 
 
 def _read_bytes(path: str) -> bytes:
@@ -47,8 +57,9 @@ def _is_image_row(row: Dict[str, Any]) -> bool:
     # Картинка, отправленная файлом, записана как документ
     if row.get("kind") == "image":
         return True
-    mime_type = row.get("mime_type") or mimetypes.guess_type(row.get("file_name") or "")[0]
-    return mime_type in _IMAGE_MIME_TYPES
+    if row.get("mime_type") in _IMAGE_MIME_TYPES:
+        return True
+    return mimetypes.guess_type(row.get("file_name") or "")[0] in _IMAGE_MIME_TYPES
 
 
 class StableDiffusionPlugin(Plugin):
@@ -176,54 +187,65 @@ class StableDiffusionPlugin(Plugin):
             db = getattr(helper, "db", None)
             get_fn = getattr(db, "get_session_file_by_short_id_async", None)
             if not session_id or not callable(get_fn):
-                return None, None, "image/png", f"Error: Image {file_id} not found in this session."
+                return await self._fail(f"Image {file_id} not found in this session.", db, session_id)
 
             row = await get_fn(session_id, normalized)
             if not row:
-                available = await self._available_images_text(db, session_id)
-                return None, None, "image/png", f"Error: Image {file_id} not found in this session. {available}"
+                return await self._fail(f"Image {file_id} not found in this session.", db, session_id)
 
             short_id = row["short_id"]
             if not _is_image_row(row):
-                return (
-                    None,
-                    short_id,
-                    "image/png",
-                    f"Error: {short_id} is not an image (kind={row.get('kind')}).",
+                return await self._fail(
+                    f"{short_id} is not an image (kind={row.get('kind')}).", db, session_id
                 )
             mime_type = row.get("mime_type") or ""
+            # Документ принят по имени: тип из записи не годится, берём по содержимому
+            by_name = row.get("kind") != "image" and mime_type not in _IMAGE_MIME_TYPES
             local_path = row.get("local_path")
             if local_path and os.path.isfile(local_path):
-                image_bytes = await asyncio.to_thread(_read_bytes, local_path)
-                return image_bytes, short_id, mime_type or _detect_image_mime_type(image_bytes), None
+                try:
+                    image_bytes = await asyncio.to_thread(_read_bytes, local_path)
+                except OSError as exc:
+                    return await self._fail(
+                        f"Image {file_id} could not be read ({_error_text(exc)}).", db, session_id
+                    )
+            else:
+                tg_file_id = row.get("telegram_file_id")
+                if not tg_file_id:
+                    return await self._fail(f"Image {file_id} is not available for download.", db, session_id)
 
-            tg_file_id = row.get("telegram_file_id")
-            if not tg_file_id:
-                return None, short_id, mime_type or "image/png", f"Error: Image {file_id} is not available for download."
-
-            image_bytes = await helper.download_file_as_bytes(tg_file_id)
-            detected_mime = mime_type or _detect_image_mime_type(image_bytes)
-            try:
-                file_name = row.get("file_name") or f"{short_id.lower()}.png"
-                dest_path = session_file_path(
-                    session_id,
-                    short_id,
-                    file_name,
-                    storage_root=self._storage_root(helper),
-                )
-                await asyncio.to_thread(dest_path.write_bytes, image_bytes)
-                update_fn = getattr(db, "update_session_file_fields_async", None)
-                if callable(update_fn):
-                    await update_fn(
+                try:
+                    image_bytes = await helper.download_file_as_bytes(tg_file_id)
+                except Exception as exc:
+                    logger.warning("Failed to download image %s: %s", short_id, _error_text(exc))
+                    return await self._fail(
+                        f"Image {file_id} could not be downloaded ({_error_text(exc)}).", db, session_id
+                    )
+                try:
+                    file_name = row.get("file_name") or f"{short_id.lower()}.png"
+                    dest_path = session_file_path(
                         session_id,
                         short_id,
-                        local_path=str(dest_path),
-                        size_bytes=len(image_bytes),
+                        file_name,
+                        storage_root=self._storage_root(helper),
                     )
-            except Exception as cache_exc:
-                logger.warning("Failed to cache re-downloaded image %s: %s", short_id, cache_exc)
+                    await asyncio.to_thread(dest_path.write_bytes, image_bytes)
+                    update_fn = getattr(db, "update_session_file_fields_async", None)
+                    if callable(update_fn):
+                        await update_fn(
+                            session_id,
+                            short_id,
+                            local_path=str(dest_path),
+                            size_bytes=len(image_bytes),
+                        )
+                except Exception as cache_exc:
+                    logger.warning("Failed to cache re-downloaded image %s: %s", short_id, cache_exc)
 
-            return image_bytes, short_id, detected_mime, None
+            if by_name:
+                mime_type = _known_image_mime_type(image_bytes)
+                if mime_type is None:
+                    return await self._fail(f"{short_id} is not a PNG, JPEG, GIF or WebP image.", db, session_id)
+            return image_bytes, short_id, mime_type or _detect_image_mime_type(image_bytes), None
 
         # В file_id Telegram не бывает «/» и точки, значит это путь или имя файла
         if "/" in file_id or "." in file_id:
@@ -232,38 +254,51 @@ class StableDiffusionPlugin(Plugin):
         try:
             image_bytes = await helper.download_file_as_bytes(file_id)
         except Exception as exc:
-            logger.warning("Failed to download image by file_id: %s", exc)
-            available = await self._available_images_text(getattr(helper, "db", None), session_id)
-            return None, None, "image/png", f"Error: Image '{file_id}' could not be downloaded ({exc}). {available}"
+            logger.warning("Failed to download image by file_id: %s", _error_text(exc))
+            return await self._fail(
+                f"Image '{file_id}' could not be downloaded ({_error_text(exc)}).", getattr(helper, "db", None), session_id
+            )
         return image_bytes, None, _detect_image_mime_type(image_bytes), None
 
     @staticmethod
     async def _available_images_text(db, session_id: Optional[str]) -> str:
-        rows = await db.list_session_files_async(session_id, limit=15) if session_id and db else []
-        images = [f"{row['short_id']} ({row.get('file_name') or 'image'})" for row in rows if _is_image_row(row)]
+        rows = await db.list_session_files_async(session_id, limit=sys.maxsize) if session_id and db else []
+        images = [f"{row['short_id']} ({row.get('file_name') or 'image'})" for row in rows if _is_image_row(row)][-15:]
         return f"Available images: {', '.join(images)}." if images else "There are no images in this session."
+
+    async def _fail(self, reason: str, db, session_id: Optional[str]) -> Tuple[None, None, str, str]:
+        available = await self._available_images_text(db, session_id)
+        return None, None, "image/png", f"Error: {reason} {available}"
 
     async def _read_image_path(
         self, helper, file_path: str, session_id: Optional[str], scope: str
     ) -> Tuple[Optional[bytes], Optional[str], str, Optional[str]]:
-        def failed(reason: str):
-            return None, None, "image/png", f"Error: {reason}"
+        async def failed(reason: str):
+            return await self._fail(reason, getattr(helper, "db", None), session_id)
 
-        # Те же границы, что при отправке файла пользователю
+        if "\0" in file_path:
+            return await failed("Image path contains a null byte.")
+        real_path = os.path.realpath(os.path.expanduser(file_path))
+        # Те же границы, что при отправке файла пользователю, плюс рабочий каталог бота
         allowed, reason = is_deliverable(
-            file_path, scope=scope, storage_root=self._storage_root(helper), session_id=session_id
+            real_path, scope=scope, storage_root=self._storage_root(helper), session_id=session_id
         )
-        if not allowed:
-            return failed(f"Image path '{file_path}' is not allowed ({reason}).")
-        if not os.path.isfile(file_path):
-            available = await self._available_images_text(getattr(helper, "db", None), session_id)
-            return failed(f"Image file '{file_path}' does not exist. {available}")
-        if os.path.getsize(file_path) > _MAX_IMAGE_BYTES:
-            return failed(f"Image file '{file_path}' is larger than {_MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
-        image_bytes = await asyncio.to_thread(_read_bytes, file_path)
+        if not allowed and not (reason == OUTSIDE_REASON and Path(real_path).is_relative_to(Path.cwd().resolve())):
+            return await failed(
+                f"Image path '{file_path}' is not allowed ({reason}). Pass an image number like 'F1' "
+                "or a path inside the bot working directory or /tmp."
+            )
+        if not os.path.isfile(real_path):
+            return await failed(f"Image file '{file_path}' does not exist.")
+        try:
+            if os.path.getsize(real_path) > _MAX_IMAGE_BYTES:
+                return await failed(f"Image file '{file_path}' is larger than {_MAX_IMAGE_BYTES // (1024 * 1024)} MB.")
+            image_bytes = await asyncio.to_thread(_read_bytes, real_path)
+        except OSError as exc:
+            return await failed(f"Image file '{file_path}' could not be read ({_error_text(exc)}).")
         mime_type = _known_image_mime_type(image_bytes)
         if mime_type is None:
-            return failed(f"File '{file_path}' is not a PNG, JPEG, GIF or WebP image.")
+            return await failed(f"File '{file_path}' is not a PNG, JPEG, GIF or WebP image.")
         return image_bytes, None, mime_type, None
 
     @staticmethod
@@ -500,4 +535,6 @@ class StableDiffusionPlugin(Plugin):
 
         except Exception as e:
             logger.error("LLMGateway image error: %s", e, exc_info=True)
+            if function_name == "inspect_image":
+                return {"error": f"Error: could not inspect image ({_error_text(e)})"}
             return {"error": self.t("image_fail")}

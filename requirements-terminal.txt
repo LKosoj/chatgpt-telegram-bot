@@ -1,0 +1,22 @@
+# Библиотеки отдельного Python-окружения терминала (TERMINAL_VENV), не бота.
+# Создать окружение: sh scripts/setup-terminal-venv.sh
+pandas>=3.0,<4
+numpy>=2.0,<3
+openpyxl
+XlsxWriter
+xlrd
+tabulate
+python-docx
+python-pptx
+defusedxml
+pypdf>=6.0
+pdfplumber
+reportlab
+# нужен системный poppler-utils
+pdf2image
+Pillow>=12.3
+matplotlib>=3.9,<4
+beautifulsoup4>=4.12.2
+lxml>=6.1.3
+html2text
+requests

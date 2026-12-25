@@ -103,7 +103,7 @@ TOOL_DOMAINS: dict[str, ToolDomain] = {
     ),
     "memory_tasks": ToolDomain(
         id="memory_tasks",
-        description="Reminders, scheduled cron jobs, long-term memory recall",
+        description="Reminders, scheduled cron jobs (including offering one), long-term memory recall",
         plugins=(
             "reminders",
             "agent_cron",
@@ -111,7 +111,9 @@ TOOL_DOMAINS: dict[str, ToolDomain] = {
         ),
         instruction=(
             "Does the user request need setting/listing reminders, "
-            "creating recurring scheduled jobs, or explicitly recalling stored long-term memories?"
+            "creating recurring scheduled jobs, or explicitly recalling stored long-term memories, "
+            "or is the user following something worth re-checking later "
+            "(a changing price or rate, a deadline, an upcoming trip)?"
         ),
     ),
     "lifestyle": ToolDomain(

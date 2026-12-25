@@ -78,6 +78,7 @@ async def test_repeated_summary_merges_previous_summary_and_bounds_result():
     helper = _make_helper()
     helper.config['summary_min_messages_between_runs'] = 0
     helper.config['summary_deterministic_max_chars'] = 100
+    helper.config['summary_max_tokens'] = 25  # ~4 символа на токен: тот же предел 100
     helper.conversations[1] = [
         {"role": "system", "content": "instructions"},
         {"role": "system", "content": "[prior_summary]: earlier facts"},

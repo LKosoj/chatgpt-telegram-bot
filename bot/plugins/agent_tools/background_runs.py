@@ -50,6 +50,7 @@ class _BackgroundRunsMixin:
 
     # Предоставляют класс плагина и другие его части:
     _background_job_tasks: Any
+    _cancel_subagent_groups: Any
     background_jobs: Any
     _contract_validation_error: Any
     _goal_run_tasks: Any
@@ -1061,6 +1062,7 @@ class _BackgroundRunsMixin:
             preview = self._background_result_preview(response)
             current = await self.db_handle.fetch_one("SELECT cancel_requested FROM agent_goal_runs WHERE run_id = ?", (run_id,))
             if current and int(current.get("cancel_requested") or 0):
+                self._cancel_subagent_groups(origin_request_id=f"goal_{run_id}")
                 await self._finish_goal_run(
                     run_id, "cancelled", tokens_used=total_tokens, result_preview=preview, final_result=response,
                 )
@@ -1103,6 +1105,7 @@ class _BackgroundRunsMixin:
         except GoalTokenBudgetExceeded as exc:
             await self._finish_goal_run(run_id, "budget_exhausted", tokens_used=request_context.token_usage.get("used", 0) if request_context else 0, error=str(exc))
         except asyncio.CancelledError:
+            self._cancel_subagent_groups(origin_request_id=f"goal_{run_id}")
             await self._finish_goal_run(
                 run_id, "cancelled", tokens_used=request_context.token_usage.get("used", total_tokens) if request_context else total_tokens, result_preview=preview, final_result=response,
             )

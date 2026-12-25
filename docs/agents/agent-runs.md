@@ -39,6 +39,40 @@ follow the same shape. This is not a mandate to refactor existing ones.
   (`bot/plugins/agent_cron.py`), `_run_background_job` and `_run_goal_run`
   (`bot/plugins/agent_tools/background_runs.py`).
 
+## Subagents
+
+- One `run_subagents` call is one group (`bot/plugins/agent_tools/subagent_groups.py::SubagentGroup`).
+  `bot/plugins/agent_tools/subagent_groups.py::_SubagentGroupsMixin._run_group_member` takes a group slot
+  (`SUBAGENT_GROUP_PARALLELISM`) and a plugin-wide slot (`SUBAGENT_GLOBAL_PARALLELISM`). The side task
+  (`bot/plugins/agent_tools/subagents.py::_SubagentsMixin.contribute_prompt_fragment`) skips the queue: a
+  person is waiting for it.
+- The group budget reserves the input of every request in flight
+  (`bot/plugins/agent_tools/subagent_groups.py::SubagentGroup.reserve`). Calls with `usage_source="subagent"`
+  count towards the goal token budget although they run inside a plugin tool call
+  (`bot/llm/provider_calls.py::ProviderCallsMixin`).
+- Cancelling a goal run stops the groups it started
+  (`bot/plugins/agent_tools/subagent_groups.py::_SubagentGroupsMixin._cancel_subagent_groups`).
+- A background group sends one notice after the parent turn ends
+  (`bot/plugins/agent_tools/subagent_groups.py::_SubagentGroupsMixin._send_group_notice`). Goal, cron and
+  background runs send their own result, so their groups send none.
+- Memory (`bot/plugins/agent_tools/subagent_registry.py::SubagentRegistry`) holds live runs, SQLite holds a
+  copy (`bot/plugins/agent_tools/subagent_store.py::SubagentStore`): tables `agent_subagent_groups` and
+  `agent_subagent_runs`. Stored runs are deleted 2 days after finishing when read, 7 days otherwise; a session
+  reset deletes them at once. On startup and shutdown unfinished runs become `interrupted`.
+- `executed_checks` come from tool arguments and responses, never from the model's text
+  (`bot/plugins/agent_tools/subagent_evidence.py::CheckLog`). `success: null` means the exit code does not
+  tell the outcome.
+- `manage_subagents` `action=resume` (`bot/plugins/agent_tools/subagent_resume.py::_SubagentResumeMixin`) reuses
+  the run's history and `run_id`. Its tools are the first run's set narrowed by the parent's current
+  permissions, and calls left without a result are reported to the subagent as possibly executed.
+
+## Scheduled task suggestions
+
+`suggest_cron_job` (`bot/plugins/agent_cron.py::AgentCronPlugin._suggest_job`) only sends a card; the job is
+created by the owner's button press (`bot/plugins/agent_cron.py::AgentCronPlugin._handle_suggestion_button`).
+One card per chat can be open (for 24 hours), a declined or ignored suggestion is not repeated for 30 days,
+a refusal pauses new ones for 24 hours, and scheduled or background runs cannot suggest.
+
 ## Steering
 
 A message that arrives while the bot is still answering is queued (`_enqueue_steering_message`,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -48,6 +49,15 @@ CRON_UI_PRESETS = (
 )
 CRON_UI_PENDING_TTL_SECONDS = 600
 CRON_UI_MAX_PENDING = 256
+
+# Карточка без ответа перестаёт быть открытой через TTL, чтобы не блокировать новые предложения
+SUGGESTION_TTL = timedelta(hours=24)
+# Отклонённое или оставленное без ответа предложение не повторяется это время
+SUGGESTION_REPEAT_AFTER = timedelta(days=30)
+# После явного отказа пауза на любые предложения: модель могла лишь перефразировать то же самое
+SUGGESTION_PAUSE_AFTER_DECLINE = timedelta(hours=24)
+SUGGESTION_PROMPT_MAX_CHARS = 1000
+SUGGESTION_REASON_MAX_CHARS = 300
 
 
 class AgentCronPlugin(Plugin):
@@ -143,10 +153,37 @@ class AgentCronPlugin(Plugin):
             CREATE INDEX IF NOT EXISTS idx_agent_cron_jobs_scope
                 ON agent_cron_jobs(scope)
             ''',
+            '''
+            CREATE TABLE IF NOT EXISTS agent_cron_suggestions (
+                id TEXT PRIMARY KEY,
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                schedule TEXT NOT NULL,
+                prompt TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                reply_to_message_id INTEGER,
+                created_at TEXT NOT NULL,
+                decided_at TEXT
+            )
+            ''',
+            '''
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_cron_suggestions_open
+                ON agent_cron_suggestions(chat_id) WHERE status = 'pending'
+            ''',
+            '''
+            CREATE TABLE IF NOT EXISTS agent_cron_suggestion_optout (
+                user_id INTEGER PRIMARY KEY
+            )
+            ''',
         ]
 
+    @staticmethod
+    def _suggestions_enabled() -> bool:
+        return os.environ.get("AGENT_CRON_SUGGESTIONS_ENABLED", "true").strip().lower() == "true"
+
     def get_spec(self) -> List[Dict]:
-        return [{
+        specs = [{
             "name": "create_cron_job",
             "description": (
                 "Schedule an agent task for this Telegram chat. Use only when the user explicitly "
@@ -161,8 +198,35 @@ class AgentCronPlugin(Plugin):
                 "required": ["schedule", "prompt"],
             },
         }]
+        if self._suggestions_enabled():
+            specs.append({
+                "name": "suggest_cron_job",
+                "description": (
+                    "Offer the user a scheduled agent task: shows a card with buttons, nothing is scheduled "
+                    "until the user confirms. Use when the conversation is about something that changes or has "
+                    "a date (price, rate, deadline, trip) and a later or repeated check would clearly help, but "
+                    "the user has not asked for it. Do not use for one-off questions or small talk, or when the "
+                    "user explicitly asks to schedule (use create_cron_job). Call at most once per answer, then "
+                    "continue the normal answer."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "schedule": {"type": "string", "description": (
+                            "One of: in 10 minutes, every 6 hours, daily at 09:00, weekly mon 09:00, "
+                            "tomorrow 09:00, 2026-01-31 09:00."
+                        )},
+                        "prompt": {"type": "string", "description": "Self-contained task text in the user's language."},
+                        "reason": {"type": "string", "description": "One sentence shown to the user: why this check helps."},
+                    },
+                    "required": ["schedule", "prompt", "reason"],
+                },
+            })
+        return specs
 
     async def execute(self, function_name: str, helper, **kwargs) -> Dict:
+        if function_name == "suggest_cron_job":
+            return await self._suggest_job(helper, **kwargs)
         if function_name != "create_cron_job":
             return {"error": f"Unknown agent cron function: {function_name}"}
         schedule = str(kwargs.get("schedule") or "").strip()
@@ -215,6 +279,218 @@ class AgentCronPlugin(Plugin):
             message_thread_id=message_thread_id,
         )
         return {"direct_result": {"kind": "text", "format": "markdown", "value": self._format_created(job)}}
+
+    @staticmethod
+    def _suggestion_fingerprint(parsed: Dict[str, Any], prompt: str) -> str:
+        """Отпечаток по разобранному расписанию: «daily at 9» и «ежедневно в 09:00» совпадают."""
+        kind = parsed.get("schedule_type")
+        if kind == "once":
+            when: tuple = (str(parsed.get("next_run_at"))[:16],)
+        elif kind == "interval":
+            when = (parsed.get("interval_seconds"),)
+        else:
+            when = (parsed.get("hour"), parsed.get("minute"), parsed.get("weekday"))
+        words = " ".join(re.sub(r"[^\w\s]", " ", prompt.casefold()).split())
+        return hashlib.sha256(repr((kind, when, words)).encode("utf-8")).hexdigest()
+
+    async def _suggest_job(self, helper, **kwargs) -> Dict:
+        """Только показывает карточку: задачу создаёт нажатие владельца (_handle_suggestion_button)."""
+        def refuse(reason: str) -> Dict:
+            return {"success": False, "error": reason}
+
+        if not self._suggestions_enabled():
+            return refuse("Scheduled task suggestions are turned off on this bot.")
+        if self.db_handle is None:
+            return refuse("Database is not available, a suggestion cannot be stored.")
+        request_context = kwargs.get("request_context")
+        if request_context is None:
+            return refuse("No request context: a suggestion needs a live user conversation.")
+        if request_context.autonomous or request_context.background:
+            return refuse("Suggestions are not allowed from scheduled or background runs.")
+        bot = getattr(helper, "bot", None)
+        if bot is None:
+            return refuse("Messenger is not connected, the card cannot be sent.")
+
+        schedule = str(kwargs.get("schedule") or "").strip()
+        prompt = str(kwargs.get("prompt") or "").strip()
+        reason = str(kwargs.get("reason") or "").strip()
+        if not prompt or not reason:
+            return refuse("prompt and reason must not be empty.")
+        if len(prompt) > SUGGESTION_PROMPT_MAX_CHARS or len(reason) > SUGGESTION_REASON_MAX_CHARS:
+            return refuse(
+                f"Too long: prompt up to {SUGGESTION_PROMPT_MAX_CHARS} characters, "
+                f"reason up to {SUGGESTION_REASON_MAX_CHARS}."
+            )
+        parsed = self._parse_creation_schedule(schedule)
+        if parsed and parsed.get("schedule_type") == "once":
+            # «tomorrow 9» и «in 2 hours» считались бы от нажатия, поэтому храним точное время
+            schedule = str(parsed["next_run_at"])[:16].replace("T", " ")
+            parsed = self._parse_creation_schedule(schedule)
+        if not parsed:
+            return refuse("Schedule is not recognized or is in the past.")
+
+        chat_id, user_id = int(request_context.chat_id), int(request_context.user_id)
+        now = datetime.now()
+        now_iso = now.isoformat(timespec="seconds")
+        repeat_cutoff = (now - SUGGESTION_REPEAT_AFTER).isoformat(timespec="seconds")
+        await self.db_handle.execute(
+            "UPDATE agent_cron_suggestions SET status = 'expired' "
+            "WHERE chat_id = ? AND status = 'pending' AND created_at <= ?",
+            (chat_id, (now - SUGGESTION_TTL).isoformat(timespec="seconds")),
+        )
+        await self.db_handle.execute(
+            "DELETE FROM agent_cron_suggestions WHERE chat_id = ? AND COALESCE(decided_at, created_at) <= ?",
+            (chat_id, repeat_cutoff),
+        )
+        if await self.db_handle.fetch_one(
+            "SELECT 1 FROM agent_cron_suggestion_optout WHERE user_id = ?", (user_id,)
+        ):
+            return refuse("The user turned task suggestions off. Do not suggest again.")
+
+        fingerprint = self._suggestion_fingerprint(parsed, prompt)
+        for job in await self._list_jobs(chat_id, user_id):
+            if not self._is_completed_once(job) and self._suggestion_fingerprint(job, job["prompt"]) == fingerprint:
+                return refuse("The same task is already scheduled.")
+        if await self.db_handle.fetch_one(
+            "SELECT 1 FROM agent_cron_suggestions WHERE chat_id = ? AND user_id = ? AND fingerprint = ? "
+            "AND status IN ('declined', 'expired') AND COALESCE(decided_at, created_at) > ?",
+            (chat_id, user_id, fingerprint, repeat_cutoff),
+        ):
+            return refuse("The user declined or ignored this suggestion recently. Do not repeat it.")
+        if await self.db_handle.fetch_one(
+            "SELECT 1 FROM agent_cron_suggestions WHERE chat_id = ? AND user_id = ? "
+            "AND status = 'declined' AND decided_at > ?",
+            (chat_id, user_id, (now - SUGGESTION_PAUSE_AFTER_DECLINE).isoformat(timespec="seconds")),
+        ):
+            return refuse("The user declined a suggestion recently. Do not suggest anything for now.")
+
+        suggestion_id = uuid.uuid4().hex[:12]
+        try:
+            # Уникальный индекс по открытым держит «одно на чат» и при параллельных вызовах
+            inserted = await self.db_handle.fetch_one(
+                "INSERT INTO agent_cron_suggestions (id, chat_id, user_id, schedule, prompt, fingerprint, "
+                "reply_to_message_id, created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING RETURNING id",
+                (suggestion_id, chat_id, user_id, schedule, prompt, fingerprint, request_context.message_id, now_iso),
+            )
+            if inserted is None:
+                return refuse("Another suggestion in this chat is still waiting for an answer.")
+
+            text = self._t(
+                "cron_suggest_card",
+                "💡 Suggested scheduled task\n{reason}\n\nSchedule: {schedule}\nFirst run: {next_run}\n\nTask:\n{prompt}",
+                reason=reason,
+                schedule=schedule,
+                next_run=self._format_next_run(parsed.get("next_run_at"), self.get_bot_language()),
+                prompt=prompt,
+            )
+            buttons = [
+                Button(self._t(key, fallback), callback_data=f"cron_ui:sg:{code}:{suggestion_id}")
+                for code, key, fallback in (
+                    ("y", "cron_suggest_btn_create", "✅ Create"),
+                    ("n", "cron_suggest_btn_decline", "✖️ No thanks"),
+                    ("x", "cron_suggest_btn_never", "🔕 Stop suggesting"),
+                )
+            ]
+            # Без parse_mode: текст модели показывается как есть, экранировать нечего
+            await bot.send_message(
+                chat_id=chat_id,
+                text=text,
+                reply_markup=Keyboard([buttons[:2], buttons[2:]]),
+                reply_to_message_id=request_context.message_id,
+            )
+        except BaseException:
+            # Карточки нет (ошибка или отмена, в том числе во время записи) — открытого предложения тоже
+            await self.db_handle.execute("DELETE FROM agent_cron_suggestions WHERE id = ?", (suggestion_id,))
+            raise
+        return {
+            "success": True,
+            "status": "awaiting_user_decision",
+            "message": "Card shown, nothing is scheduled yet. Continue your answer and do not repeat the card.",
+        }
+
+    async def _mute_suggestions(self, user_id: int) -> None:
+        await self.db_handle.execute(
+            "INSERT OR IGNORE INTO agent_cron_suggestion_optout (user_id) VALUES (?)", (user_id,)
+        )
+        await self.db_handle.execute(
+            "UPDATE agent_cron_suggestions SET status = 'declined', decided_at = ? "
+            "WHERE user_id = ? AND status = 'pending'",
+            (datetime.now().isoformat(timespec="seconds"), user_id),
+        )
+
+    async def _handle_suggestion_button(self, update: Update, query, chat_id: int, user_id: int) -> None:
+        async def answer(text: str | None = None) -> None:
+            try:
+                await query.answer(text, show_alert=bool(text))
+            except MessengerError:
+                pass
+
+        closed = self._t("cron_suggest_closed", "This suggestion is no longer active.")
+        action, _, suggestion_id = str(query.data)[len("cron_ui:sg:"):].partition(":")
+        if self.db_handle is None or action not in {"y", "n", "x"}:
+            await answer(closed)
+            return
+        row = await self.db_handle.fetch_one(
+            "SELECT * FROM agent_cron_suggestions WHERE id = ? AND chat_id = ?", (suggestion_id, chat_id)
+        )
+        if not row:
+            await answer(closed)
+            return
+        # Владелец проверяется по базе: карточка может отвечать не на его сообщение
+        if int(row["user_id"]) != user_id:
+            await answer(self._t("cron_ui_unauthorized", "You cannot manage another user's cron jobs."))
+            return
+
+        if action == "x":
+            await self._mute_suggestions(user_id)
+            await answer()
+            await self._safe_edit_message_text(query, self._t(
+                "cron_suggest_muted", "Task suggestions are off. Turn them back on: /cron suggestions on",
+            ))
+            return
+
+        now = datetime.now()
+        now_iso = now.isoformat(timespec="seconds")
+        claim = (
+            "UPDATE agent_cron_suggestions SET status = ?, decided_at = ? "
+            "WHERE id = ? AND status = 'pending' AND created_at > ? RETURNING *"
+        )
+        claim_args = (now_iso, suggestion_id, (now - SUGGESTION_TTL).isoformat(timespec="seconds"))
+
+        if action == "n":
+            if not await self.db_handle.fetch_one(claim, ("declined", *claim_args)):
+                await answer(closed)
+                return
+            await answer()
+            await self._safe_edit_message_text(query, self._t("cron_suggest_declined", "OK, not scheduled."))
+            return
+
+        parsed = self._parse_creation_schedule(row["schedule"])
+        job = None
+        # Принятие и создание задачи вместе: повторное нажатие ничего не найдёт, сбой вставки вернёт pending
+        async with self.db_handle.transaction() as tx:
+            claimed = await tx.fetch_one(claim, ("accepted" if parsed else "expired", *claim_args))
+            if claimed and parsed:
+                job = await self._create_job(
+                    chat_id=chat_id,
+                    user_id=user_id,
+                    schedule=claimed["schedule"],
+                    prompt=claimed["prompt"],
+                    parsed=parsed,
+                    reply_to_message_id=claimed["reply_to_message_id"],
+                    message_thread_id=get_thread_id(update),
+                    db=tx,
+                )
+        if not claimed:
+            await answer(closed)
+            return
+        await answer()
+        if job is None:
+            await self._safe_edit_message_text(query, self._t(
+                "cron_suggest_time_passed", "The suggested time has already passed, nothing was scheduled.",
+            ))
+            return
+        await self._safe_edit_message_text(query, self._format_created(job), parse_mode="Markdown")
 
     def get_commands(self) -> List[Dict]:
         return [
@@ -363,6 +639,25 @@ class AgentCronPlugin(Plugin):
             await message.reply_text(self._format_created(job), parse_mode="Markdown")
             return
 
+        if action == "suggestions" and rest.strip() in {"on", "off"}:
+            if rest.strip() == "off":
+                await self._mute_suggestions(user_id)
+                await message.reply_text(self._t(
+                    "cron_suggest_muted", "Task suggestions are off. Turn them back on: /cron suggestions on",
+                ))
+            else:
+                await self.db_handle.execute(
+                    "DELETE FROM agent_cron_suggestion_optout WHERE user_id = ?", (user_id,)
+                )
+                # Человек сам просит предложения: пауза после отказов снимается, запрет повтора остаётся
+                await self.db_handle.execute(
+                    "UPDATE agent_cron_suggestions SET status = 'expired' "
+                    "WHERE user_id = ? AND status = 'declined'",
+                    (user_id,),
+                )
+                await message.reply_text(self._t("cron_suggest_enabled", "Task suggestions are on."))
+            return
+
         if action in {"pause", "resume", "remove", "run"}:
             await self._handle_job_action(action, rest.strip(), chat_id, user_id, context.bot, message)
             return
@@ -433,6 +728,9 @@ class AgentCronPlugin(Plugin):
             return None
         chat_id = int(message.chat_id)
         user_id = int(user.id)
+        if str(query.data or "").startswith("cron_ui:sg:"):
+            await self._handle_suggestion_button(update, query, chat_id, user_id)
+            return None
         if not self._is_callback_owner(query, user_id):
             try:
                 await query.answer(
@@ -990,6 +1288,7 @@ class AgentCronPlugin(Plugin):
         parsed: Dict[str, Any],
         reply_to_message_id: int | None = None,
         message_thread_id: int | None = None,
+        db: Any = None,
     ) -> Dict[str, Any]:
         scope = compute_scope_key(chat_id=chat_id, user_id=user_id)
         job_id = time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
@@ -1007,7 +1306,7 @@ class AgentCronPlugin(Plugin):
             "message_thread_id": message_thread_id,
             **parsed,
         }
-        await self.db_handle.execute(
+        await (db or self.db_handle).execute(
             '''INSERT INTO agent_cron_jobs (
                 id, scope, chat_id, user_id, schedule, prompt, schedule_type, next_run_at,
                 interval_seconds, hour, minute, weekday, status, paused, reply_to_message_id,

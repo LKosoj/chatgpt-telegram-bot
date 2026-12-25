@@ -22,6 +22,7 @@ from bot.plugins.agent_tools import (
     MANAGE_SUBAGENT_WAIT_MIN_SECONDS,
     _SUBAGENT_STATUS_MARKER,
 )
+from bot.plugins.db_handle import DbHandle
 from bot.plugins.hooks import (
     BeforeChatRequestPayload,
     SessionBeforeDeletePayload,
@@ -60,6 +61,7 @@ def test_manage_subagents_spec_and_dangerous_tools(tmp_path):
         "result",
         "wait",
         "cancel",
+        "resume",
     ]
     assert props["run_id"]["type"] == "string"
     assert props["text"]["type"] == "string"
@@ -895,3 +897,121 @@ async def test_end_to_end_background_subagent_public_api_lifecycle(tmp_path):
     finally:
         allow_round2_finish.set()
         await plugin.close_async()
+
+
+def _make_persistent_plugin(tmp_path, db):
+    helper = SimpleNamespace(resolve_allowed_plugins=AsyncMock(return_value=["All"]), config={}, db=db)
+    plugin = AgentToolsPlugin()
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(db))
+    return plugin, helper
+
+
+async def _manage(plugin, helper, *, chat_id=10, **kwargs):
+    return await plugin.execute(
+        "manage_subagents",
+        helper,
+        request_context=RequestContext(chat_id=chat_id, user_id=42, session_id="s1", request_id="r"),
+        **kwargs,
+    )
+
+
+@pytest.mark.asyncio
+async def test_results_survive_restart_and_stay_scoped(tmp_path, agent_db):
+    first, helper = _make_persistent_plugin(tmp_path, agent_db)
+    scope = compute_session_scope_key(10, 42, "s1")
+    registry = first._subagent_registry
+    done = registry.create_run(subagent_id="d", role="worker", task="t", scope=scope, background=True)
+    registry.mark_finished(done.run_id, status="completed", result="answer",
+                           executed_checks=[{"tool": "a"}])
+    live = registry.create_run(subagent_id="l", role="worker", task="t", scope=scope, background=True)
+    await registry.store.flush()
+
+    second, helper = _make_persistent_plugin(tmp_path, agent_db)
+    summary = await second.on_before_chat_request(
+        [{"role": "user", "content": "hi"}],
+        BeforeChatRequestPayload(chat_id=10, user_id=42, session_id="s1", request_id="r"),
+    )
+    assert any("interrupted" in str(m.get("content")) for m in summary)
+
+    listed = await _manage(second, helper, action="list", include_finished=True)
+    assert [(r["run_id"], r["status"]) for r in listed["runs"]] == [
+        (done.run_id, "completed"), (live.run_id, "interrupted"),
+    ]
+    assert "executed_checks" not in listed["runs"][0]
+    assert listed["unread_finished_count"] == 2
+    for action in ("status", "wait", "result"):
+        response = await _manage(second, helper, action=action, run_id=done.run_id)
+        assert response["run"]["executed_checks"] == [{"tool": "a"}]
+    assert response["result"] == "answer"
+    assert response["executed_checks"] == [{"tool": "a"}]
+
+    for action in ("status", "wait", "result", "cancel"):
+        foreign = await _manage(second, helper, chat_id=20, action=action, run_id=done.run_id)
+        assert foreign["success"] is False and "not found" in foreign["error"]
+    assert (await _manage(second, helper, chat_id=20, action="list", include_finished=True))["runs"] == []
+    await second._subagent_registry.store.flush()
+
+    third, helper = _make_persistent_plugin(tmp_path, agent_db)
+    listed = await _manage(third, helper, action="list", include_finished=True)
+    assert {r["run_id"]: r["unacknowledged"] for r in listed["runs"]} == {
+        done.run_id: False, live.run_id: True,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hook", ["reset", "delete"])
+async def test_session_cleanup_removes_stored_runs(tmp_path, agent_db, hook):
+    first, _ = _make_persistent_plugin(tmp_path, agent_db)
+    scope = compute_session_scope_key(10, 42, "s1")
+    run = first._subagent_registry.create_run(subagent_id="d", role="w", task="t", scope=scope)
+    first._subagent_registry.mark_finished(run.run_id, status="completed")
+    await first._subagent_registry.store.flush()
+
+    # После перезапуска в памяти пусто, чистить нужно и базу
+    second, helper = _make_persistent_plugin(tmp_path, agent_db)
+    if hook == "reset":
+        await second.on_session_reset(SessionResetPayload(
+            chat_id=10, user_id=42, session_id="s1", reason="new_session", terminal_only=False,
+        ))
+    else:
+        await second.on_session_before_delete(SessionBeforeDeletePayload(
+            chat_id=10, user_id=42, session_id="s1", messages=[], is_deletion=True,
+        ))
+    assert (await _manage(second, helper, action="list", include_finished=True))["runs"] == []
+
+
+@pytest.mark.asyncio
+async def test_close_async_stores_interrupted_with_late_checks(tmp_path, agent_db):
+    plugin, _ = _make_persistent_plugin(tmp_path, agent_db)
+    registry = plugin._subagent_registry
+    run = registry.create_run(subagent_id="l", role="w", task="t", scope="sc", background=True)
+
+    async def worker():
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            registry.mark_finished(run.run_id, status="cancelled", executed_checks=[{"tool": "a"}])
+            raise
+
+    task = asyncio.create_task(worker())
+    registry.attach_task(run.run_id, task)
+    await asyncio.sleep(0)
+    await plugin.close_async()
+
+    with agent_db.get_connection() as conn:
+        row = conn.execute("SELECT status, unacknowledged, executed_checks FROM agent_subagent_runs").fetchone()
+    assert (row["status"], row["unacknowledged"]) == ("interrupted", 1)
+    assert json.loads(row["executed_checks"]) == [{"tool": "a"}]
+
+
+@pytest.mark.asyncio
+async def test_repeated_initialize_keeps_live_runs(tmp_path, agent_db):
+    plugin, helper = _make_persistent_plugin(tmp_path, agent_db)
+    run = plugin._subagent_registry.create_run(subagent_id="l", role="w", task="t", scope="sc")
+    await plugin._subagent_registry.store.flush()
+
+    plugin.initialize(openai=helper, storage_root=str(tmp_path), db=DbHandle(agent_db))
+
+    assert run.status == "running"
+    row = await plugin._subagent_registry.store.fetch_run(run.run_id, "sc")
+    assert row["status"] == "running"

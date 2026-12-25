@@ -76,6 +76,7 @@ class MediaVisionMixin:
     _provider: Any
     _raise_provider_rate_limit_or_bad_request: Any
     _record_run_end: Any
+    _schedule_background_summary: Any
     _summarize_and_trim: Any
     _tool_routing_store: Any
 
@@ -340,6 +341,8 @@ class MediaVisionMixin:
             context_window = self._context_window(vision_model)
             exceeded_max_tokens = token_count + self.config['vision_max_tokens'] > context_window
             exceeded_max_history_size = count_conversational_messages(self.conversations[state_key]) > self.config['max_history_size']
+            vision_token_budget = max(1, context_window - self.config['vision_max_tokens'])
+            self._get_chat_states().get_or_create(state_key).compaction_limits = (vision_model, vision_token_budget)
 
             if exceeded_max_tokens or exceeded_max_history_size:
                 _log_summarization_trigger(
@@ -370,6 +373,10 @@ class MediaVisionMixin:
                         chat_id=chat_id,
                         session_id=session_id,
                         memory_user_id=user_id or chat_id,
+                        fits=lambda history: (
+                            self._count_history_tokens(history, vision_model) <= vision_token_budget
+                            and count_conversational_messages(history) <= self.config['max_history_size']
+                        ),
                     )
                 except Exception as e:
                     logger.warning(
@@ -378,9 +385,6 @@ class MediaVisionMixin:
                     )
                     summarized = False
                 if not summarized:
-                    vision_token_budget = max(
-                        1, self._context_window(vision_model) - self.config['vision_max_tokens']
-                    )
                     self._fallback_trim_with_summary(
                         state_key, model=vision_model, token_budget=vision_token_budget
                     )
@@ -534,7 +538,7 @@ class MediaVisionMixin:
         state_key, token = self._begin_simple_turn(chat_id, conversation_state_key)
         try:
             async with self._hold_chat_lock(state_key):
-                return await self._interpret_image_locked(
+                result = await self._interpret_image_locked(
                     chat_id,
                     fileobj,
                     prompt,
@@ -542,6 +546,8 @@ class MediaVisionMixin:
                     image_file_id=image_file_id,
                     session_id=session_id,
                 )
+            self._schedule_background_summary(state_key, chat_id=chat_id, user_id=user_id)
+            return result
         finally:
             _CHAT_STATE_KEY.reset(token)
 
@@ -568,7 +574,7 @@ class MediaVisionMixin:
         state_key, token = self._begin_simple_turn(chat_id, conversation_state_key)
         try:
             async with self._hold_chat_lock(state_key):
-                return await self._interpret_images_locked(
+                result = await self._interpret_images_locked(
                     chat_id,
                     fileobjs,
                     prompt,
@@ -576,6 +582,8 @@ class MediaVisionMixin:
                     image_file_ids=image_file_ids,
                     session_id=session_id,
                 )
+            self._schedule_background_summary(state_key, chat_id=chat_id, user_id=user_id)
+            return result
         finally:
             _CHAT_STATE_KEY.reset(token)
 
@@ -732,6 +740,7 @@ class MediaVisionMixin:
                         direct_chunk = chunk
                         break
                     yield chunk
+            self._schedule_background_summary(state_key, chat_id=chat_id, user_id=user_id)
         finally:
             _CHAT_STATE_KEY.reset(token)
         if direct_chunk is not None:

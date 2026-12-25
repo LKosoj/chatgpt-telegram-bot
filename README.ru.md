@@ -185,7 +185,7 @@ LLMGateway-маршрутизации, управляемых tool calls, име
 | `bot/skill_script_routing.py` | Роутер, нацеливающий запуск скилов на `terminal` или `codeinterpreter` |
 | `bot/utils.py` | `BusyStatusMessage`, `compute_scope_key`, разбиение сообщений, отдача файлов, утилиты |
 | `bot/validation.py` | JSON-Schema-подобная валидация аргументов плагинов |
-| `bot/conversation_key.py` | Ключ `(chat_id, thread_id)` для пер-чатовой сериализации |
+| `bot/conversation_key.py` | Ключ разговора (в группах ID чата, иначе ID пользователя; темы форумов не различаются) для сессий и пер-чатовой сериализации |
 | `bot/i18n.py` | Локализация UI |
 | `bot/html_utils.py` | Конвертация Markdown / HTML |
 | `bot/model_constants.py` | Константы отдельных имён моделей (алиасы LLMGateway) и запасной `MAX_OUTPUT_TOKENS` |
@@ -342,11 +342,18 @@ id, поэтому человек, вошедший в веб-чат под св
 | `OPENAI_MODEL` | `llmgateway/high` | csv strings | Список основных моделей ассистента. Первая запись используется по умолчанию; выбор модели сессии ограничен этим списком. |
 | `LIGHT_MODEL` | `llmgateway/light_model` | csv strings | Список быстрых моделей для классификации, маршрутизации, нейминга, распознавания намерений. Используется первая запись. |
 | `BIG_MODEL_TO_USE` | `llmgateway/big_context` | csv strings | Список моделей для большого контекста (используется при компактизации истории и как фолбэк для vision). Используется первая запись. |
+| `LLMGATEWAY_TIMEOUT_WEB_RESEARCH` | `` | float | Сколько секунд ждать ответа `web-research`. По умолчанию бот предела не ставит; число секунд его возвращает. |
+| `LLMGATEWAY_TIMEOUT_WEB_DEEP_RESEARCH` | `` | float | Сколько секунд ждать ответа `web-deep-research`. По умолчанию бот предела не ставит; число секунд его возвращает. |
 | `MAX_TOKENS` | зависит от модели | int | Лимит выходных токенов на ответ. |
 | `MODEL_CONTEXT_WINDOWS` | `` | csv `model=tokens` | Переопределение размера контекстного окна для конкретных моделей, например `custom/model=128000,large/model=1000000`. Некорректные и неположительные записи пропускаются с warning'ом. |
 | `MAX_HISTORY_SIZE` | `15` | int | Сколько сообщений истории держать в памяти до суммаризации. |
 | `MAX_CONVERSATION_AGE_MINUTES` | `180` | int | Возраст разговора, после которого он сбрасывается. |
 | `MAX_CHAT_STATES` | `1000` | int | Максимум состояний чатов в памяти (LRU-вытеснение сверх лимита). |
+| `SUMMARY_ENABLED` | `true` | bool | Сжимать старую историю в резюме с помощью модели. При `false` история обрезается без вызова модели. |
+| `SUMMARY_MAX_TOKENS` | `1500` | int | Максимум выходных токенов резюме истории. |
+| `SUMMARY_TIMEOUT_SECONDS` | `45` | float | Таймаут запроса резюме, сделанного во время хода; у фоновой подготовки он постоянный, 90 с. |
+| `SUMMARY_BACKGROUND_ENABLED` | `true` | bool | Готовить резюме после ответа, ещё до предела истории, чтобы сжатие обычно не задерживало следующий ответ. История заменяется только когда предел действительно достигнут. |
+| `SUMMARY_BACKGROUND_THRESHOLD` | `0.8` | float | Доля предела по сообщениям или токенам (от `0` до `1`, `0` не допускается), с которой начинается фоновая подготовка. |
 | `TEMPERATURE` | `1.0` | float | Sampling temperature. |
 | `PRESENCE_PENALTY` | `0.0` | float | OpenAI presence penalty. |
 | `FREQUENCY_PENALTY` | `0.0` | float | OpenAI frequency penalty. |
@@ -440,7 +447,10 @@ id, поэтому человек, вошедший в веб-чат под св
 | Параметр | Значение | Тип | Источник |
 |---|---|---|---|
 | `SUBAGENT_DEFAULT_TOOL_ROUNDS` | `20` | int (env) | Число tool-раундов на субагента по умолчанию, если `max_rounds` не передан; кламп в диапазон `10`–`50`. |
-| `MAX_SUBAGENTS` | `5` | константа | Максимум субагентов на один `run_subagents`. |
+| `MAX_SUBAGENTS` | `50` | константа | Максимум субагентов на один `run_subagents`; лишние ждут в очереди. |
+| `SUBAGENT_GROUP_PARALLELISM` | `5` | int (env) | Сколько субагентов одного вызова работает одновременно (`1`–`50`). |
+| `SUBAGENT_GLOBAL_PARALLELISM` | `10` | int (env) | Сколько субагентов из очереди работает одновременно во всём плагине (`1`–`100`). |
+| `MAX_PENDING_SUBAGENTS` | `200` | константа | Максимум незаконченных субагентов во всём плагине. |
 | `MIN_SUBAGENT_TOOL_ROUNDS` / `MAX_SUBAGENT_TOOL_ROUNDS` | `10` / `50` | константа | Лимит tool-раундов на субагента, кламп в этот диапазон. |
 | `DELIVERY_DEDUP_WINDOW_SECONDS` | `60` | константа | Окно идемпотентности для `deliver_to_user`. |
 | `DELIVERY_MAX_ARTIFACT_BYTES` | `49 МиБ` | константа | Жёсткий потолок на артефакты в `deliver_to_user`. |
@@ -561,9 +571,29 @@ SQLite-слой настраивается через env. См.
 | `TERMINAL_APPROVAL_MODE` | `block` | string | Что делать, если команда попала под правило `require_approval`: `block` отказывает (ручное подтверждение ещё не реализовано), `allow` разрешает выполнение. Нераспознанное значение откатывается к `block` с предупреждением в лог. |
 | `TERMINAL_OUTPUT_BYTE_LIMIT` | `102400` | int | Максимум байт stdout+stderr команды, сохраняемых за один вызов; минимум — `1024`. |
 | `TERMINAL_COMMAND_POLICY` | `` | JSON | Дополнительные правила allow/deny/require_approval поверх встроенных по умолчанию. Формат JSON — см. закомментированный пример в [`.env.example`](.env.example); при невалидном JSON/регулярке/значении решения используются встроенные правила, в лог пишется предупреждение. |
+| `TERMINAL_VENV` | `` | path | Отдельное окружение Python для терминала (таблицы, документы, PDF, картинки, графики, разбор HTML; список — [`requirements-terminal.txt`](requirements-terminal.txt)). Его `bin` ставится первым в `PATH` команды, поэтому `pip install` не трогает окружение бота. Пусто: команды работают с `PATH` бота. Относительный путь считается от корня репозитория. В Docker-образе уже задано. |
 
 > Плагин загружается по умолчанию, если `PLUGINS` не задан. Если `PLUGINS`
 > используется как allow-list, добавьте туда `terminal`.
+
+Чтобы включить `TERMINAL_VENV`, соблюдайте порядок (нужен `uv`; для `pdf2image`
+ещё системный пакет `poppler-utils`):
+
+1. От пользователя, под которым работает служба бота, выполните
+   `sh scripts/setup-terminal-venv.sh [каталог]` (по умолчанию `.venv-terminal`
+   в репозитории).
+2. Только после этого задайте в `TERMINAL_VENV` путь, который напечатал скрипт, и
+   перезапустите бота. Если переменная указывает на каталог без `bin/python`,
+   терминал отвечает ошибкой на любую команду.
+
+**Правило путей.** Команда терминала может читать, запускать и изменять файлы в
+каталоге репозитория бота и в `/tmp`; системные каталоги (`/usr`, `/bin`, `/lib`
+и подобные) доступны только для чтения и запуска; `.env`, `.env.*` (кроме
+`.env.example`) и база бота закрыты везде. На остальные пути приходит отказ со
+списком доступного, в том числе на каталоги, вынесенные настройками за пределы
+репозитория (например, `SKILLS_DIR` или `PLUGIN_STORAGE_ROOT`). Это защита от
+случайностей, а **не песочница**; подробности в
+[`docs/agents/security.md`](docs/agents/security.md).
 
 ### Устаревшие переменные
 
@@ -778,8 +808,8 @@ RAG в меню `/rag` возвращает текстовые сообщени�
 
 | Плагин | Инструменты | Заметки |
 |---|---|---|
-| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, а также инструменты skills: `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | Один плагин (бывшие `agent_tools` + `skills`). См. [Рантайм агентов](#рантайм-агентов--субагентов) и [Рантайм skills](#рантайм-skills); `/background` запускает фоновые agent jobs с доставкой в тот же чат. |
-| `agent_cron` | `create_cron_job` | Отдельные scheduled agent tasks через `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove. |
+| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_subagents`, `manage_goal_runs`, а также инструменты skills: `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | Один плагин (бывшие `agent_tools` + `skills`). См. [Рантайм агентов](#рантайм-агентов--субагентов) и [Рантайм skills](#рантайм-skills); `/background` запускает фоновые agent jobs с доставкой в тот же чат. |
+| `agent_cron` | `create_cron_job`, `suggest_cron_job` | Отдельные scheduled agent tasks через `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove и предложения задач (`/cron suggestions on\|off`). |
 | `mcp_server` | `register_mcp_server`, `list_mcp_servers`, `remove_mcp_server`, а также динамические инструменты зарегистрированных серверов | См. [Интеграция с MCP](#интеграция-с-mcp). |
 | `hindsight_memory` | `recall`, `list_memories`, `stats` | Ручная инспекция Hindsight; `/memory` показывает статус, поиск, отчёт, экспорт и очистку, когда Hindsight настроен. |
 | `terminal` | `terminal` | Прямой shell; пара к `agent_tools.run_skill_script`. |
@@ -817,15 +847,34 @@ RAG в меню `/rag` возвращает текстовые сообщени�
 
 Ключевые инструменты:
 
-- **`run_subagents`** — параллельно запускает до 5 ограниченных субагентов.
-  Каждый идёт по собственному tool-циклу с `max_rounds`, заклампленным в
+- **`run_subagents`** — принимает до 50 задач за вызов. Они встают в очередь, и
+  одновременно работает лишь несколько (см. настройки параллельности выше).
+  Каждый субагент идёт по собственному tool-циклу с `max_rounds`, заклампленным в
   `[10, 50]`, и использует `bot/prompts/subagent_system.md` как системный
   промпт. Субагенты наследуют `allowed_plugins` родителя и не могут вызывать
   self-protection-инструменты из `SUBAGENT_BLOCKED_FUNCTIONS` (например,
   `run_subagents`, `ask_telegram_user`, `deliver_to_user`,
   `cancel_pending_question`, `manage_plan_tasks`, `manage_goal_runs`,
   установку/создание скилов). Финальный вывод субагента должен кратко возвращать родителю выводы, проверенные evidence, изменённые
-  файлы, артефакты и оставшиеся риски.
+  файлы, артефакты и оставшиеся риски. Один вызов — одна группа:
+  - `token_budget` (необязательный, не меньше 10000) ограничивает токены всей группы;
+  - `stop_on_error` — `critical` (по умолчанию: исчерпан бюджет токенов или провайдер
+    отказал в доступе или оплате), `any` или `never`; готовые результаты сохраняются;
+  - повтор такого же вызова в том же запросе присоединяется к ещё работающей группе,
+    а не запускает новую;
+  - токены субагентов входят в лимит токенов goal run, а отмена goal run отменяет
+    его фоновые группы;
+  - в каждом результате есть `executed_checks`: команды, коды завершения и итоги,
+    записанные кодом, а не пересказанные субагентом;
+  - фоновая группа, запущенная из хода в чате, присылает одно сообщение о завершении,
+    если её не отменили и агент ещё не прочитал результаты.
+- **`manage_subagents`** — `action ∈ {list, status, message, result, wait, cancel, resume}`.
+  `status`, `result`, `wait` и `cancel` принимают `run_id` или `group_id` всей группы.
+  `resume` продолжает законченный запуск под тем же `run_id` из сохранённой истории,
+  в фоне; успешно завершённому нужно новое указание в `text`.
+  Запуски хранятся в SQLite: прочитанные результаты 2 дня, непрочитанные 7. После
+  перезапуска бота незаконченные запуски получают статус `interrupted`; сами они не
+  перезапускаются.
 - **`ask_telegram_user`** — посылает пользователю вопрос (опционально с
   вариантами в inline-кнопках, свободным текстом и мультивыбором) и приостанавливает
   текущий ход до ответа. Висящие вопросы персистятся в таблице SQLite
@@ -869,6 +918,12 @@ Telegram UX:
 `/cron add daily at 09:00 | пришли утренний бриф`, `/cron list`,
 `/cron pause <job_id>`, `/cron resume <job_id>`, `/cron run <job_id>` и
 `/cron remove <job_id>`. При удалении задания бот отменяет и его текущий запуск.
+Модель может и сама предложить регулярную задачу: она присылает карточку с
+кнопками, а задача создаётся только после нажатия пользователем кнопки создания.
+`/cron suggestions off` (или кнопка на карточке) отключает предложения для вас,
+`/cron suggestions on` включает снова; `AGENT_CRON_SUGGESTIONS_ENABLED=false`
+отключает их для всего бота (по умолчанию `true`).
+
 При создании задания из меню ответьте на приглашение бота или отмените ввод кнопкой. Обычные сообщения не создают заданий. Лимит расходов действует и при ручном запуске, и при запуске по расписанию.
 
 Каждый вызов plugin tool также записывается в SQLite `tool_call_events`:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +17,7 @@ from bot.plugins.stable_diffusion import StableDiffusionPlugin
 from bot.session_files import session_file_path
 from bot.telegram_bot import ChatGPTTelegramBot
 from bot.telegram import media_controller
-from bot.utils import cleanup_intermediate_files
+from bot.utils import cleanup_intermediate_files, compute_scope_key
 
 
 @pytest.fixture
@@ -675,3 +676,184 @@ async def test_generated_image_url_is_saved_for_later_steps(isolated_db, monkeyp
     assert safe_get.await_args.kwargs["allow_private"] is True
     row = await db.get_session_file_by_short_id_async(session_id, "F1")
     assert Path(row["local_path"]).read_bytes() == data
+
+
+_PNG = b"\x89PNG\r\n\x1a\npicture"
+
+
+@pytest.fixture
+def workdir(isolated_db, tmp_path, monkeypatch):
+    """Рабочий каталог бота вне «/tmp»: tmp_path сам лежит во временной папке."""
+    db, _ = isolated_db
+    cwd, tmp = tmp_path / "work", tmp_path / "tmp"
+    cwd.mkdir()
+    tmp.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp))
+    helper = _make_helper(db, cwd / "data")
+    helper.inspect_image_bytes.return_value = "ok"
+    return helper, db, db.create_session(user_id=42), cwd, tmp
+
+
+def _put(path: Path, data: bytes = _PNG) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+async def _register(db, session_id, **fields):
+    fields = {"kind": "image", "origin": "user_upload", "file_name": "cat.png", **fields}
+    await db.register_session_file_async(session_id=session_id, chat_id=100, user_id=42, **fields)
+
+
+@pytest.mark.asyncio
+async def test_image_path_in_workdir_and_tmp_is_read(workdir):
+    helper, _db, session_id, cwd, tmp = workdir
+    paths = [
+        _put(cwd / "chart.png"),
+        _put(cwd / "out" / "plot.png"),
+        _put(tmp / "shot.png"),
+    ]
+
+    for path in [*paths, "out/plot.png"]:
+        assert (await _inspect(helper, session_id, str(path))).get("result") == "ok", path
+
+
+@pytest.mark.asyncio
+async def test_workdir_access_does_not_open_protected_files(workdir, monkeypatch, tmp_path):
+    helper, _db, session_id, cwd, tmp = workdir
+    scope = compute_scope_key(100, 42)
+    monkeypatch.setenv("DB_PATH", str(cwd / "bot" / "user_data.db"))
+    # Внутри картинки: отказывают именно границы, а не проверка содержимого
+    protected = [
+        _put(cwd / ".env"),
+        _put(cwd / "bot" / "user_data.db"),
+        _put(cwd / "bot" / "user_data.db-wal"),
+        _put(cwd / "usage_logs" / "42.png"),
+        _put(session_file_path("other-session", "F1", "a.png", storage_root=cwd / "data")),
+        _put(cwd / "data" / "artifacts" / "other" / "a.png"),
+        _put(cwd / "data" / "skill_workdir" / "skill" / "other" / "a.png"),
+        _put(tmp_path / "outside" / "a.png"),
+    ]
+    (tmp / "session.png").symlink_to(protected[4])
+    (tmp / "etc.png").symlink_to("/etc/passwd")
+    protected += [tmp / "session.png", tmp / "etc.png", f"{cwd}/../outside/a.png"]
+
+    for path in protected:
+        result = await _inspect(helper, session_id, str(path))
+        assert "is not allowed" in result.get("error", ""), path
+
+    # Секреты и базы под другими именами отсекает проверка содержимого
+    for name in [".env.bak", ".env.local", "sub/.env", "log/bot.log", "backup/user_data.db.bak"]:
+        data = b"SQLite format 3\x00" if ".db" in name else b"OPENAI_API_KEY=secret"
+        result = await _inspect(helper, session_id, str(_put(cwd / name, data)))
+        assert "is not a PNG" in result.get("error", ""), name
+    helper.inspect_image_bytes.assert_not_awaited()
+
+    own = _put(cwd / "data" / "artifacts" / scope.replace(":", "_") / "a.png")
+    assert (await _inspect(helper, session_id, str(own))).get("result") == "ok"
+
+
+@pytest.mark.asyncio
+async def test_every_refusal_lists_available_images(workdir, tmp_path):
+    helper, db, session_id, cwd, _tmp = workdir
+    await _register(db, session_id)
+    await _register(db, session_id, kind="document", file_name="report.pdf", mime_type="application/pdf")
+    await _register(db, session_id, file_name="lost.png")
+    _put(cwd / "text.png", b"text")
+    with (cwd / "huge.png").open("wb") as fh:
+        fh.truncate(21 * 1024 * 1024)
+
+    cases = {
+        "F9": "not found",
+        "F2": "not an image",
+        "F3": "not available",
+        "F5_x.png": "does not exist",
+        "text.png": "is not a PNG",
+        "huge.png": "larger than",
+        str(tmp_path / "outside.png"): "is not allowed",
+    }
+    for file_id, reason in cases.items():
+        error = (await _inspect(helper, session_id, file_id)).get("error", "")
+        assert reason in error and "F1 (cat.png)" in error, (file_id, error)
+
+
+@pytest.mark.asyncio
+async def test_png_document_with_octet_stream_mime(workdir):
+    helper, db, session_id, cwd, _tmp = workdir
+    fields = {"kind": "document", "mime_type": "application/octet-stream"}
+    await _register(db, session_id, local_path=str(_put(cwd / "a.png")), **fields)
+    await _register(db, session_id, local_path=str(_put(cwd / "b.png", b"text")), **fields)
+
+    assert (await _inspect(helper, session_id, "F1")).get("result") == "ok"
+    assert helper.inspect_image_bytes.await_args.kwargs["mime_type"] == "image/png"
+    assert "is not a PNG" in (await _inspect(helper, session_id, "F2"))["error"]
+
+
+@pytest.mark.asyncio
+async def test_inspect_image_failures_name_the_reason(workdir):
+    helper, db, session_id, cwd, _tmp = workdir
+    await _register(db, session_id, telegram_file_id="tg-1")
+    helper.download_file_as_bytes.side_effect = RuntimeError("file is too big")
+
+    error = (await _inspect(helper, session_id, "F1"))["error"]
+    assert "file is too big" in error and "F1 (cat.png)" in error
+
+    helper.inspect_image_bytes.side_effect = RuntimeError("vision failed")
+    error = (await _inspect(helper, session_id, str(_put(cwd / "a.png"))))["error"]
+    assert error == "Error: could not inspect image (RuntimeError: vision failed)"
+
+
+_TOKEN = "123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALDsawQ"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exc", [
+    FileNotFoundError(2, "No such file or directory", f"/var/lib/telegram-bot-api/{_TOKEN}/photos/1.jpg"),
+    RuntimeError(f"httpx.HTTPStatusError: https://api.telegram.org/file/bot{_TOKEN}/photos/1.jpg"),
+    RuntimeError(f"url 'http://localhost/file/bot{_TOKEN.replace(':', '%3A')}/1.jpg'"),
+])
+async def test_download_errors_do_not_leak_bot_token(workdir, caplog, exc):
+    helper, db, session_id, _cwd, _tmp = workdir
+    await _register(db, session_id, telegram_file_id="tg-1")
+    helper.download_file_as_bytes.side_effect = exc
+
+    for file_id in ["F1", "raw-file-id"]:
+        error = (await _inspect(helper, session_id, file_id))["error"]
+        assert "could not be downloaded" in error and type(exc).__name__ in error
+        assert _TOKEN.split(":")[1] not in error
+    assert _TOKEN.split(":")[1] not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_images_are_listed_behind_many_documents(workdir):
+    helper, db, session_id, _cwd, _tmp = workdir
+    for number in range(17):
+        await _register(db, session_id, file_name=f"cat{number}.png")
+    for number in range(20):
+        await _register(db, session_id, kind="document", file_name=f"{number}.pdf")
+
+    error = (await _inspect(helper, session_id, "F99"))["error"]
+
+    # Последние 15 картинок: F3…F17
+    assert "F3 (cat2.png)" in error and "F17 (cat16.png)" in error
+    assert "F2 (cat1.png)" not in error and ".pdf" not in error
+
+
+@pytest.mark.asyncio
+async def test_unreadable_image_and_null_byte_are_refused(workdir, monkeypatch):
+    helper, db, session_id, cwd, _tmp = workdir
+    path = _put(cwd / "a.png")
+    await _register(db, session_id, local_path=str(path))
+
+    error = (await _inspect(helper, session_id, "a\0.png"))["error"]
+    assert "null byte" in error and "F1 (cat.png)" in error
+
+    def denied(_path):
+        raise PermissionError(13, "Permission denied", "/secret/real/path")
+
+    monkeypatch.setattr("bot.plugins.stable_diffusion._read_bytes", denied)
+    for file_id in ["F1", str(path)]:
+        error = (await _inspect(helper, session_id, file_id))["error"]
+        assert "could not be read (PermissionError)" in error and "F1 (cat.png)" in error, error
+        assert "/secret" not in error

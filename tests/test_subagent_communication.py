@@ -204,7 +204,7 @@ async def test_background_subagent_registers_attaches_and_returns_runs_meta(tmp_
     run_id = run_meta["run_id"]
     assert run_meta["id"] == "bg1"
     assert run_meta["role"] == "analyst"
-    assert run_meta["status"] == "running"
+    assert run_meta["status"] == "queued"
 
     await asyncio.wait_for(started_evt.wait(), timeout=2.0)
     record = plugin._subagent_registry.get_run(run_id)
@@ -221,30 +221,6 @@ async def test_background_subagent_registers_attaches_and_returns_runs_meta(tmp_
     assert waited["finished"] is True
     assert waited["run"]["status"] == "completed"
     assert waited["run"]["result"] == "bg finished"
-
-
-@pytest.mark.asyncio
-async def test_background_limit_exceeded_does_not_register_runs(tmp_path, monkeypatch):
-    plugin = _make_plugin(tmp_path, monkeypatch)
-    monkeypatch.setattr(subagents_mod, "MAX_BACKGROUND_SUBAGENTS", 1)
-
-    blocker = asyncio.create_task(asyncio.sleep(10))
-    plugin._background_subagent_tasks.add(blocker)
-    try:
-        helper = _FakeHelper(lambda **kwargs: asyncio.sleep(0))
-        resp = await plugin._run_subagents(
-            helper,
-            chat_id=1,
-            user_id=1,
-            background=True,
-            subagents=[{"id": "w1", "role": "r", "task": "t"}],
-        )
-        assert resp["success"] is False
-        assert plugin._subagent_registry.active_count() == 0
-    finally:
-        blocker.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await blocker
 
 
 @pytest.mark.asyncio

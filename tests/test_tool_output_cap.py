@@ -175,6 +175,18 @@ def test_real_agent_tools_non_exempt_function_is_capped(tmp_path: Path):
     assert "truncated" in stored
 
 
+def test_large_subagent_publications_are_saved_to_file(tmp_path: Path):
+    plugin = AgentToolsPlugin()
+    helper = _make_helper(tmp_path, max_chars=1000, plugins={"agent_tools": plugin})
+    raw = json.dumps({"success": True, "run": {"published": [{"value": "y" * 5000}] * 3}})
+
+    helper._add_function_call_to_history(1, "agent_tools.manage_subagents", raw, tool_call_id="tc1")
+
+    stored = helper.conversations[1][-1]["content"]
+    assert len(stored) <= 1000
+    assert Path(json.loads(stored)["overflow_path"]).read_text(encoding="utf-8") == raw
+
+
 def test_simple_namespace_plugin_double_exemption(tmp_path: Path):
     fake_plugin = SimpleNamespace(output_cap_exempt_functions=frozenset({"read_doc"}))
     helper = _make_helper(tmp_path, max_chars=250, plugins={"docs": fake_plugin})

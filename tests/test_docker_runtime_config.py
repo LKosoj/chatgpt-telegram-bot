@@ -94,3 +94,18 @@ def test_dockerignore_excludes_runtime_state_from_image_context():
         "uploads",
         "usage_logs",
     } <= ignored
+
+
+def test_dockerfile_builds_separate_terminal_venv():
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+    assert "TERMINAL_VENV=/opt/terminal-venv" in dockerfile
+    assert "python -m venv /opt/terminal-venv" in dockerfile
+    assert "/opt/terminal-venv/bin/pip install --no-cache-dir -r requirements-terminal.txt" in dockerfile
+    assert "chown -R bot:bot /opt/terminal-venv" in dockerfile
+    assert "poppler-utils" in dockerfile
+
+
+def test_terminal_venv_is_excluded_from_git_and_image_context():
+    assert ".venv-terminal/" in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    assert ".venv-terminal" in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()

@@ -1989,7 +1989,7 @@ async def test_run_subagents_rejects_too_many_workers(tmp_path):
         helper,
         subagents=[
             {"id": f"a{i}", "role": "worker", "task": "work"}
-            for i in range(6)
+            for i in range(51)
         ],
     )
 
@@ -4232,75 +4232,6 @@ async def test_run_subagents_narrows_allowed_plugins_per_worker(tmp_path):
     assert "web.search" in completions.tools_by_worker["w_inherit"]
     assert "agent_tools.list_skills" in completions.tools_by_worker["w_inherit"]
     assert "terminal.run" not in completions.tools_by_worker["w_inherit"]
-
-
-@pytest.mark.asyncio
-async def test_run_subagents_rejects_when_background_cap_exceeded(tmp_path):
-    from bot.plugins.agent_tools import MAX_BACKGROUND_SUBAGENTS
-
-    assert MAX_BACKGROUND_SUBAGENTS == 10
-
-    plugin = AgentToolsPlugin()
-    plugin.initialize(storage_root=str(tmp_path))
-    helper = FakeLLMHelper(
-        completions=SlowFakeCompletions(),
-        model_name="llmgateway/env-main",
-    )
-
-    gate = asyncio.Event()
-
-    async def _pending_worker():
-        await gate.wait()
-        return {"id": "dummy", "status": "completed"}
-
-    async def _done_worker():
-        return {"id": "done", "status": "completed"}
-
-    pending_tasks = [asyncio.create_task(_pending_worker()) for _ in range(MAX_BACKGROUND_SUBAGENTS - 2)]
-    done_tasks = [asyncio.create_task(_done_worker()) for _ in range(2)]
-    await asyncio.gather(*done_tasks)
-
-    plugin._background_subagent_tasks.update(pending_tasks)
-    plugin._background_subagent_tasks.update(done_tasks)
-
-    try:
-        # 8 active + 3 requested = 11 > 10 -> rejected (done tasks do not count)
-        rejected = await plugin.execute(
-            "run_subagents",
-            helper,
-            chat_id=10,
-            user_id=42,
-            background=True,
-            subagents=[
-                {"id": f"over_{i}", "role": "worker", "task": "do work"}
-                for i in range(3)
-            ],
-        )
-        assert rejected["success"] is False
-        assert str(MAX_BACKGROUND_SUBAGENTS) in rejected["error"]
-        assert "8 active" in rejected["error"]
-        assert "3 requested" in rejected["error"]
-
-        # 8 active + 2 requested = 10 == MAX_BACKGROUND_SUBAGENTS -> succeeds
-        accepted = await plugin.execute(
-            "run_subagents",
-            helper,
-            chat_id=10,
-            user_id=42,
-            background=True,
-            subagents=[
-                {"id": "ok_1", "role": "worker", "task": "do work 1"},
-                {"id": "ok_2", "role": "worker", "task": "do work 2"},
-            ],
-        )
-        assert accepted["success"] is True
-        assert accepted["background"] is True
-        assert accepted["scheduled"] == 2
-        assert accepted["subagents"] == ["ok_1", "ok_2"]
-    finally:
-        gate.set()
-        remaining = list(plugin._background_subagent_tasks)
-        await asyncio.gather(*remaining, return_exceptions=True)
 
 
 @pytest.mark.asyncio

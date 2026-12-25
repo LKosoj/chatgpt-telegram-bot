@@ -32,8 +32,8 @@ class FakeClock:
 
 
 def test_constants_and_record_properties():
-    assert SUBAGENT_ACTIVE_STATUSES == frozenset({"running", "waiting_input"})
-    assert SUBAGENT_TERMINAL_STATUSES == frozenset({"completed", "error", "timeout", "cancelled"})
+    assert SUBAGENT_ACTIVE_STATUSES == frozenset({"queued", "running", "waiting_input"})
+    assert SUBAGENT_TERMINAL_STATUSES == frozenset({"completed", "error", "timeout", "cancelled", "interrupted"})
     assert SUBAGENT_ALL_STATUSES == SUBAGENT_ACTIVE_STATUSES | SUBAGENT_TERMINAL_STATUSES
     assert DEFAULT_FINISHED_TTL_SECONDS == 1800.0
     assert DEFAULT_MAX_RUNS_PER_SCOPE == 50
@@ -428,7 +428,8 @@ def test_prune_expired_overflow_and_has_pending_summary():
     assert reg.has_pending_summary("sc1") is True
     assert prune_calls > 0
 
-    # Overflow evicts oldest finished run (r1), keeps active (r2) and new (r3)
+    # Overflow evicts oldest read finished run (r1), keeps active (r2) and new (r3)
+    assert reg.acknowledge_run(r1.run_id, scope="sc1") is True
     r3 = reg.create_run(subagent_id="s3", role="R3", task="T3", scope="sc1", background=True)
     assert reg.get_run(r1.run_id) is None
     assert reg.get_run(r2.run_id) is r2
@@ -437,6 +438,8 @@ def test_prune_expired_overflow_and_has_pending_summary():
     # Expire finished runs via TTL
     reg.mark_finished(r2.run_id, status="completed", result="r2 done")
     reg.mark_finished(r3.run_id, status="completed", result="r3 done")
+    for run in (r2, r3):
+        assert reg.acknowledge_run(run.run_id, scope="sc1") is True
     wall.advance(60.0)
     pruned = reg.prune_expired()
     assert pruned == 2
@@ -599,13 +602,13 @@ def test_sync_cancel_scope_and_cancel_all_with_clear_flag():
 
     # cancel_all(..., clear=False) cancels remaining active, keeps record
     assert reg.cancel_all(reason="stop", clear=False) == 1
-    assert r3.status == "cancelled"
+    assert r3.status == "interrupted"
     assert reg.get_run(r3.run_id) is r3
 
     # cancel_all(..., clear=True) clears everything
     r4 = reg.create_run(subagent_id="s4", role="R4", task="T4", scope="sc_c")
     assert reg.cancel_all(reason="shutdown", clear=True) == 1
-    assert r4.status == "cancelled"
+    assert r4.status == "interrupted"
     assert reg.get_run(r3.run_id) is None
     assert reg.get_run(r4.run_id) is None
     assert reg._scope_index == {}
@@ -689,3 +692,82 @@ async def test_format_scope_summary_branches_and_to_public_dict_copies():
     # Cleanup pending ask task
     reg.cancel_scope("sc1", clear=True)
     await ask_task
+
+
+def test_queued_run_lifecycle_and_invalid_status():
+    clock = FakeClock(100.0)
+    reg = SubagentRegistry(clock=clock)
+    run = reg.create_run(subagent_id="s", role="R", task="T", scope="sc", status="queued")
+    assert run.is_active and run.started_at == 0.0
+    clock.advance(5.0)
+    assert reg.mark_running(run.run_id).status == "running"
+    assert run.started_at == 105.0
+    assert reg.mark_running("missing") is None
+
+    other = reg.create_run(subagent_id="s", role="R", task="T", scope="sc", status="queued")
+    reg.cancel_run(other.run_id, scope="sc")
+    assert (other.status, other.duration_ms) == ("cancelled", 0)
+    assert reg.mark_running(other.run_id).status == "cancelled"
+
+    with pytest.raises(ValueError):
+        reg.create_run(subagent_id="s", role="R", task="T", scope="sc", status="completed")
+
+
+@pytest.mark.parametrize("stop", ["cancel", "shutdown"])
+def test_late_mark_finished_only_adds_outcome(stop):
+    reg = SubagentRegistry()
+    run = reg.create_run(subagent_id="s", role="R", task="T", scope="sc")
+    if stop == "cancel":
+        reg.cancel_run(run.run_id, scope="sc", reason="why")
+    else:
+        reg.cancel_all(reason="why")
+    status = run.status
+
+    reg.mark_finished(run.run_id, status="cancelled", error="late", published=[{"p": 1}],
+                      rounds_used=3, duration_ms=7, executed_checks=[{"tool": "a"}])
+    assert (run.status, run.error) == (status, "why")
+    assert (run.published_count, run.rounds_used, run.duration_ms) == (1, 3, 7)
+    assert run.executed_checks == [{"tool": "a"}]
+
+    reg.mark_finished(run.run_id, status="error", rounds_used=9, executed_checks=[{"tool": "b"}])
+    assert (run.rounds_used, run.executed_checks) == (3, [{"tool": "a"}])
+
+
+def test_late_mark_finished_is_ignored_for_completed_run():
+    reg = SubagentRegistry()
+    run = reg.create_run(subagent_id="s", role="R", task="T", scope="sc")
+    reg.mark_finished(run.run_id, status="completed", result="ok")
+    reg.mark_finished(run.run_id, status="cancelled", executed_checks=[{"tool": "a"}])
+    assert run.executed_checks == []
+
+
+def test_unread_runs_outlive_finished_ttl_and_overflow():
+    clock = FakeClock(100.0)
+    reg = SubagentRegistry(max_runs_per_scope=1, clock=clock)
+    unread = reg.create_run(subagent_id="s", role="R", task="T", scope="sc", background=True)
+    reg.mark_finished(unread.run_id, status="completed")
+    grouped = reg.create_run(subagent_id="s", role="R", task="T", scope="sc", group_id="g")
+    reg.mark_finished(grouped.run_id, status="completed")
+    active = reg.create_run(subagent_id="s", role="R", task="T", scope="sc", group_id="g")
+    newest = reg.create_run(subagent_id="s", role="R", task="T", scope="sc")
+    assert {r.run_id for r in reg.list_runs("sc")} == {
+        unread.run_id, grouped.run_id, active.run_id, newest.run_id,
+    }
+
+    clock.advance(DEFAULT_FINISHED_TTL_SECONDS)
+    assert reg.get_run(unread.run_id) is unread
+    assert reg.get_run(grouped.run_id) is None
+    clock.advance(7 * 86400)
+    assert reg.get_run(unread.run_id) is None
+
+
+def test_save_transcript_ignores_finished_run():
+    reg = SubagentRegistry()
+    run = reg.create_run(subagent_id="s", role="R", task="T", scope="sc")
+    messages = [{"role": "user"}]
+    reg.save_transcript(run.run_id, messages, {"b", "a"})
+    messages[0]["role"] = "changed"
+    assert (run.transcript, run.observed_paths) == ([{"role": "user"}], ["a", "b"])
+    reg.mark_finished(run.run_id, status="completed")
+    reg.save_transcript(run.run_id, [], [])
+    assert run.transcript == [{"role": "user"}]

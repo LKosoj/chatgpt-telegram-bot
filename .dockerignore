@@ -3,6 +3,7 @@
 .github
 .cli-proxy
 .venv
+.venv-terminal
 .pytest_cache
 .ai-docs
 .ai_docs_cache

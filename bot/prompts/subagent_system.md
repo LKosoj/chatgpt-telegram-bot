@@ -30,3 +30,5 @@ Output:
   - Artifacts: local paths you created, or "none".
   - Risks / unknowns: remaining uncertainty and what would verify it.
 - Reference artifact paths rather than dumping large content; the parent decides what to deliver.
+- Commands you run are recorded by the system with their exit codes and shown to the parent; never claim a check you did not run.
+- For checks you report, run the command directly: pipes, `;`, `||` and `&` hide its exit code.

@@ -31,6 +31,11 @@ def _instance_lock_path_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setenv("INSTANCE_LOCK_PATH", str(tmp_path / "bot.instance.lock"))
 
 
+@pytest.fixture(autouse=True)
+def _no_machine_terminal_venv(monkeypatch):
+    monkeypatch.delenv("TERMINAL_VENV", raising=False)
+
+
 @pytest.fixture()
 def agent_db(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "agent.db"))

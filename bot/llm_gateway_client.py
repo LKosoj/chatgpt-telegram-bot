@@ -49,8 +49,9 @@ DEFAULT_ENDPOINT_TIMEOUTS: dict[str, float] = {
     "decisions": 8.0,
     "web_search": 90.0,
     "web_read": 120.0,
-    "web_research": 300.0,
-    "web_deep_research": 2500.0,
+    # inf - без предела ожидания ответа: исследование идёт, сколько нужно шлюзу.
+    "web_research": math.inf,
+    "web_deep_research": math.inf,
     "image_edit": 300.0,
     "image_edit_file": 300.0,
     "pdf": 300.0,
@@ -383,7 +384,9 @@ class LLMGatewayClient:
     async def aclose(self, *, cleanup_images: bool | None = None) -> None:
         await self.close(cleanup_images=cleanup_images)
 
-    async def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
+    async def _request(
+        self, method: str, url: str, *, connect_retries_only: bool = False, **kwargs
+    ) -> httpx.Response:
         retryable_body, file_snapshots = _snapshot_multipart_files(kwargs.get("files"))
         effective_max_retries = self.max_retries if retryable_body else 0
         start = time.monotonic()
@@ -398,9 +401,12 @@ class LLMGatewayClient:
             try:
                 response = await getattr(self._client, method)(url, **kwargs)
             except (httpx.TransportError, httpx.TimeoutException) as exc:
-                if attempt < effective_max_retries:
+                not_started = isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+                if attempt < effective_max_retries and (not_started or not connect_retries_only):
                     await asyncio.sleep(self._retry_delay(attempt))
                     continue
+                # У таймаутов и обрывов httpx текст бывает пустым.
+                reason = str(exc) or type(exc).__name__
                 self._emit_gateway_telemetry(
                     event_type="gateway_error",
                     method=method,
@@ -408,9 +414,9 @@ class LLMGatewayClient:
                     duration_ms=int((time.monotonic() - start) * 1000),
                     attempts=attempts,
                     status_code=None,
-                    error=str(exc),
+                    error=reason,
                 )
-                raise LLMGatewayError(f"LLMGateway request failed: {exc}") from exc
+                raise LLMGatewayError(f"LLMGateway request failed: {reason}") from exc
             except (httpx.HTTPError, httpx.InvalidURL) as exc:
                 self._emit_gateway_telemetry(
                     event_type="gateway_error",
@@ -423,7 +429,11 @@ class LLMGatewayClient:
                 )
                 raise LLMGatewayError(f"LLMGateway request failed: {exc}") from exc
 
-            if _is_retryable_status(response.status_code) and attempt < effective_max_retries:
+            if (
+                _is_retryable_status(response.status_code)
+                and attempt < effective_max_retries
+                and not connect_retries_only
+            ):
                 await asyncio.sleep(self._retry_delay(attempt, response))
                 continue
             duration_ms = int((time.monotonic() - start) * 1000)
@@ -468,14 +478,30 @@ class LLMGatewayClient:
         except ValueError as exc:
             raise LLMGatewayError("LLMGateway returned a non-JSON response.") from exc
 
-    async def post_json(self, path: str, payload: dict[str, Any], timeout: float | None = None) -> dict[str, Any]:
+    async def post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        timeout: float | httpx.Timeout | None = None,
+        *,
+        connect_retries_only: bool = False,
+    ) -> dict[str, Any]:
         if not self.base_url:
             raise LLMGatewayError("OPENAI_BASE_URL is not configured for LLMGateway requests.")
 
-        effective_timeout = self._endpoint_timeout("default") if timeout is None else _validate_positive_float("timeout", timeout)
+        effective_timeout: float | httpx.Timeout
+        if timeout is None:
+            effective_timeout = self._endpoint_timeout("default")
+        elif isinstance(timeout, httpx.Timeout):
+            effective_timeout = timeout
+        else:
+            effective_timeout = _validate_positive_float("timeout", timeout)
         url = f"{self.base_url}/{path.lstrip('/')}"
         headers = self._build_headers(content_type="application/json")
-        response = await self._request("post", url, headers=headers, json=payload, timeout=effective_timeout)
+        response = await self._request(
+            "post", url, headers=headers, json=payload, timeout=effective_timeout,
+            connect_retries_only=connect_retries_only,
+        )
         if response.status_code >= 400:
             detail = _error_detail(response.text)
             raise LLMGatewayError(f"LLMGateway request failed: {response.status_code} {detail}")
@@ -561,6 +587,12 @@ class LLMGatewayClient:
             timeout=self._endpoint_timeout("web_read"),
         )
 
+    async def _post_research(self, path: str, payload: dict[str, Any], endpoint: str) -> dict[str, Any]:
+        # Повтор только когда соединения не было: иначе шлюз начал бы оплаченную работу заново.
+        limit = self._endpoint_timeout(endpoint)
+        timeout = httpx.Timeout(self.timeouts["default"], read=None) if math.isinf(limit) else limit
+        return await self.post_json(path, payload, timeout=timeout, connect_retries_only=True)
+
     async def web_research(
         self,
         query: str,
@@ -568,7 +600,7 @@ class LLMGatewayClient:
         max_results_per_lang: int = 10,
         output_language: str = "ru",
     ) -> dict[str, Any]:
-        return await self.post_json(
+        return await self._post_research(
             "/web/research",
             {
                 "model": LLMGATEWAY_WEB_RESEARCH_MODEL,
@@ -577,7 +609,7 @@ class LLMGatewayClient:
                 "output_language": output_language,
                 "format": "markdown",
             },
-            timeout=self._endpoint_timeout("web_research"),
+            "web_research",
         )
 
     async def web_deep_research(
@@ -590,7 +622,7 @@ class LLMGatewayClient:
         concurrency: int = 4,
         language: str = "ru",
     ) -> dict[str, Any]:
-        return await self.post_json(
+        return await self._post_research(
             "/web/deep-research",
             {
                 "model": LLMGATEWAY_WEB_DEEP_RESEARCH_MODEL,
@@ -602,7 +634,7 @@ class LLMGatewayClient:
                 "language": language,
                 "format": "markdown",
             },
-            timeout=self._endpoint_timeout("web_deep_research"),
+            "web_deep_research",
         )
 
     async def image_edit(

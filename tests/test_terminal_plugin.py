@@ -1,5 +1,8 @@
 import asyncio
+import os
+import re
 import sys
+import threading
 import time
 import pytest
 
@@ -389,3 +392,179 @@ def test_terminal_spec_tells_model_to_omit_timeout():
 
     assert "Omit it" in timeout_desc
     assert "timeout" not in spec["parameters"]["required"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", [True, False])
+async def test_terminal_path_guard_refuses_without_spawning(monkeypatch, caplog, shell):
+    async def fail_spawn(*args, **kwargs):
+        raise AssertionError("process must not be spawned")
+
+    monkeypatch.setattr(terminal_module.asyncio, "create_subprocess_shell", fail_spawn)
+    monkeypatch.setattr(terminal_module.asyncio, "create_subprocess_exec", fail_spawn)
+    caplog.set_level("INFO", logger=terminal_module.__name__)
+
+    result = await TerminalPlugin().execute(
+        "terminal", helper=None, command="cat /etc/passwd --marker", shell=shell,
+    )
+
+    assert result["success"] is False
+    assert result["guard"] == "terminal_path_guard"
+    assert result["error"].startswith("Path not allowed: /etc/passwd")
+    assert "Path not allowed" in caplog.text
+    assert "--marker" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_terminal_path_guard_checks_cwd():
+    result = await TerminalPlugin().execute("terminal", helper=None, command="ls", cwd="/etc")
+
+    assert result["guard"] == "terminal_path_guard"
+
+
+def test_terminal_spec_tells_model_which_paths_are_available():
+    description = TerminalPlugin().get_spec()[0]["description"]
+
+    assert str(terminal_module.REPO_ROOT) in description
+    assert "/tmp" in description
+    assert ".env" in description
+
+
+def _venv_error(venv):
+    return (
+        f"TERMINAL_VENV={venv}: bin/python is missing or not accessible to the bot user. "
+        f"Create it: sh scripts/setup-terminal-venv.sh {venv}"
+    )
+
+
+def _fake_venv(tmp_path):
+    """Окружение-заглушка: bin/python ссылается на «базовый» Python, рядом своя программа hello."""
+    base_python = tmp_path / "base" / "bin" / "python3.12"
+    venv = tmp_path / "venv"
+    for path in (base_python, venv / "bin" / "hello"):
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\necho hello-from-venv\n")
+        path.chmod(0o755)
+    (venv / "bin" / "python").symlink_to(base_python)
+    return venv
+
+
+@pytest.mark.asyncio
+async def test_terminal_without_venv_keeps_environment(monkeypatch):
+    monkeypatch.delenv("TERMINAL_VENV", raising=False)
+    monkeypatch.setenv("VIRTUAL_ENV", "/tmp/bot-venv")
+
+    result = await TerminalPlugin().execute(
+        "terminal", helper=None, command='printf "%s\\n%s" "$PATH" "$VIRTUAL_ENV"',
+    )
+
+    assert result["stdout"] == f"{os.environ['PATH']}\n/tmp/bot-venv"
+
+
+@pytest.mark.asyncio
+async def test_terminal_venv_goes_first_in_path(monkeypatch, tmp_path):
+    venv = _fake_venv(tmp_path)
+    monkeypatch.setenv("TERMINAL_VENV", str(venv))
+    monkeypatch.setenv("VIRTUAL_ENV", "/tmp/bot-venv")
+
+    result = await TerminalPlugin().execute(
+        "terminal", helper=None, command='printf "%s\\n%s" "$PATH" "$VIRTUAL_ENV"',
+    )
+
+    assert result["stdout"] == f"{venv}/bin{os.pathsep}{os.environ['PATH']}\n{venv}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", [True, False])
+async def test_terminal_venv_programs_are_found(monkeypatch, tmp_path, shell):
+    monkeypatch.setenv("TERMINAL_VENV", str(_fake_venv(tmp_path)))
+
+    result = await TerminalPlugin().execute("terminal", helper=None, command="hello", shell=shell)
+
+    assert result["stdout"] == "hello-from-venv\n"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shell", [True, False])
+async def test_terminal_missing_venv_is_an_error_without_spawning(monkeypatch, tmp_path, shell):
+    async def fail_spawn(*args, **kwargs):
+        raise AssertionError("process must not be spawned")
+
+    monkeypatch.setattr(terminal_module.asyncio, "create_subprocess_shell", fail_spawn)
+    monkeypatch.setattr(terminal_module.asyncio, "create_subprocess_exec", fail_spawn)
+    missing = tmp_path / "no-venv"
+    monkeypatch.setenv("TERMINAL_VENV", str(missing))
+
+    result = await TerminalPlugin().execute("terminal", helper=None, command="echo hi", shell=shell)
+
+    assert result == {"error": _venv_error(missing)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.geteuid() == 0, reason="root проходит в любой каталог")
+async def test_terminal_venv_python_in_closed_directory(monkeypatch, tmp_path):
+    venv = _fake_venv(tmp_path)
+    monkeypatch.setenv("TERMINAL_VENV", str(venv))
+    closed = tmp_path / "base"
+    closed.chmod(0)
+    try:
+        spec = TerminalPlugin().get_spec()[0]
+        result = await TerminalPlugin().execute("terminal", helper=None, command="true")
+    finally:
+        closed.chmod(0o755)
+
+    assert "Python libraries available" not in spec["description"]
+    assert result == {"error": _venv_error(venv)}
+
+
+@pytest.mark.asyncio
+async def test_terminal_venv_of_unknown_user_is_an_error(monkeypatch):
+    value = "~no-such-user-for-terminal/venv"
+    monkeypatch.setenv("TERMINAL_VENV", value)
+
+    spec = TerminalPlugin().get_spec()[0]
+    result = await TerminalPlugin().execute("terminal", helper=None, command="true")
+
+    assert "Python libraries available" not in spec["description"]
+    assert result == {"error": _venv_error(value)}
+
+
+@pytest.mark.asyncio
+async def test_terminal_path_check_runs_in_thread_with_venv_read_roots(monkeypatch, tmp_path):
+    venv = _fake_venv(tmp_path)
+    monkeypatch.setenv("TERMINAL_VENV", str(venv))
+    calls = []
+
+    def spy(command, cwd, **kwargs):
+        calls.append((kwargs, threading.current_thread() is threading.main_thread()))
+        return None
+
+    monkeypatch.setattr(terminal_module, "check_command_paths", spy)
+
+    await TerminalPlugin().execute("terminal", helper=None, command="true")
+
+    assert calls == [(
+        {"shell": True, "extra_read_roots": (str(venv), str(tmp_path / "base"))},
+        False,
+    )]
+
+
+def test_terminal_spec_lists_libraries_only_for_working_venv(monkeypatch, tmp_path):
+    def description():
+        return TerminalPlugin().get_spec()[0]["description"]
+
+    monkeypatch.delenv("TERMINAL_VENV", raising=False)
+    assert "Python libraries available" not in description()
+    monkeypatch.setenv("TERMINAL_VENV", str(tmp_path / "no-venv"))
+    assert "Python libraries available" not in description()
+    monkeypatch.setenv("TERMINAL_VENV", str(_fake_venv(tmp_path)))
+    assert f"Python libraries available: {terminal_module.TERMINAL_VENV_LIBRARIES}" in description()
+
+
+def test_terminal_listed_libraries_are_in_requirements():
+    requirements = (terminal_module.REPO_ROOT / "requirements-terminal.txt").read_text(encoding="utf-8")
+    packages = {
+        re.split(r"[<>=~!]", line)[0] for line in requirements.splitlines() if line and line[0] != "#"
+    }
+
+    assert set(terminal_module.TERMINAL_VENV_LIBRARIES.split(", ")) == packages

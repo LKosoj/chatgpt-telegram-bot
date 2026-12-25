@@ -1489,7 +1489,7 @@ DEFAULT_ENDPOINT_TIMEOUTS: dict[str, float] = {
     "default": 120.0,           # обычный запрос
     "decisions": 8.0,           # быстрое «да/нет» — ждать недолго
     "web_search": 90.0,         # поиск в интернете
-    "web_deep_research": 2500.0,  # глубокое исследование — очень долго
+    "web_deep_research": math.inf,  # глубокое исследование — без предела ожидания
     "image_edit": 300.0,        # редактирование картинки
 }
 ```

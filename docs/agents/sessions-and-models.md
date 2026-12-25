@@ -44,6 +44,13 @@ Public methods of `bot/llm/history_state.py::HistoryStateMixin`:
 `_fallback_trim_with_summary()` (`bot/llm/compaction.py`) keeps the head and replaces the cut part with a
 bounded excerpt built without a model call. History must be compacted, never silently dropped.
 
+After a reply, once history reaches `SUMMARY_BACKGROUND_THRESHOLD` of the message or token limit,
+`bot/llm/compaction.py::CompactionMixin._schedule_background_summary` prepares a summary without holding the
+chat lock. Turns with a goal token budget do not schedule it. It is applied only when a limit is actually hit
+(`bot/llm/compaction.py::CompactionMixin._apply_prepared_summary`), after checking that the replaced part is
+unchanged and that enough room is freed; if it is still running, the turn waits for it instead of starting a
+second request.
+
 ## Prompt cache
 
 - LLMGateway caches the unchanged beginning of a request, but moves every `system` message to the front. A

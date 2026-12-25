@@ -343,6 +343,10 @@ class HistoryStateMixin:
     def _chat_state_key(self, chat_id):
         return _CHAT_STATE_KEY.get() or _CHAT_STATE_SCOPE_KEY.get() or chat_id
 
+    def turn_state_key(self, chat_id):
+        """Ключ замка истории текущего хода: по нему session_history_lock дождётся конца хода."""
+        return self._chat_state_key(chat_id)
+
     def get_last_chat_model(self, chat_id) -> str | None:
         """Public accessor for the model actually used in the most recent
         chat turn for ``chat_id``. Reflects the automatic switch to

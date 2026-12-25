@@ -10,7 +10,8 @@ ENV PYTHONFAULTHANDLER=1 \
      SESSION_LOG_DIR=/app/log \
      BOT_DATA_DIR=/app/data \
      BOT_OUTPUT_DIR=/app/output \
-     BOT_PLOTS_DIR=/app/plots
+     BOT_PLOTS_DIR=/app/plots \
+     TERMINAL_VENV=/opt/terminal-venv
 
 WORKDIR /app
 COPY requirements.txt .
@@ -21,12 +22,17 @@ COPY requirements.txt .
 # combination; the toolchain is purged right after `pip install`, so the final image size
 # is unaffected. Removing it requires verifying a real `docker build` first.
 RUN apt-get update \
-     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg default-jre-headless graphviz bubblewrap g++ libc6-dev \
+     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ffmpeg default-jre-headless graphviz bubblewrap poppler-utils g++ libc6-dev \
      && pip install -r requirements.txt --no-cache-dir \
      && apt-get purge -y --auto-remove g++ libc6-dev \
      && rm -rf /var/lib/apt/lists/* \
      && groupadd --system --gid 10001 bot \
      && useradd --system --uid 10001 --gid bot --create-home --home-dir /home/bot bot
+# отдельное окружение Python для терминала: пакеты, поставленные оттуда, не трогают окружение бота
+COPY requirements-terminal.txt .
+RUN python -m venv /opt/terminal-venv \
+     && /opt/terminal-venv/bin/pip install --no-cache-dir -r requirements-terminal.txt \
+     && chown -R bot:bot /opt/terminal-venv
 COPY . .
 RUN mkdir -p \
           data \

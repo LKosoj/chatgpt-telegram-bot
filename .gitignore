@@ -5,6 +5,7 @@ __pycache__
 /usage_logs
 venv
 .venv/
+.venv-terminal/
 /.cache
 .vscode/lua.booster.lint.json
 private.txt

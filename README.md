@@ -179,7 +179,7 @@ Startup order:
 | `bot/skill_script_routing.py` | Router that nudges skill scripts toward `terminal` vs. `codeinterpreter` |
 | `bot/utils.py` | `BusyStatusMessage`, `compute_scope_key`, message splitting, file delivery, helpers |
 | `bot/validation.py` | Generic JSON-schema-style argument validation for plugin specs |
-| `bot/conversation_key.py` | `(chat_id, thread_id)` keying for per-conversation locking |
+| `bot/conversation_key.py` | Conversation key (chat ID in groups, user ID otherwise; forum topics are not separated) for sessions and per-conversation locking |
 | `bot/i18n.py` | Bot localization helper |
 | `bot/html_utils.py` | Markdown / HTML conversion utilities |
 | `bot/model_constants.py` | Individual model-name constants (LLMGateway aliases) and the fallback `MAX_OUTPUT_TOKENS` |
@@ -334,11 +334,18 @@ A messenger with a full bot API of its own can implement `Messenger` (`bot/messe
 | `OPENAI_MODEL` | `llmgateway/high` | csv strings | Main assistant model list. The first entry is the default; session model selection is limited to this list. |
 | `LIGHT_MODEL` | `llmgateway/light_model` | csv strings | Fast model list for classification, routing, naming, intent detection. The first entry is used. |
 | `BIG_MODEL_TO_USE` | `llmgateway/big_context` | csv strings | Large-context model list (used for big history compactions and as a vision fallback). The first entry is used. |
+| `LLMGATEWAY_TIMEOUT_WEB_RESEARCH` | `` | float | Seconds to wait for a `web-research` answer. By default the bot sets no limit; a number of seconds brings it back. |
+| `LLMGATEWAY_TIMEOUT_WEB_DEEP_RESEARCH` | `` | float | Seconds to wait for a `web-deep-research` answer. By default the bot sets no limit; a number of seconds brings it back. |
 | `MAX_TOKENS` | model-dependent | int | Max output tokens per response. |
 | `MODEL_CONTEXT_WINDOWS` | `` | csv `model=tokens` | Optional context-window overrides, e.g. `custom/model=128000,large/model=1000000`. |
 | `MAX_HISTORY_SIZE` | `15` | int | Max chat-history messages kept in memory before summarisation. |
 | `MAX_CONVERSATION_AGE_MINUTES` | `180` | int | Age window after which conversations are reset. |
 | `MAX_CHAT_STATES` | `1000` | int | Max per-chat conversation states kept in memory (LRU-evicted beyond this cap). |
+| `SUMMARY_ENABLED` | `true` | bool | Summarise old history with a model. When `false`, history is trimmed without a model call. |
+| `SUMMARY_MAX_TOKENS` | `1500` | int | Max output tokens of a history summary. |
+| `SUMMARY_TIMEOUT_SECONDS` | `45` | float | Timeout of a summary request made during a turn; background preparation has a fixed 90 s. |
+| `SUMMARY_BACKGROUND_ENABLED` | `true` | bool | Prepare the summary after a reply, before a history limit is hit, so compaction usually does not delay the next answer. It replaces history only once the limit is actually reached. |
+| `SUMMARY_BACKGROUND_THRESHOLD` | `0.8` | float | Share of the message or token limit (`0`–`1`, `0` excluded) at which background preparation starts. |
 | `TEMPERATURE` | `1.0` | float | Sampling temperature. |
 | `PRESENCE_PENALTY` | `0.0` | float | OpenAI presence penalty. |
 | `FREQUENCY_PENALTY` | `0.0` | float | OpenAI frequency penalty. |
@@ -432,7 +439,10 @@ configurable through env vars unless noted. See
 | Setting | Default | Type | Source |
 |---|---|---|---|
 | `SUBAGENT_DEFAULT_TOOL_ROUNDS` | `20` | int (env) | Default per-subagent tool-call rounds when `max_rounds` is not passed; clamped to `10`–`50`. |
-| `MAX_SUBAGENTS` | `5` | constant | Max subagents per `run_subagents` call. |
+| `MAX_SUBAGENTS` | `50` | constant | Max subagents per `run_subagents` call; extra ones wait in a queue. |
+| `SUBAGENT_GROUP_PARALLELISM` | `5` | int (env) | Subagents of one call running at once (`1`–`50`). |
+| `SUBAGENT_GLOBAL_PARALLELISM` | `10` | int (env) | Queued subagents running at once across the whole plugin (`1`–`100`). |
+| `MAX_PENDING_SUBAGENTS` | `200` | constant | Max unfinished subagents across the whole plugin. |
 | `MIN_SUBAGENT_TOOL_ROUNDS` / `MAX_SUBAGENT_TOOL_ROUNDS` | `10` / `50` | constants | Per-subagent tool-call cap, clamped to this band. |
 | `DELIVERY_DEDUP_WINDOW_SECONDS` | `60` | constant | Idempotency window for `deliver_to_user`. |
 | `DELIVERY_MAX_ARTIFACT_BYTES` | `49 MiB` | constant | Hard cap on artifacts pushed via `deliver_to_user`. |
@@ -554,9 +564,27 @@ The SQLite layer is configured via env. See
 | `TERMINAL_APPROVAL_MODE` | `block` | string | What happens when a command matches a `require_approval` rule: `block` refuses it (human approval isn't implemented yet), `allow` lets it run. Unrecognized values fall back to `block` with a warning. |
 | `TERMINAL_OUTPUT_BYTE_LIMIT` | `102400` | int | Max bytes of a command's stdout+stderr kept per call; clamped to a minimum of `1024`. |
 | `TERMINAL_COMMAND_POLICY` | `` | JSON | Extra allow/deny/require_approval rules layered on top of the built-in defaults. See the commented example in [`.env.example`](.env.example) for the JSON shape; invalid JSON/regex/decision falls back to the built-in defaults with a warning. |
+| `TERMINAL_VENV` | `` | path | Separate Python environment for the terminal (tables, documents, PDF, images, charts, HTML parsing; see [`requirements-terminal.txt`](requirements-terminal.txt)). Its `bin` goes first in the command's `PATH`, so `pip install` does not touch the bot's environment. Empty: commands use the bot's `PATH`. A relative path is resolved from the repository root. The Docker image already sets it. |
 
 > The plugin is loaded by default when `PLUGINS` is unset. If `PLUGINS` is used
 > as an allow-list, include `terminal`.
+
+To set up `TERMINAL_VENV`, keep this order (needs `uv`; `pdf2image` also needs
+the system package `poppler-utils`):
+
+1. As the user the bot service runs under, run `sh scripts/setup-terminal-venv.sh [dir]`
+   (default `.venv-terminal` in the repository).
+2. Only then set `TERMINAL_VENV` to the path the script prints and restart the bot.
+   If the variable points to a directory without `bin/python`, the terminal
+   answers every command with an error.
+
+**Path rule.** A terminal command may read, run and write files under the bot
+repository and `/tmp`; system directories (`/usr`, `/bin`, `/lib` and the like)
+are read/run only; `.env`, `.env.*` (except `.env.example`) and the bot database
+are closed everywhere. Other paths are refused with a message listing what is
+available, including directories you configured outside the repository (for
+example `SKILLS_DIR` or `PLUGIN_STORAGE_ROOT`). This guards against mistakes and
+is **not a sandbox**; see [`docs/agents/security.md`](docs/agents/security.md).
 
 ### Deprecated Variables
 
@@ -771,8 +799,8 @@ instead (and enabling RAG while AnythingLLM is not configured is refused).
 
 | Plugin | Tools | Notes |
 |---|---|---|
-| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_goal_runs`, plus the skills tools `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | One plugin (former `agent_tools` + `skills`). See [Agent Runtime](#agent--subagent-runtime) and [Skills Runtime](#skills-runtime); `/background` runs same-chat background agent jobs. |
-| `agent_cron` | `create_cron_job` | Separate scheduled agent tasks via `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove. |
+| `agent_tools` | `manage_plan_tasks`, `update_working_checkpoint`, `ask_telegram_user`, `cancel_pending_question`, `deliver_to_user`, `run_subagents`, `manage_subagents`, `manage_goal_runs`, plus the skills tools `list_skills`, `get_skill`, `get_skill_reference`, `get_skill_resource`, `create_skill`, `get_skill_status`, `list_active_skills`, `activate_skill`, `deactivate_skill`, `update_skill_progress`, `record_skill_reflection`, `run_skill_script`, `run_skill_agent` | One plugin (former `agent_tools` + `skills`). See [Agent Runtime](#agent--subagent-runtime) and [Skills Runtime](#skills-runtime); `/background` runs same-chat background agent jobs. |
+| `agent_cron` | `create_cron_job`, `suggest_cron_job` | Separate scheduled agent tasks via `/cron add <schedule> \| <prompt>`, list/pause/resume/run/remove, and task suggestions (`/cron suggestions on\|off`). |
 | `mcp_server` | `register_mcp_server`, `list_mcp_servers`, `remove_mcp_server`, plus dynamic tools of registered servers | See [MCP Integration](#mcp-integration). |
 | `hindsight_memory` | `recall`, `list_memories`, `stats` | Manual Hindsight inspection; `/memory` exposes status, search, report, export, and clear when Hindsight is configured. |
 | `terminal` | `terminal` | Direct shell execution; pair with `agent_tools.run_skill_script`. |
@@ -809,7 +837,8 @@ function-calling flow.
 
 Key tools:
 
-- **`run_subagents`** — spawns up to 5 bounded subagents in parallel. Each
+- **`run_subagents`** — takes up to 50 tasks in one call. They are queued, and
+  a few run at a time (see the parallelism settings above). Each
   subagent runs its own tool-call loop with `max_rounds` clamped to
   `[10, 50]` and uses `bot/prompts/subagent_system.md` as system prompt.
   Subagents inherit the parent's `allowed_plugins` and cannot call the
@@ -817,7 +846,24 @@ Key tools:
   `ask_telegram_user`, `deliver_to_user`, `cancel_pending_question`,
   `manage_plan_tasks`, `manage_goal_runs`, skill install/create). Subagent final output is expected to summarize
   findings, checked evidence, changed files, artifacts, and remaining risks for
-  the parent agent.
+  the parent agent. One call is one group:
+  - `token_budget` (optional, at least 10000) caps the tokens of the whole group;
+  - `stop_on_error` — `critical` (default: a token budget is exhausted, or the
+    provider rejects access or payment), `any`, or `never`; finished results are kept;
+  - repeating the same call within the same request joins the group that is still
+    running instead of starting a new one;
+  - subagent tokens count towards the goal run's token limit, and cancelling a
+    goal run cancels its background groups;
+  - each result has `executed_checks`: commands, exit codes and outcomes recorded
+    by code, not retold by the subagent;
+  - a background group started from a chat turn sends one message when it finishes,
+    unless it was cancelled or the agent has already read the results.
+- **`manage_subagents`** — `action ∈ {list, status, message, result, wait, cancel, resume}`.
+  `status`, `result`, `wait` and `cancel` accept a `run_id` or a whole group's `group_id`.
+  `resume` continues a finished run under the same `run_id` from its saved history, in
+  the background; a completed run needs a new instruction in `text`.
+  Runs are stored in SQLite: read results for 2 days, unread ones for 7. A bot
+  restart turns unfinished runs into `interrupted`; they are not restarted on their own.
 - **`ask_telegram_user`** — sends a question to the user (optionally with
   inline-button choices, free-text and multi-select options) and pauses the
   current turn until they reply. Pending questions are persisted in the SQLite
@@ -860,6 +906,12 @@ The separate `agent_cron` plugin owns scheduled agent tasks:
 `/cron add daily at 09:00 | send me a morning brief`, `/cron list`,
 `/cron pause <job_id>`, `/cron resume <job_id>`, `/cron run <job_id>`, and
 `/cron remove <job_id>`. Removing a job also cancels its current run.
+The model can also suggest a scheduled task on its own: it sends a card with
+buttons, and the task is created only when the user presses the create button.
+`/cron suggestions off` (or the button on the card) turns suggestions off for
+you, `/cron suggestions on` turns them back on; `AGENT_CRON_SUGGESTIONS_ENABLED=false`
+disables them for the whole bot (default `true`).
+
 When scheduling from the menu, reply directly to the prompt or use the cancel button. Other messages do not create jobs. The spending limit applies to both manual and scheduled runs.
 
 Every plugin tool call is also recorded in SQLite `tool_call_events` with the

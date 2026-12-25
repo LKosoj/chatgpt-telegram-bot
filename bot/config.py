@@ -367,8 +367,10 @@ class OpenAIConfig:
     light_model: str = ''
     summary_enabled: bool = True
     summary_model: str = ''
-    summary_max_tokens: int = 400
-    summary_timeout_seconds: float = 20.0
+    summary_max_tokens: int = 1500
+    summary_timeout_seconds: float = 45.0
+    summary_background_enabled: bool = True
+    summary_background_threshold: float = 0.8
     summary_min_messages_between_runs: int = 6
     summary_target_keep_ratio: float = 0.5
     summary_deterministic_max_chars: int = 4000
@@ -453,6 +455,13 @@ class BotRuntimeConfig:
 
 def messenger_name(env: Mapping[str, str]) -> str:
     return (env.get('MESSENGER') or '').strip().lower() or 'telegram'
+
+
+def _summary_background_threshold(env: Mapping[str, str]) -> float:
+    value = env_float('SUMMARY_BACKGROUND_THRESHOLD', 0.8, strict=True, env=env)
+    if not 0 < value <= 1:
+        raise ValueError('SUMMARY_BACKGROUND_THRESHOLD must be in (0, 1]')
+    return value
 
 
 def missing_required_env(env: Mapping[str, str]) -> list[str]:
@@ -556,8 +565,10 @@ def load_runtime_config(
         light_model=first_model_env('LIGHT_MODEL', env=source),
         summary_enabled=parse_bool_env('SUMMARY_ENABLED', True, env=source),
         summary_model=env_str('SUMMARY_MODEL', '', env=source),
-        summary_max_tokens=env_int('SUMMARY_MAX_TOKENS', 400, env=source),
-        summary_timeout_seconds=env_float('SUMMARY_TIMEOUT_SECONDS', 20.0, env=source),
+        summary_max_tokens=env_int('SUMMARY_MAX_TOKENS', 1500, env=source),
+        summary_timeout_seconds=env_float('SUMMARY_TIMEOUT_SECONDS', 45.0, env=source),
+        summary_background_enabled=parse_bool_env('SUMMARY_BACKGROUND_ENABLED', True, env=source),
+        summary_background_threshold=_summary_background_threshold(source),
         summary_min_messages_between_runs=env_int('SUMMARY_MIN_MESSAGES_BETWEEN_RUNS', 6, env=source),
         summary_target_keep_ratio=env_float('SUMMARY_TARGET_KEEP_RATIO', 0.5, env=source),
         summary_deterministic_max_chars=env_int('SUMMARY_DETERMINISTIC_MAX_CHARS', 4000, env=source),

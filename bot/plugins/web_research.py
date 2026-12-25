@@ -1,12 +1,22 @@
+import asyncio
+import contextlib
 import json
 import logging
 import math
+import time
 from typing import Dict, List
 
 from .plugin import Plugin
 from ..model_utilities import ModelUtilities
 
 logger = logging.getLogger(__name__)
+
+PROGRESS_INTERVAL_SECONDS = 30.0
+
+
+def _elapsed(started: float) -> str:
+    minutes, seconds = divmod(int(time.monotonic() - started), 60)
+    return f"{minutes:02d}:{seconds:02d}"
 
 
 class WebResearchPlugin(Plugin):
@@ -132,6 +142,56 @@ class WebResearchPlugin(Plugin):
             "reason": str(decision.get("reason") or ""),
         }
 
+    @contextlib.asynccontextmanager
+    async def _progress(self, helper, request_context, research_type: str, started: float):
+        """Одно сообщение о ходе исследования; время в нём обновляется до конца работы."""
+        key = "web_research_progress_deep" if research_type == "deep_research" else "web_research_progress"
+        bot = getattr(helper, "bot", None) or getattr(self, "bot", None)
+        message = None
+        # Запуски по расписанию идут молча.
+        if bot is not None and request_context is not None and not request_context.autonomous:
+            try:
+                message = await bot.send_message(
+                    chat_id=request_context.chat_id,
+                    text=self.t(key, time=_elapsed(started)),
+                    reply_to_message_id=request_context.message_id,
+                )
+            except Exception as e:
+                logger.warning("Failed to send web research progress: %s", e)
+
+        async def edit(text_key: str) -> None:
+            if message is None:
+                return
+            try:
+                await message.edit_text(self.t(text_key, time=_elapsed(started)))
+            except Exception as e:
+                logger.warning("Failed to edit web research progress: %s", e)
+
+        async def tick() -> None:
+            while True:
+                await asyncio.sleep(PROGRESS_INTERVAL_SECONDS)
+                await edit(key)
+
+        ticker = asyncio.create_task(tick()) if message is not None else None
+        logger.info("Web research started: type=%s", research_type)
+        outcome = "failed"
+        try:
+            yield
+            outcome = "done"
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            logger.info(
+                "Web research finished: type=%s outcome=%s elapsed=%s",
+                research_type, outcome, _elapsed(started),
+            )
+            if ticker is not None:
+                ticker.cancel()
+                # wait, а не await ticker: не проглотить отмену самого исследования.
+                await asyncio.wait([ticker])
+            await edit(f"web_research_{outcome}")
+
     async def execute(self, function_name, helper, **kwargs) -> Dict:
         try:
             query = (kwargs.get('query') or '').strip()
@@ -146,18 +206,29 @@ class WebResearchPlugin(Plugin):
             )
 
             language = (self.get_bot_language() or "").strip() or "ru"
-            if decision["research_type"] == "deep_research":
-                data = await helper.gateway_client.web_deep_research(
-                    query,
-                    max_words=int(kwargs.get("max_words", 2500)),
-                    language=language,
-                )
+            research_type = decision["research_type"]
+            if research_type == "deep_research":
+                research = helper.gateway_client.web_deep_research
+                options = {"max_words": int(kwargs.get("max_words", 2500)), "language": language}
             else:
-                data = await helper.gateway_client.web_research(
-                    query,
-                    max_results_per_lang=int(kwargs.get("max_results_per_lang", 10)),
-                    output_language=language,
+                research = helper.gateway_client.web_research
+                options = {
+                    "max_results_per_lang": int(kwargs.get("max_results_per_lang", 10)),
+                    "output_language": language,
+                }
+
+            started = time.monotonic()
+            try:
+                async with self._progress(helper, kwargs.get("request_context"), research_type, started):
+                    data = await research(query, **options)
+            except Exception as e:
+                error_msg = (
+                    f"Ошибка выполнения веб-исследования через LLMGateway через {_elapsed(started)} "
+                    f"после запуска: {e}. Готовую часть шлюз не отдаёт, повторный запуск начнёт "
+                    "исследование заново."
                 )
+                logger.error(error_msg)
+                return {'error': error_msg}
 
             return {
                 'result': {

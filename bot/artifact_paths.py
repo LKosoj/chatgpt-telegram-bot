@@ -8,6 +8,8 @@ from pathlib import Path
 from .runtime_paths import runtime_output_dir, runtime_plots_dir
 
 _DENY_JSON_SUFFIXES = {".json", ".jsonl"}
+# Отказ «вне разрешённых мест»: запреты и чужие области к этому моменту уже отсеяны
+OUTSIDE_REASON = "outside allowed delivery locations"
 
 
 def _is_relative_to(a: Path, b: Path) -> bool:
@@ -175,4 +177,4 @@ def is_deliverable(
     if _is_relative_to(resolved, (Path.cwd() / "uploads" / "webshot").resolve()):
         return True, None
 
-    return False, "outside allowed delivery locations"
+    return False, OUTSIDE_REASON

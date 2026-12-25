@@ -64,6 +64,18 @@ class ConversationState:
     last_tool_routing: Any = None
     evict_pending: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # (модель, бюджет токенов истории) из последней проверки пределов
+    compaction_limits: tuple[str, int] | None = None
+    # session_id -> bot.llm.compaction.SummaryJob: резюме, подготовленное в фоне
+    summary_jobs: dict = field(default_factory=dict)
+    # session_id -> счётчик сообщений в момент ошибки фоновой подготовки (для паузы)
+    summary_failures: dict = field(default_factory=dict)
+
+    def cancel_summary_jobs(self) -> None:
+        for job in self.summary_jobs.values():
+            job.task.cancel()
+        self.summary_jobs.clear()
+        self.summary_failures.clear()
 
 
 def _is_state_locked(state: ConversationState) -> bool:
@@ -88,7 +100,7 @@ class ChatStateRegistry:
     def get_or_create(self, key) -> ConversationState:
         state = self._states.get(key)
         if state is not None and state.evict_pending and not _is_state_locked(state):
-            self._states.pop(key, None)
+            self._drop(key)
             state = None
         if state is None:
             state = ConversationState()
@@ -100,7 +112,7 @@ class ChatStateRegistry:
         state = self._states.get(key)
         if state is not None:
             if state.evict_pending and not _is_state_locked(state):
-                self._states.pop(key, None)
+                self._drop(key)
                 return None
             self._states.move_to_end(key)
         return state
@@ -112,15 +124,20 @@ class ChatStateRegistry:
         if _is_state_locked(state):
             state.evict_pending = True
             return False
-        self._states.pop(key, None)
+        self._drop(key)
         return True
 
     def flush_pending_eviction(self, key) -> bool:
         state = self._states.get(key)
         if state is not None and state.evict_pending and not _is_state_locked(state):
-            self._states.pop(key, None)
+            self._drop(key)
             return True
         return False
+
+    def _drop(self, key) -> None:
+        state = self._states.pop(key, None)
+        if state is not None:
+            state.cancel_summary_jobs()
 
     def maybe_sweep(self, now: datetime.datetime, *, max_age_minutes: float) -> int:
         """Throttled sweep -- cheap no-op unless sweep_min_interval has
@@ -145,7 +162,7 @@ class ChatStateRegistry:
             idle = state.last_updated is not None and (now - state.last_updated) > max_age
             over_cap = len(self._states) > self._max_states
             if state.evict_pending or idle or over_cap:
-                del self._states[key]
+                self._drop(key)
                 evicted += 1
         return evicted
 

@@ -13,6 +13,8 @@ from typing import Any, Dict, List
 
 from .. import command_policy
 from ..env_utils import build_safe_subprocess_env
+from ..path_policy import check_command_paths
+from ..runtime_paths import REPO_ROOT, runtime_path
 from .plugin import Plugin
 
 logger = logging.getLogger(__name__)
@@ -23,6 +25,11 @@ DEFAULT_CWD = "/tmp"
 BOUNDED_OUTPUT_HINT = (
     "Output was truncated. Re-run with a bounded command that selects only the needed data "
     "(for example filters, head/tail, max-depth searches, or exact known artifact paths)."
+)
+# Состав requirements-terminal.txt для описания инструмента
+TERMINAL_VENV_LIBRARIES = (
+    "pandas, numpy, openpyxl, XlsxWriter, xlrd, tabulate, python-docx, python-pptx, defusedxml, "
+    "pypdf, pdfplumber, reportlab, pdf2image, Pillow, matplotlib, beautifulsoup4, lxml, html2text, requests"
 )
 
 
@@ -64,6 +71,37 @@ INSTALL_PIPE_TAIL_ERROR = (
     "Refusing to pipe an install command directly into tail because it hides the installer exit code. "
     "Use: cmd >log 2>&1; rc=$?; tail -30 log; exit $rc"
 )
+
+
+def _terminal_venv() -> tuple[Path | None, str | None]:
+    """Окружение Python из TERMINAL_VENV и ошибка; (None, None) - переменная не задана."""
+    value = os.getenv("TERMINAL_VENV")
+    if not value:
+        return None, None
+    shown = value
+    try:
+        venv = runtime_path(value, REPO_ROOT)
+    except RuntimeError:  # ~user без домашнего каталога
+        pass
+    else:
+        shown = str(venv)
+        # os.path.isfile, а не Path.is_file: тот бросает PermissionError на закрытом каталоге
+        if os.path.isfile(venv / "bin" / "python"):
+            return venv, None
+    return None, (
+        f"TERMINAL_VENV={shown}: bin/python is missing or not accessible to the bot user. "
+        f"Create it: sh scripts/setup-terminal-venv.sh {shown}"
+    )
+
+
+def _terminal_env(venv: Path | None) -> dict[str, str]:
+    if venv is None:
+        return build_safe_subprocess_env()
+    # VIRTUAL_ENV бота наследовать нельзя: `uv pip install` ушёл бы в его окружение
+    return build_safe_subprocess_env({
+        "PATH": f"{venv / 'bin'}{os.pathsep}{os.environ.get('PATH', os.defpath)}",
+        "VIRTUAL_ENV": str(venv),
+    })
 
 
 def _kill_process_group(pid: int) -> None:
@@ -160,6 +198,12 @@ class TerminalPlugin(Plugin):
             "so set it only for commands that never end on their own (for example tail -f or a server check). "
             "Start background processes with their output redirected to a file."
         )
+        venv, _ = _terminal_venv()
+        libraries = (
+            f" Python libraries available: {TERMINAL_VENV_LIBRARIES}; "
+            "`pip install` goes into this separate environment."
+            if venv else ""
+        )
         return [{
             "name": "terminal",
             "description": (
@@ -169,7 +213,10 @@ class TerminalPlugin(Plugin):
                 "Pass shell=false to bypass the shell and exec a single program directly. "
                 "Use for shell workflows: pipes, redirects, file-system operations, invoking "
                 "installed CLI tools, running existing scripts. Keep output bounded; prefer "
-                "commands that filter, limit, or inspect exact known paths instead of broad listings."
+                "commands that filter, limit, or inspect exact known paths instead of broad listings. "
+                f"Only files under {REPO_ROOT} and /tmp are available (system directories: read/run only); "
+                ".env files and the bot database are always closed."
+                f"{libraries}"
             ),
             "parameters": {
                 "type": "object",
@@ -230,6 +277,31 @@ class TerminalPlugin(Plugin):
         if not cwd_path.is_dir():
             return {"error": f"cwd does not exist or is not a directory: {cwd}"}
 
+        venv, venv_error = _terminal_venv()
+        if venv_error:
+            return {"error": venv_error}
+        env = _terminal_env(venv)
+        # Окружение и его базовый Python могут лежать вне репозитория (Python от uv - в HOME)
+        read_roots = (
+            (str(venv), str((venv / "bin" / "python").resolve().parent.parent)) if venv else ()
+        )
+
+        # Раскрытие шаблонов ходит по диску: в потоке, чтобы не держать цикл событий
+        path_error = await asyncio.to_thread(
+            check_command_paths,
+            command,
+            str(cwd_path.resolve()),
+            shell=shell,
+            extra_read_roots=read_roots,
+        )
+        if path_error:
+            logger.info("Terminal path guard refused: %s", path_error)
+            return {
+                "success": False,
+                "error": path_error,
+                "guard": "terminal_path_guard",
+            }
+
         if shell:
             display = command
             try:
@@ -238,7 +310,7 @@ class TerminalPlugin(Plugin):
                     cwd=str(cwd_path),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
-                    env=build_safe_subprocess_env(),
+                    env=env,
                     start_new_session=True,
                 )
             except Exception as exc:
@@ -257,7 +329,7 @@ class TerminalPlugin(Plugin):
                     cwd=str(cwd_path),
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
-                    env=build_safe_subprocess_env(),
+                    env=env,
                     start_new_session=True,
                 )
             except FileNotFoundError as exc:

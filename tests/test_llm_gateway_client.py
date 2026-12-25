@@ -413,6 +413,87 @@ async def test_centralized_headers_across_http_methods():
     }
 
 
+RESEARCH_CALLS = ["web_research", "web_deep_research"]
+
+
+def _research_client(monkeypatch, outcomes, **client_kwargs):
+    async def fake_sleep(delay):
+        pass
+
+    monkeypatch.setattr(llm_gateway_client_module.asyncio, "sleep", fake_sleep)
+    calls = []
+
+    class ScriptedClient:
+        async def post(self, *args, **kwargs):
+            calls.append(kwargs)
+            outcome = outcomes[min(len(calls), len(outcomes)) - 1]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    client = LLMGatewayClient("https://gateway.example/v1", "test-key", max_retries=2, **client_kwargs)
+    client._client = ScriptedClient()
+    return client, calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name", RESEARCH_CALLS)
+async def test_research_has_no_read_timeout_by_default(monkeypatch, method_name):
+    monkeypatch.delenv(f"LLMGATEWAY_TIMEOUT_{method_name.upper()}", raising=False)
+    client, calls = _research_client(monkeypatch, [FakeResponse()])
+
+    await getattr(client, method_name)("topic")
+
+    default = DEFAULT_ENDPOINT_TIMEOUTS["default"]
+    assert calls[0]["timeout"] == httpx.Timeout(default, read=None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name", RESEARCH_CALLS)
+async def test_research_explicit_timeout_still_applies(monkeypatch, method_name):
+    monkeypatch.setenv(f"LLMGATEWAY_TIMEOUT_{method_name.upper()}", "42")
+    client, calls = _research_client(monkeypatch, [FakeResponse()])
+    await getattr(client, method_name)("topic")
+    assert calls[0]["timeout"] == 42.0
+
+    client, calls = _research_client(monkeypatch, [FakeResponse()], timeouts={method_name: 7.0})
+    await getattr(client, method_name)("topic")
+    assert calls[0]["timeout"] == 7.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name", RESEARCH_CALLS)
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        FakeErrorResponse(),
+        httpx.ReadTimeout(""),
+        httpx.RemoteProtocolError("server disconnected"),
+        httpx.WriteError("broken pipe"),
+    ],
+    ids=["502", "read_timeout", "disconnect", "write_error"],
+)
+async def test_research_is_not_restarted_after_send(monkeypatch, method_name, outcome):
+    client, calls = _research_client(monkeypatch, [outcome, FakeResponse()])
+
+    with pytest.raises(LLMGatewayError) as error:
+        await getattr(client, method_name)("topic")
+
+    assert len(calls) == 1
+    assert not str(error.value).endswith(": ")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method_name", RESEARCH_CALLS)
+@pytest.mark.parametrize("error", [httpx.ConnectError("refused"), httpx.ConnectTimeout("slow")])
+async def test_research_retries_when_connection_not_established(monkeypatch, method_name, error):
+    client, calls = _research_client(monkeypatch, [error, error, FakeResponse()])
+
+    await getattr(client, method_name)("topic")
+
+    assert len(calls) == 3
+
+
 @pytest.mark.asyncio
 async def test_retries_on_transport_and_timeout_errors(monkeypatch):
     sleeps = []

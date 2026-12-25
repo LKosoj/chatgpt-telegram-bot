@@ -221,8 +221,10 @@ class OpenAIHelper(
         # ``_summarise_window`` falls back to ``light_model``/``model``.
         self.config.setdefault('summary_enabled', True)
         self.config.setdefault('summary_model', '')
-        self.config.setdefault('summary_max_tokens', 400)
-        self.config.setdefault('summary_timeout_seconds', 20.0)
+        self.config.setdefault('summary_max_tokens', 1500)
+        self.config.setdefault('summary_timeout_seconds', 45.0)
+        self.config.setdefault('summary_background_enabled', True)
+        self.config.setdefault('summary_background_threshold', 0.8)
         self.config.setdefault('summary_min_messages_between_runs', 6)
         self.config.setdefault('tool_router_enabled', True)
         self.config.setdefault('tool_loop_meter_enabled', True)
@@ -602,6 +604,9 @@ class OpenAIHelper(
                         mode_prepared=mode_prepared,
                         **kwargs,
                     )
+            # Ходы с бюджетом цели не готовят резюме: его расход прошёл бы мимо бюджета
+            if getattr(request_context, "token_budget", None) is None:
+                self._schedule_background_summary(state_key, chat_id=chat_id, user_id=user_id)
             answer = result[0] if isinstance(result, tuple) else result
             if slog is not None and isinstance(answer, str) and get_trace() is not None:
                 slog.record({'type': 'assistant_response', 'text': answer})
@@ -695,6 +700,8 @@ class OpenAIHelper(
                     if isinstance(chunk, tuple) and chunk and isinstance(chunk[0], str):
                         final_answer = chunk[0]
                     yield chunk
+            if getattr(request_context, "token_budget", None) is None:
+                self._schedule_background_summary(state_key, chat_id=chat_id, user_id=user_id)
         finally:
             if slog is not None and isinstance(final_answer, str) and get_trace() is not None:
                 slog.record({'type': 'assistant_response', 'text': final_answer})
@@ -1096,6 +1103,8 @@ class OpenAIHelper(
             context_window = self._context_window(model_to_use)
             exceeded_max_tokens = token_count + max_tokens > context_window * 0.95
             exceeded_max_history_size = count_conversational_messages(self.conversations[state_key]) > self.config['max_history_size']
+            token_budget = max(1, int(context_window * 0.95) - max_tokens)
+            self._get_chat_states().get_or_create(state_key).compaction_limits = (model_to_use, token_budget)
 
             if exceeded_max_tokens or exceeded_max_history_size:
                 _log_summarization_trigger(
@@ -1127,6 +1136,10 @@ class OpenAIHelper(
                         chat_id=chat_id,
                         session_id=session_id,
                         memory_user_id=memory_user_id,
+                        fits=lambda history: (
+                            self._count_history_tokens(history, model_to_use) <= token_budget
+                            and count_conversational_messages(history) <= self.config['max_history_size']
+                        ),
                     )
                 except Exception as e:
                     logger.warning(
@@ -1135,7 +1148,6 @@ class OpenAIHelper(
                     )
                     summarized = False
                 if not summarized:
-                    token_budget = max(1, int(self._context_window(model_to_use) * 0.95) - max_tokens)
                     self._fallback_trim_with_summary(
                         state_key, model=model_to_use, token_budget=token_budget
                     )
@@ -1961,6 +1973,7 @@ class OpenAIHelper(
                 last_summary_at = getattr(self, '_last_summary_at', None)
                 if last_summary_at is not None:
                     last_summary_at.pop(state_key, None)
+                self._get_chat_states().get_or_create(state_key).cancel_summary_jobs()
 
                 # Сохраняем обновленный контекст
                 await self._persist_conversation_context(
